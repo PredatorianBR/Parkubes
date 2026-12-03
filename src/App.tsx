@@ -4,28 +4,153 @@ import { Canvas } from '@react-three/fiber';
 import { OrthographicCamera, Stars, Sky, ContactShadows, OrbitControls } from '@react-three/drei';
 import { Perf } from 'r3f-perf';
 import { Leva, useControls as useLevaControls, folder, button } from 'leva';
-import { useGameStore } from './store/gameStore';
+import { useGameStore, DEFAULT_DEV_SETTINGS } from './store/gameStore';
 import { VoxelSeek } from './components/VoxelSeek';
 import { GameInterface, GameInterfaceProps } from './components/ui/GameInterface';
 import { OnScreenControls } from './components/ui/OnScreenControls';
-import { GameStatus, GameState, GameSettings, GameMode } from './types';
+import { ReplayPlayerBar } from './components/ui/ReplayPlayerBar';
+import { GameStatus, GameState, GameSettings, GameMode, FullReplayController } from './types';
 import { MatchState } from './types';
 
 import { MatchContext } from './MatchContext';
-const getRandomSettings = () => {
-  return {
-    ratios: {
-      farm: 0,
-      house: 45,
-      highrise: 0,
-      factory: 0,
-      ruins: 0,
-      foliage: 0,
-    },
-    riverWidth: 0,
-    riverFlow: 3,
-  };
+import {
+  DEFAULT_MAP_PRESET,
+  generateBalancedRandomMapConfig,
+  MapPreset,
+} from './utils/mapPresets';
+import { soundEffects } from './utils/soundEffects';
+import {
+  BASE_MAX_ROUNDS,
+  advanceToNextRound,
+  resolveRoundOutcome,
+} from './utils/matchResult';
+
+const getRandomSettings = generateBalancedRandomMapConfig;
+
+const DEFAULT_CAMERA_POS: [number, number, number] = [100, 100, 100];
+const SHADOW_MAP_SIZE: [number, number] = [2048, 2048];
+const CONTACT_SHADOW_POS: [number, number, number] = [0, -0.01, 0];
+const CANVAS_GL_CONFIG = { antialias: true };
+const LEVA_TITLE_BAR = { title: 'Parkubes DevTools', drag: true };
+const ORBIT_MOUSE_BUTTONS_NORMAL = {
+  LEFT: THREE.MOUSE.ROTATE,
+  MIDDLE: THREE.MOUSE.PAN,
+  RIGHT: THREE.MOUSE.ROTATE,
 };
+const ORBIT_MOUSE_BUTTONS_ADD_DEST = {
+  LEFT: undefined,
+  MIDDLE: THREE.MOUSE.PAN,
+  RIGHT: THREE.MOUSE.ROTATE,
+};
+
+const MatchTimerLayer: React.FC<{
+  status: GameStatus;
+  mode: GameMode;
+  currentRound: number;
+  roundSessionId: number;
+  freezeTimer: boolean;
+  godMode: boolean;
+  handleRoundEnd: (playerWon: boolean) => void;
+  handlePrepComplete: () => void;
+  gameInterfaceProps: Omit<
+    GameInterfaceProps,
+    'matchTimer' | 'godMode' | 'freezeTimer' | 'handleRoundEnd'
+  >;
+  children: React.ReactNode;
+}> = React.memo(
+  ({
+    status,
+    mode,
+    currentRound,
+    roundSessionId,
+    freezeTimer,
+    godMode,
+    handleRoundEnd,
+    handlePrepComplete,
+    gameInterfaceProps,
+    children,
+  }) => {
+    const [matchTimer, setMatchTimer] = useState(0);
+    const matchTimerRef = useRef(0);
+    const lastInitSessionRef = useRef(-1);
+
+    const handleRoundEndRef = useRef(handleRoundEnd);
+    handleRoundEndRef.current = handleRoundEnd;
+    const handlePrepCompleteRef = useRef(handlePrepComplete);
+    handlePrepCompleteRef.current = handlePrepComplete;
+
+    // Initialize PREP countdown ONLY once per round session (resuming from PAUSED preserves remaining time)
+    useEffect(() => {
+      if (status === GameStatus.PREP && mode === GameMode.HIDE_AND_SEEK) {
+        if (lastInitSessionRef.current !== roundSessionId) {
+          lastInitSessionRef.current = roundSessionId;
+          matchTimerRef.current = 5;
+          setMatchTimer(5);
+        }
+      } else if (status === GameStatus.IDLE) {
+        lastInitSessionRef.current = -1;
+        matchTimerRef.current = 0;
+        setMatchTimer(0);
+      }
+    }, [status, mode, roundSessionId]);
+
+    // Timer decrement: no side-effects inside state updater (StrictMode-safe)
+    useEffect(() => {
+      if (mode !== GameMode.HIDE_AND_SEEK) return;
+      if (status !== GameStatus.PLAYING && status !== GameStatus.PREP) return;
+
+      const interval = setInterval(() => {
+        if (status === GameStatus.PREP) {
+          if (matchTimerRef.current <= 1) {
+            matchTimerRef.current = 30;
+            setMatchTimer(30);
+            soundEffects.playCountdownTick({ isGo: true });
+            handlePrepCompleteRef.current();
+          } else {
+            matchTimerRef.current -= 1;
+            setMatchTimer(matchTimerRef.current);
+            soundEffects.playCountdownTick({ secondsLeft: matchTimerRef.current });
+          }
+        } else {
+          // PLAYING
+          if (freezeTimer) return;
+          if (matchTimerRef.current <= 1) {
+            matchTimerRef.current = 0;
+            setMatchTimer(0);
+            const isPlayerHider = currentRound % 2 !== 0;
+            handleRoundEndRef.current(isPlayerHider);
+          } else {
+            matchTimerRef.current -= 1;
+            setMatchTimer(matchTimerRef.current);
+            if (matchTimerRef.current <= 5) {
+              soundEffects.playCountdownTick({
+                isUrgent: true,
+                secondsLeft: matchTimerRef.current,
+              });
+            }
+          }
+        }
+      }, 1000);
+
+      return () => clearInterval(interval);
+    }, [status, mode, currentRound, freezeTimer]);
+
+    const matchContextValue = useMemo(() => ({ timer: matchTimer }), [matchTimer]);
+
+    return (
+      <>
+        <MatchContext.Provider value={matchContextValue}>{children}</MatchContext.Provider>
+        <GameInterface
+          {...gameInterfaceProps}
+          matchTimer={matchTimer}
+          godMode={godMode}
+          freezeTimer={freezeTimer}
+          handleRoundEnd={handleRoundEnd}
+        />
+      </>
+    );
+  },
+);
 
 const GameLayout: React.FC<{
   status: GameStatus;
@@ -34,11 +159,16 @@ const GameLayout: React.FC<{
   settings: GameSettings;
   isEditing: boolean;
   mapId: number;
+  roundSessionId: number;
   handleRoundEnd: (playerWon: boolean) => void;
   handlePrepComplete: () => void;
+  onFlagsChange: (collected: number, required: number) => void;
   restartRound: () => void;
   nextRound: () => void;
-  gameInterfaceProps: Omit<GameInterfaceProps, 'matchTimer'>;
+  gameInterfaceProps: Omit<
+    GameInterfaceProps,
+    'matchTimer' | 'godMode' | 'freezeTimer' | 'handleRoundEnd'
+  >;
 }> = React.memo(
   ({
     status,
@@ -47,14 +177,17 @@ const GameLayout: React.FC<{
     settings,
     isEditing,
     mapId,
+    roundSessionId,
     handleRoundEnd,
     handlePrepComplete,
+    onFlagsChange,
     restartRound,
     nextRound,
     gameInterfaceProps,
   }) => {
-    const [matchTimer, setMatchTimer] = useState(0);
     const setDevSettings = useGameStore((state) => state.setDevSettings);
+    const showDevTools = useGameStore((state) => state.devSettings.showDevTools);
+    const toggleDevTools = useGameStore((state) => state.toggleDevTools);
     const initialDevSettingsRef = useRef(useGameStore.getState().devSettings);
     const initialDevSettings = initialDevSettingsRef.current;
 
@@ -64,6 +197,16 @@ const GameLayout: React.FC<{
     restartRoundRef.current = restartRound;
     const nextRoundRef = useRef(nextRound);
     nextRoundRef.current = nextRound;
+
+    const webglCleanupRef = useRef<(() => void) | null>(null);
+    useEffect(() => {
+      return () => {
+        webglCleanupRef.current?.();
+        webglCleanupRef.current = null;
+      };
+    }, []);
+
+    const setLevaValuesRef = useRef<((values: Record<string, unknown>) => void) | null>(null);
 
     // Centralized DevTools controls via Leva
     const [
@@ -84,10 +227,82 @@ const GameLayout: React.FC<{
         freezeTimer,
         cameraZoom,
         cameraFollow,
+        freeCamera,
         devToolsWidth,
         devToolsOpacity,
       },
+      setLevaValues,
     ] = useLevaControls(() => ({
+      Presets: folder(
+        {
+          '🎮 Jogo Normal (Limpo)': button(() => {
+            setLevaValuesRef.current?.({
+              showPerfMonitor: false,
+              showGrid: false,
+              showCollision: false,
+              showOcclusion: false,
+              showAIPath: false,
+              alwaysShowAI: false,
+              showWireframe: true,
+              addDestinationMode: false,
+              godMode: false,
+              freezeTimer: false,
+              cameraFollow: true,
+              freeCamera: false,
+              cameraZoom: 15,
+            });
+          }),
+          '🤖 Debug IA': button(() => {
+            setLevaValuesRef.current?.({
+              showPerfMonitor: false,
+              showGrid: true,
+              showCollision: false,
+              showOcclusion: false,
+              showAIPath: true,
+              alwaysShowAI: true,
+              showWireframe: true,
+              addDestinationMode: true,
+              godMode: true,
+              freezeTimer: true,
+            });
+          }),
+          '🧱 Debug Física/Colisão': button(() => {
+            setLevaValuesRef.current?.({
+              showPerfMonitor: true,
+              showGrid: true,
+              showCollision: true,
+              showOcclusion: true,
+              showAIPath: false,
+              alwaysShowAI: false,
+              showWireframe: true,
+              addDestinationMode: false,
+              godMode: true,
+              freezeTimer: true,
+            });
+          }),
+          '↺ Padrão Dev': button(() => {
+            setLevaValuesRef.current?.({
+              ambientIntensity: DEFAULT_DEV_SETTINGS.ambientIntensity,
+              sunIntensity: DEFAULT_DEV_SETTINGS.sunIntensity,
+              sunAzimuth: DEFAULT_DEV_SETTINGS.sunAzimuth,
+              sunElevation: DEFAULT_DEV_SETTINGS.sunElevation,
+              showPerfMonitor: DEFAULT_DEV_SETTINGS.showPerfMonitor,
+              cameraZoom: DEFAULT_DEV_SETTINGS.cameraZoom,
+              cameraFollow: DEFAULT_DEV_SETTINGS.cameraFollow,
+              showGrid: DEFAULT_DEV_SETTINGS.showGrid,
+              showCollision: DEFAULT_DEV_SETTINGS.showCollision,
+              showOcclusion: DEFAULT_DEV_SETTINGS.showOcclusion,
+              showAIPath: DEFAULT_DEV_SETTINGS.showAIPath,
+              alwaysShowAI: DEFAULT_DEV_SETTINGS.alwaysShowAI,
+              showWireframe: DEFAULT_DEV_SETTINGS.showWireframe,
+              addDestinationMode: DEFAULT_DEV_SETTINGS.addDestinationMode,
+              godMode: DEFAULT_DEV_SETTINGS.godMode,
+              freezeTimer: DEFAULT_DEV_SETTINGS.freezeTimer,
+            });
+          }),
+        },
+        { collapsed: false },
+      ),
       'Ambiente & Performance': folder(
         {
           ambientIntensity: {
@@ -137,6 +352,10 @@ const GameLayout: React.FC<{
           cameraFollow: {
             value: initialDevSettings.cameraFollow,
             label: 'Seguir Jogador',
+          },
+          freeCamera: {
+            value: initialDevSettings.freeCamera,
+            label: 'Câmera Livre (Rotacionar)',
           },
         },
         { collapsed: false },
@@ -237,6 +456,7 @@ const GameLayout: React.FC<{
         { collapsed: false },
       ),
     }));
+    setLevaValuesRef.current = setLevaValues as (values: Record<string, unknown>) => void;
 
     useEffect(() => {
       setDevSettings({
@@ -281,47 +501,6 @@ const GameLayout: React.FC<{
       setDevSettings,
     ]);
 
-    useEffect(() => {
-      if (status === GameStatus.PREP) {
-        if (mode === GameMode.FREE) {
-          handlePrepComplete();
-        } else {
-          setMatchTimer(3);
-        }
-      }
-    }, [status, match.currentRound, mode, handlePrepComplete]);
-
-    // Timer decrement: simple interval that only updates local matchTimer
-    useEffect(() => {
-      if (mode !== GameMode.HIDE_AND_SEEK) return;
-      if (status !== GameStatus.PLAYING && status !== GameStatus.PREP) return;
-
-      const interval = setInterval(() => {
-        if (status === GameStatus.PREP) {
-          setMatchTimer((t) => {
-            if (t <= 1) {
-              setTimeout(() => handlePrepComplete(), 0);
-              return 30; // Start playing timer at 30
-            }
-            return t - 1;
-          });
-        } else {
-          // PLAYING
-          if (freezeTimer) return;
-          setMatchTimer((t) => {
-            if (t <= 1) {
-              const isPlayerHider = match.currentRound % 2 !== 0;
-              setTimeout(() => handleRoundEnd(isPlayerHider), 0);
-              return 0;
-            }
-            return t - 1;
-          });
-        }
-      }, 1000);
-
-      return () => clearInterval(interval);
-    }, [status, mode, match.currentRound, handleRoundEnd, handlePrepComplete, freezeTimer]);
-
     const shadowSize = settings.worldSize * 1.5;
 
     const effectiveSettings = useMemo(
@@ -344,52 +523,249 @@ const GameLayout: React.FC<{
       ];
     }, [sunAzimuth, sunElevation]);
 
+    const levaTheme = useMemo(
+      () => ({
+        sizes: {
+          rootWidth: `${devToolsWidth}px`,
+          controlWidth: '110px',
+          numberInputMinWidth: '40px',
+          scrubberWidth: '12px',
+          rowHeight: '26px',
+        },
+        space: {
+          rowGap: '4px',
+          colGap: '8px',
+        },
+        fontSizes: {
+          root: '11px',
+        },
+        colors: {
+          elevation1: `rgba(18, 18, 22, ${devToolsOpacity})`,
+          elevation2: `rgba(30, 30, 36, ${devToolsOpacity})`,
+          elevation3: `rgba(10, 10, 14, ${devToolsOpacity})`,
+          toolTipBackground: `rgba(10, 10, 14, ${devToolsOpacity})`,
+        },
+      }),
+      [devToolsWidth, devToolsOpacity],
+    );
+
+    const handleCanvasContextMenu = useCallback((e: React.MouseEvent) => {
+      e.preventDefault();
+    }, []);
+
+    const handleCanvasCreated = useCallback(({ gl }: { gl: THREE.WebGLRenderer }) => {
+      webglCleanupRef.current?.();
+      const canvas = gl.domElement;
+      const onContextLost = (e: Event) => {
+        e.preventDefault();
+        console.warn('WebGL context lost. Attempting recovery...');
+      };
+      const onContextRestored = () => {
+        console.log('WebGL context restored.');
+      };
+      canvas.addEventListener('webglcontextlost', onContextLost);
+      canvas.addEventListener('webglcontextrestored', onContextRestored);
+      webglCleanupRef.current = () => {
+        canvas.removeEventListener('webglcontextlost', onContextLost);
+        canvas.removeEventListener('webglcontextrestored', onContextRestored);
+      };
+    }, []);
+
+    const handleTogglePerfMonitor = useCallback(
+      (e: React.MouseEvent<HTMLButtonElement>) => {
+        e.currentTarget.blur();
+        setLevaValues({ showPerfMonitor: !showPerfMonitor });
+      },
+      [setLevaValues, showPerfMonitor],
+    );
+
+    const handleToggleDevTools = useCallback(
+      (e: React.MouseEvent<HTMLButtonElement>) => {
+        e.currentTarget.blur();
+        toggleDevTools();
+      },
+      [toggleDevTools],
+    );
+
+    const [isMuted, setIsMuted] = useState<boolean>(() => soundEffects.isMuted());
+    const handleToggleSound = useCallback((e: React.MouseEvent<HTMLButtonElement>) => {
+      e.currentTarget.blur();
+      setIsMuted(soundEffects.toggleMuted());
+    }, []);
+
+    const [catchBanner, setCatchBanner] = useState<{
+      phase: 'none' | 'freeze' | 'rewind' | 'replay';
+      playerWon: boolean;
+    }>({ phase: 'none', playerWon: false });
+    const [isFullReplayOpen, setIsFullReplayOpen] = useState(false);
+    const [selectedReplayRound, setSelectedReplayRound] = useState<number | null>(null);
+    const fullReplayCtrlRef = useRef<FullReplayController>({
+      active: false,
+      playing: true,
+      speed: 1,
+      time: 0,
+      duration: 0,
+      seekTo: null,
+      roundNumber: null,
+    });
+
+    const handleOpenFullReplay = useCallback((roundNumber?: number) => {
+      const c = fullReplayCtrlRef.current;
+      const targetRound = typeof roundNumber === 'number' ? roundNumber : null;
+      c.active = true;
+      c.playing = true;
+      c.speed = 1;
+      c.time = 0;
+      c.seekTo = 0;
+      c.roundNumber = targetRound;
+      setSelectedReplayRound(targetRound);
+      setIsFullReplayOpen(true);
+    }, []);
+
+    const handleCloseFullReplay = useCallback(() => {
+      fullReplayCtrlRef.current.active = false;
+      fullReplayCtrlRef.current.playing = false;
+      fullReplayCtrlRef.current.roundNumber = null;
+      setSelectedReplayRound(null);
+      setIsFullReplayOpen(false);
+    }, []);
+
+    useEffect(() => {
+      if (status !== GameStatus.ROUND_OVER && status !== GameStatus.GAME_OVER) {
+        fullReplayCtrlRef.current.active = false;
+        fullReplayCtrlRef.current.roundNumber = null;
+        setSelectedReplayRound(null);
+        setIsFullReplayOpen(false);
+      }
+    }, [status]);
+
+    const enhancedGameInterfaceProps = useMemo(
+      () => ({
+        ...gameInterfaceProps,
+        onOpenFullReplay: handleOpenFullReplay,
+        isFullReplayOpen,
+      }),
+      [gameInterfaceProps, handleOpenFullReplay, isFullReplayOpen],
+    );
+
+    // Prevent browser pinch-zoom when using multi-touch on-screen controls (joystick + jump)
+    useEffect(() => {
+      const preventMultiTouchZoom = (e: TouchEvent) => {
+        if (e.touches.length > 1) {
+          e.preventDefault();
+        }
+      };
+      const preventGesture = (e: Event) => {
+        e.preventDefault();
+      };
+      document.addEventListener('touchstart', preventMultiTouchZoom, { passive: false });
+      document.addEventListener('touchmove', preventMultiTouchZoom, { passive: false });
+      document.addEventListener('gesturestart', preventGesture, { passive: false });
+      document.addEventListener('gesturechange', preventGesture, { passive: false });
+      document.addEventListener('gestureend', preventGesture, { passive: false });
+      return () => {
+        document.removeEventListener('touchstart', preventMultiTouchZoom);
+        document.removeEventListener('touchmove', preventMultiTouchZoom);
+        document.removeEventListener('gesturestart', preventGesture);
+        document.removeEventListener('gesturechange', preventGesture);
+        document.removeEventListener('gestureend', preventGesture);
+      };
+    }, []);
+
     return (
       <>
-        <Leva
-          collapsed={true}
-          titleBar={{ title: 'Parkubes DevTools', drag: true }}
-          theme={{
-            sizes: {
-              rootWidth: `${devToolsWidth}px`,
-              controlWidth: '110px',
-              numberInputMinWidth: '40px',
-              scrubberWidth: '12px',
-              rowHeight: '26px',
-            },
-            space: {
-              rowGap: '4px',
-              colGap: '8px',
-            },
-            fontSizes: {
-              root: '11px',
-            },
-            colors: {
-              elevation1: `rgba(18, 18, 22, ${devToolsOpacity})`,
-              elevation2: `rgba(30, 30, 36, ${devToolsOpacity})`,
-              elevation3: `rgba(10, 10, 14, ${devToolsOpacity})`,
-              toolTipBackground: `rgba(10, 10, 14, ${devToolsOpacity})`,
-            },
-          }}
-        />
-        <MatchContext.Provider value={{ timer: matchTimer }}>
+        {catchBanner.phase === 'freeze' && (
+          <div
+            className={`fixed top-5 left-1/2 -translate-x-1/2 z-[1001] pointer-events-none select-none px-6 py-2.5 rounded-2xl bg-black/75 border-2 backdrop-blur-md ${
+              catchBanner.playerWon
+                ? 'border-emerald-400/80 shadow-[0_0_30px_rgba(16,185,129,0.55)]'
+                : 'border-red-500/80 shadow-[0_0_30px_rgba(239,68,68,0.55)]'
+            }`}
+          >
+            <span
+              className={`text-2xl sm:text-5xl font-black tracking-wider uppercase whitespace-nowrap drop-shadow-[0_2px_10px_rgba(0,0,0,0.9)] ${
+                catchBanner.playerWon ? 'text-emerald-400' : 'text-red-400'
+              }`}
+            >
+              {catchBanner.playerWon ? 'VOCÊ PEGOU!' : 'VOCÊ FOI PEGO!'}
+            </span>
+          </div>
+        )}
+        {(catchBanner.phase === 'rewind' || catchBanner.phase === 'replay' || isFullReplayOpen) && (
+          <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[1001] pointer-events-none select-none flex items-center gap-3 px-6 py-2 rounded-2xl bg-black/70 border-2 border-red-500/70 backdrop-blur-md shadow-[0_0_25px_rgba(239,68,68,0.45)]">
+            {catchBanner.phase === 'rewind' ? (
+              <span className="text-2xl sm:text-4xl text-yellow-400 animate-pulse">⏪</span>
+            ) : (
+              <span className="w-3.5 h-3.5 rounded-full bg-red-500 animate-pulse shadow-[0_0_10px_#ef4444]" />
+            )}
+            <span className="text-3xl sm:text-5xl font-black tracking-[0.22em] text-white uppercase drop-shadow-[0_2px_10px_rgba(0,0,0,0.9)]">
+              {selectedReplayRound ? `REPLAY • R${selectedReplayRound}` : 'REPLAY'}
+            </span>
+          </div>
+        )}
+        {isFullReplayOpen && (
+          <ReplayPlayerBar ctrlRef={fullReplayCtrlRef} onClose={handleCloseFullReplay} />
+        )}
+        <div
+          data-no-tap-jump="true"
+          className="fixed top-2 right-2 z-[1002] flex items-center gap-1.5 pointer-events-auto"
+        >
+          <button
+            type="button"
+            onClick={handleToggleSound}
+            title={isMuted ? 'Ativar sons' : 'Silenciar sons'}
+            className={`px-2 py-1 rounded-md text-[10px] font-bold border backdrop-blur-md transition-colors ${
+              isMuted
+                ? 'bg-red-950/75 border-red-500/50 text-red-200 hover:bg-red-900/80'
+                : 'bg-black/60 border-white/15 text-gray-200 hover:bg-black/80'
+            }`}
+          >
+            {isMuted ? '🔇' : '🔊'}
+          </button>
+          {showPerfMonitor && (
+            <button
+              type="button"
+              onClick={handleTogglePerfMonitor}
+              title="Ocultar gráficos de performance"
+              className="px-2 py-1 rounded-md text-[10px] font-bold border backdrop-blur-md transition-colors bg-cyan-600/80 border-cyan-400/60 text-white hover:bg-cyan-500/80"
+            >
+              📊 Perf
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleToggleDevTools}
+            title={showDevTools ? 'Ocultar barra DevTools' : 'Mostrar barra DevTools'}
+            className={`px-2 py-1 rounded-md text-[10px] font-bold border backdrop-blur-md transition-colors ${
+              showDevTools
+                ? 'bg-yellow-500/85 border-yellow-300/70 text-black'
+                : 'bg-black/60 border-white/15 text-gray-300 hover:bg-black/80'
+            }`}
+          >
+            🛠️ DevTools
+          </button>
+        </div>
+        <Leva hidden={!showDevTools} collapsed={false} titleBar={LEVA_TITLE_BAR} theme={levaTheme} />
+        <MatchTimerLayer
+          status={status}
+          mode={mode}
+          currentRound={match.currentRound}
+          roundSessionId={roundSessionId}
+          freezeTimer={freezeTimer || catchBanner.phase !== 'none'}
+          godMode={godMode}
+          handleRoundEnd={handleRoundEnd}
+          handlePrepComplete={handlePrepComplete}
+          gameInterfaceProps={enhancedGameInterfaceProps}
+        >
           <Canvas
             shadows
-            gl={{ antialias: true }}
-            onContextMenu={(e) => e.preventDefault()}
-            onCreated={({ gl }) => {
-              const canvas = gl.domElement;
-              canvas.addEventListener('webglcontextlost', (e) => {
-                e.preventDefault();
-                console.warn('WebGL context lost. Attempting recovery...');
-              });
-              canvas.addEventListener('webglcontextrestored', () => {
-                console.log('WebGL context restored.');
-              });
-            }}
+            frameloop={status === GameStatus.GAME_OVER && !isFullReplayOpen ? 'demand' : 'always'}
+            gl={CANVAS_GL_CONFIG}
+            onContextMenu={handleCanvasContextMenu}
+            onCreated={handleCanvasCreated}
           >
             {showPerfMonitor && <Perf position="bottom-left" />}
-            <OrthographicCamera makeDefault position={[100, 100, 100]} near={0.1} far={5000} />
+            <OrthographicCamera makeDefault position={DEFAULT_CAMERA_POS} near={0.1} far={5000} />
             <Sky sunPosition={sunPosition} turbidity={0.01} rayleigh={0.1} />
             <Stars radius={150} depth={50} count={3000} factor={4} saturation={0} fade speed={1} />
             <ambientLight intensity={ambientIntensity} />
@@ -397,7 +773,7 @@ const GameLayout: React.FC<{
               castShadow
               position={sunPosition}
               intensity={sunIntensity}
-              shadow-mapSize={[2048, 2048]}
+              shadow-mapSize={SHADOW_MAP_SIZE}
               shadow-camera-left={-shadowSize}
               shadow-camera-right={shadowSize}
               shadow-camera-top={shadowSize}
@@ -408,12 +784,13 @@ const GameLayout: React.FC<{
             />
             <OrbitControls
               makeDefault
-              enabled={true}
-              mouseButtons={{
-                LEFT: addDestinationMode ? undefined : THREE.MOUSE.ROTATE,
-                MIDDLE: THREE.MOUSE.PAN,
-                RIGHT: THREE.MOUSE.ROTATE,
-              }}
+              enabled={freeCamera || isFullReplayOpen || catchBanner.phase !== 'none'}
+              enableRotate={freeCamera || isFullReplayOpen || catchBanner.phase !== 'none'}
+              enablePan={freeCamera || isFullReplayOpen || catchBanner.phase !== 'none'}
+              enableZoom={freeCamera || isFullReplayOpen || catchBanner.phase !== 'none'}
+              mouseButtons={
+                addDestinationMode ? ORBIT_MOUSE_BUTTONS_ADD_DEST : ORBIT_MOUSE_BUTTONS_NORMAL
+              }
             />
             <VoxelSeek
               status={status}
@@ -422,6 +799,9 @@ const GameLayout: React.FC<{
               settings={effectiveSettings}
               onRoundEnd={handleRoundEnd}
               onPrepComplete={handlePrepComplete}
+              onFlagsChange={onFlagsChange}
+              onReplayActiveChange={setCatchBanner}
+              fullReplayCtrlRef={fullReplayCtrlRef}
               godMode={godMode}
               showGrid={showGrid}
               showCollision={showCollision}
@@ -432,9 +812,13 @@ const GameLayout: React.FC<{
               addDestinationMode={addDestinationMode}
               isEditing={isEditing}
               mapId={mapId}
+              roundSessionId={roundSessionId}
             />
             <ContactShadows
-              position={[0, -0.01, 0]}
+              key={mapId}
+              frames={1}
+              resolution={256}
+              position={CONTACT_SHADOW_POS}
               opacity={0.5}
               scale={150}
               blur={2.5}
@@ -442,14 +826,12 @@ const GameLayout: React.FC<{
               color="#000000"
             />
           </Canvas>
-        </MatchContext.Provider>
-
-        <GameInterface
-          {...gameInterfaceProps}
-          matchTimer={matchTimer}
-          godMode={godMode}
-          freezeTimer={freezeTimer}
-          handleRoundEnd={handleRoundEnd}
+        </MatchTimerLayer>
+        <OnScreenControls
+          visible={status === GameStatus.PLAYING || status === GameStatus.PREP}
+          disableTapJump={
+            freeCamera || addDestinationMode || catchBanner.phase !== 'none' || isFullReplayOpen
+          }
         />
       </>
     );
@@ -464,8 +846,10 @@ const App: React.FC = () => {
       mode: GameMode.FREE,
       match: {
         currentRound: 1,
-        maxRounds: 4,
+        maxRounds: BASE_MAX_ROUNDS,
         scorePlayer: 0,
+        scoreAI: 0,
+        roundWinners: [],
         timer: 0,
       },
       taunt: 'Pratique seu parkour!',
@@ -476,16 +860,9 @@ const App: React.FC = () => {
         staminaDuration: 2.0,
         cameraZoom: initialDev.cameraZoom,
         cameraFollow: initialDev.cameraFollow,
-        ratios: {
-          farm: 0,
-          house: 45,
-          highrise: 0,
-          factory: 0,
-          ruins: 0,
-          foliage: 0,
-        },
-        riverWidth: 0,
-        riverFlow: 3,
+        ratios: { ...DEFAULT_MAP_PRESET.ratios },
+        riverWidth: DEFAULT_MAP_PRESET.riverWidth,
+        riverFlow: DEFAULT_MAP_PRESET.riverFlow,
       },
       mapId: 0,
       lastRoundResult: '',
@@ -494,8 +871,11 @@ const App: React.FC = () => {
 
   const [showMission, setShowMission] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
+  const [roundSessionId, setRoundSessionId] = useState(0);
+  const prePauseStatusRef = useRef<GameStatus>(GameStatus.PLAYING);
 
   const startGame = useCallback(() => {
+    setRoundSessionId((id) => id + 1);
     setGameState((prev) => ({
       ...prev,
       status: GameStatus.PREP,
@@ -503,13 +883,17 @@ const App: React.FC = () => {
       match: {
         ...prev.match,
         currentRound: 1,
+        maxRounds: BASE_MAX_ROUNDS,
         scorePlayer: 0,
-        timer: 3,
+        scoreAI: 0,
+        roundWinners: [],
+        timer: 5,
       },
     }));
   }, []);
 
   const playAgain = useCallback(() => {
+    setRoundSessionId((id) => id + 1);
     setGameState((prev) => ({
       ...prev,
       status: GameStatus.PREP,
@@ -517,8 +901,11 @@ const App: React.FC = () => {
       match: {
         ...prev.match,
         currentRound: 1,
+        maxRounds: BASE_MAX_ROUNDS,
         scorePlayer: 0,
-        timer: 3,
+        scoreAI: 0,
+        roundWinners: [],
+        timer: 5,
       },
       mapId: prev.mapId + 1,
     }));
@@ -526,21 +913,26 @@ const App: React.FC = () => {
 
   const togglePause = useCallback(() => {
     setGameState((prev) => {
-      if (prev.status === GameStatus.PLAYING || prev.status === GameStatus.PREP)
+      if (prev.status === GameStatus.PLAYING || prev.status === GameStatus.PREP) {
+        prePauseStatusRef.current = prev.status;
         return { ...prev, status: GameStatus.PAUSED };
-      if (prev.status === GameStatus.PAUSED) return { ...prev, status: GameStatus.PLAYING };
+      }
+      if (prev.status === GameStatus.PAUSED) {
+        return { ...prev, status: prePauseStatusRef.current };
+      }
       return prev;
     });
   }, []);
 
   const restartRound = useCallback(() => {
+    setRoundSessionId((id) => id + 1);
     setGameState((prev) => ({
       ...prev,
       status: GameStatus.PREP,
       lastRoundResult: '',
       match: {
         ...prev.match,
-        timer: 3,
+        timer: 5,
       },
     }));
   }, []);
@@ -550,6 +942,14 @@ const App: React.FC = () => {
       ...prev,
       lastRoundResult: '',
       status: GameStatus.IDLE,
+      match: {
+        ...prev.match,
+        currentRound: 1,
+        maxRounds: BASE_MAX_ROUNDS,
+        scorePlayer: 0,
+        scoreAI: 0,
+        roundWinners: [],
+      },
     }));
   }, []);
 
@@ -578,6 +978,19 @@ const App: React.FC = () => {
     });
   }, []);
 
+  const applyMapPreset = useCallback((preset: MapPreset) => {
+    setGameState((prev) => ({
+      ...prev,
+      settings: {
+        ...prev.settings,
+        ratios: { ...preset.ratios },
+        riverWidth: preset.riverWidth,
+        riverFlow: preset.riverFlow,
+      },
+      mapId: prev.mapId + 1,
+    }));
+  }, []);
+
   const updateRatio = useCallback(
     (changedKey: keyof GameSettings['ratios'], newValue: number) => {
       setGameState((prev) => {
@@ -593,9 +1006,11 @@ const App: React.FC = () => {
   );
 
   const nextRound = useCallback(() => {
+    setRoundSessionId((id) => id + 1);
     setGameState((prev) => {
-      const nextRound = prev.match.currentRound + 1;
-      if (nextRound > prev.match.maxRounds) {
+      if (prev.status === GameStatus.GAME_OVER) return prev;
+      const transition = advanceToNextRound(prev.match, prev.mode);
+      if (transition.nextStatus === GameStatus.GAME_OVER) {
         return { ...prev, status: GameStatus.GAME_OVER };
       }
       return {
@@ -604,8 +1019,9 @@ const App: React.FC = () => {
         lastRoundResult: '',
         match: {
           ...prev.match,
-          currentRound: nextRound,
-          timer: 3,
+          currentRound: transition.currentRound,
+          maxRounds: transition.maxRounds,
+          timer: 5,
         },
       };
     });
@@ -613,8 +1029,18 @@ const App: React.FC = () => {
 
   const handleRoundEnd = useCallback((playerWon: boolean) => {
     setGameState((prev) => {
-      const newScorePlayer = playerWon ? prev.match.scorePlayer + 1 : prev.match.scorePlayer;
-      const isGameOver = prev.match.currentRound >= prev.match.maxRounds;
+      if (
+        prev.status === GameStatus.ROUND_OVER ||
+        prev.status === GameStatus.GAME_OVER ||
+        prev.status === GameStatus.IDLE
+      ) {
+        return prev;
+      }
+
+      const resolution = resolveRoundOutcome(prev.match, prev.mode, playerWon);
+      if (resolution.nextStatus === GameStatus.ROUND_OVER) {
+        soundEffects.playRoundOutcome({ playerWon });
+      }
 
       let lastRoundResult = '';
       if (prev.mode === GameMode.HIDE_AND_SEEK) {
@@ -628,31 +1054,44 @@ const App: React.FC = () => {
 
       return {
         ...prev,
-        status: isGameOver ? GameStatus.GAME_OVER : GameStatus.ROUND_OVER,
+        status: resolution.nextStatus,
         lastRoundResult,
         match: {
           ...prev.match,
-          scorePlayer: newScorePlayer,
+          scorePlayer: resolution.scorePlayer,
+          scoreAI: resolution.scoreAI,
+          maxRounds: resolution.maxRounds,
+          roundWinners: resolution.roundWinners,
         },
       };
     });
   }, []);
 
   const handlePrepComplete = useCallback(() => {
-    setGameState((prev) => ({ ...prev, status: GameStatus.PLAYING }));
+    setGameState((prev) =>
+      prev.status === GameStatus.PREP ? { ...prev, status: GameStatus.PLAYING } : prev,
+    );
   }, []);
 
+  // Show mission banner for 3s at the start of each new round/session (including Free Mode)
   useEffect(() => {
-    if (gameState.status === GameStatus.PREP) {
-      setShowMission(true);
-      const timeout = setTimeout(() => {
-        setShowMission(false);
-      }, 3000);
-      return () => clearTimeout(timeout);
-    } else {
+    if (roundSessionId === 0) return;
+    setShowMission(true);
+    const timeout = setTimeout(() => {
+      setShowMission(false);
+    }, 3000);
+    return () => clearTimeout(timeout);
+  }, [roundSessionId]);
+
+  useEffect(() => {
+    if (
+      gameState.status === GameStatus.IDLE ||
+      gameState.status === GameStatus.ROUND_OVER ||
+      gameState.status === GameStatus.GAME_OVER
+    ) {
       setShowMission(false);
     }
-  }, [gameState.status, gameState.match.currentRound]);
+  }, [gameState.status]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -662,16 +1101,25 @@ const App: React.FC = () => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [togglePause]);
 
-  const showVirtualControls =
-    gameState.status === GameStatus.PLAYING || gameState.status === GameStatus.PREP;
-
   const setGameMode = useCallback((mode: GameMode) => {
     setGameState((prev) => ({ ...prev, mode }));
+  }, []);
+
+  const [flagsProgress, setFlagsProgress] = useState({ collected: 0, required: 3 });
+
+  const handleFlagsChange = useCallback((collected: number, required: number) => {
+    setFlagsProgress((prev) =>
+      prev.collected === collected && prev.required === required
+        ? prev
+        : { collected, required },
+    );
   }, []);
 
   const gameInterfaceProps = useMemo(
     () => ({
       gameState,
+      flagsCollected: flagsProgress.collected,
+      flagsRequired: flagsProgress.required,
       togglePause,
       startGame,
       playAgain,
@@ -681,12 +1129,15 @@ const App: React.FC = () => {
       updateSetting,
       updateRatio,
       resetRatios,
+      applyMapPreset,
       showMission,
       setIsEditing,
       setGameMode,
     }),
     [
       gameState,
+      flagsProgress.collected,
+      flagsProgress.required,
       togglePause,
       startGame,
       playAgain,
@@ -696,6 +1147,7 @@ const App: React.FC = () => {
       updateSetting,
       updateRatio,
       resetRatios,
+      applyMapPreset,
       showMission,
       setIsEditing,
       setGameMode,
@@ -711,13 +1163,14 @@ const App: React.FC = () => {
         settings={gameState.settings}
         isEditing={isEditing}
         mapId={gameState.mapId}
+        roundSessionId={roundSessionId}
         handleRoundEnd={handleRoundEnd}
         handlePrepComplete={handlePrepComplete}
+        onFlagsChange={handleFlagsChange}
         restartRound={restartRound}
         nextRound={nextRound}
         gameInterfaceProps={gameInterfaceProps}
       />
-      <OnScreenControls visible={showVirtualControls} />
     </div>
   );
 };

@@ -1,6 +1,11 @@
 import React from 'react';
 import * as THREE from 'three';
-import { updateEntityPhysics, SpatialHashGrid } from './physics';
+import {
+  updateEntityPhysics,
+  SpatialHashGrid,
+  EntityPhysicsState,
+  PhysicsInput,
+} from './physics';
 import { LadderState } from '../types';
 
 // Wrapper to bridge Game Inputs -> Physics Engine
@@ -15,13 +20,72 @@ const globalLadderState: LadderState = {
   wallClimbDir: new THREE.Vector2(0, 0),
 };
 const playerDirScratch = new THREE.Vector3();
+const aiDirScratch = new THREE.Vector3();
 const inputDirScratch = new THREE.Vector3();
 const camForwardScratch = new THREE.Vector3();
 const camRightScratch = new THREE.Vector3();
 const wallClimbDirScratch = new THREE.Vector2();
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
 const coyoteTimers = new WeakMap<THREE.Vector3, number>();
+const inWaterStates = new WeakMap<THREE.Vector3, boolean>();
+const exhaustedSprintRefs = new WeakSet<THREE.Vector3>();
 const COYOTE_TIME_DURATION = 0.1;
+
+const scratchState: EntityPhysicsState = {
+  pos: new THREE.Vector3(),
+  vel: new THREE.Vector3(),
+  isGrounded: false,
+  isCharging: false,
+  isRolling: false,
+  stamina: 100,
+  stunned: false,
+  stumbleTimer: 0,
+  stumbleVel: new THREE.Vector3(),
+  airTimeHigh: 0,
+  lastFallDistance: 0,
+  lastDir: new THREE.Vector2(),
+  noiseLevel: 0,
+  isClimbing: false,
+  ladderFaceAngle: 0,
+  isLadderSliding: false,
+  isNearLadder: false,
+  isLadderHanging: false,
+  isLadderMounting: false,
+  ladderMountTimer: 0,
+  isWallClimbing: false,
+  wallClimbProgress: 0,
+  wallClimbDir: wallClimbDirScratch,
+};
+
+const scratchActions: PhysicsInput['actions'] = {
+  jump: false,
+  allowCoyoteJump: false,
+  charge: false,
+  climb: false,
+  run: false,
+  attemptRoll: false,
+  ladderUp: false,
+  ladderDown: false,
+  grabLadder: false,
+};
+
+const scratchStats: PhysicsInput['stats'] = { speed: 1, climbSpeed: 2.5 };
+
+const scratchInput: PhysicsInput = {
+  dt: 0,
+  moveDir: inputDirScratch,
+  actions: scratchActions,
+  stats: scratchStats,
+  world: {
+    collisionGrid: null as unknown as SpatialHashGrid,
+    bGrid: [],
+    wGrid: [],
+    size: 0,
+    ladderZones: [],
+    riverOrientation: -1,
+    riverFlow: 0,
+  },
+};
 
 export const updatePlayerPhysics = (
   dt: number,
@@ -76,6 +140,7 @@ export const updatePlayerPhysics = (
     attemptRoll?: boolean;
   },
   ladderStateRef?: React.MutableRefObject<LadderState>,
+  isInWheat?: boolean,
 ) => {
   const activeLadderState = ladderStateRef?.current ?? globalLadderState;
 
@@ -90,9 +155,16 @@ export const updatePlayerPhysics = (
       isAnalogRunning = aiInput.run;
       if (inputDir.lengthSq() > 1) inputDir.normalize();
     } else {
-      // Get Camera Direction projected to XZ plane
+      // Get Camera Direction projected to XZ plane (with top-down fallback)
       camera.getWorldDirection(camForwardScratch);
       camForwardScratch.y = 0;
+      if (camForwardScratch.lengthSq() < 1e-6) {
+        camForwardScratch.set(0, 0, -1).applyQuaternion(camera.quaternion);
+        camForwardScratch.y = 0;
+        if (camForwardScratch.lengthSq() < 1e-6) {
+          camForwardScratch.set(0, 0, -1);
+        }
+      }
       camForwardScratch.normalize();
 
       // Calculate Right Vector (Forward x Up)
@@ -119,9 +191,9 @@ export const updatePlayerPhysics = (
         if (keys.current['a'] || keys.current['arrowleft']) inputDir.sub(camRightScratch);
       }
 
-      if (inputDir.lengthSq() > 0) {
+      if (inputDir.lengthSq() > 1) {
         // Clamp magnitude to 1.0 for analog (so diagonal isn't faster, but partial push is slower)
-        if (inputDir.lengthSq() > 1) inputDir.normalize();
+        inputDir.normalize();
       }
     }
   }
@@ -171,7 +243,12 @@ export const updatePlayerPhysics = (
   // --- PRE-JUMP LOGIC ---
   if (aiInput) {
     // AI jumps immediately when requesting jump on ground/ledge without 50ms pre-jump delay
-    if (justPressedJump && (isGrounded.current || canCoyoteJump) && !stunned && rollTimer.current <= 0) {
+    if (
+      justPressedJump &&
+      (isGrounded.current || canCoyoteJump) &&
+      !stunned &&
+      rollTimer.current <= 0
+    ) {
       performJump = true;
       jumpDelayTimer.current = 0;
     }
@@ -202,75 +279,92 @@ export const updatePlayerPhysics = (
     if (rollTimer.current < 0) rollTimer.current = 0;
   }
 
-  // 3. Prepare Physics State
-  const currentState = {
-    pos: pos,
-    vel: velocity,
-    isGrounded: isGrounded.current,
-    isCharging: isChargingRef.current,
-    isRolling: rollTimer.current > 0,
-    didStepUp: false,
-    stamina: stamina.current,
-    stunned: effectiveStunned,
-    stumbleTimer: stumbleTimer.current,
-    stumbleVel: stumbleVelocityRef.current,
-    airTimeHigh: airTimeHighPoint.current,
-    lastDir: playerLastDir.current,
-    noiseLevel: 0,
-    isClimbing: activeLadderState.isClimbing,
-    ladderFaceAngle: 0,
-    isLadderSliding: activeLadderState.isLadderSliding,
-    isNearLadder: false,
-    isLadderHanging: activeLadderState.isLadderHanging,
-    isLadderMounting: activeLadderState.isLadderMounting,
-    ladderMountTimer: activeLadderState.ladderMountTimer,
-    isWallClimbing: activeLadderState.isWallClimbing,
-    wallClimbProgress: activeLadderState.wallClimbProgress,
-    wallClimbDir: wallClimbDirScratch.copy(activeLadderState.wallClimbDir),
-  };
+  const prevAirTimeHigh = airTimeHighPoint.current;
+
+  // 3. Populate reusable Physics State (zero per-frame wrapper allocations)
+  scratchState.pos = pos;
+  scratchState.vel = velocity;
+  scratchState.isGrounded = isGrounded.current;
+  scratchState.isCharging = isChargingRef.current;
+  scratchState.isRolling = rollTimer.current > 0;
+  scratchState.stamina = stamina.current;
+  scratchState.stunned = effectiveStunned;
+  scratchState.stumbleTimer = stumbleTimer.current;
+  scratchState.stumbleVel = stumbleVelocityRef.current;
+  scratchState.airTimeHigh = prevAirTimeHigh;
+  scratchState.lastFallDistance = 0;
+  scratchState.lastDir = playerLastDir.current;
+  scratchState.noiseLevel = 0;
+  scratchState.isClimbing = activeLadderState.isClimbing;
+  scratchState.ladderFaceAngle = 0;
+  scratchState.isLadderSliding = activeLadderState.isLadderSliding;
+  scratchState.isNearLadder = false;
+  scratchState.isLadderHanging = activeLadderState.isLadderHanging;
+  scratchState.isLadderMounting = activeLadderState.isLadderMounting;
+  scratchState.ladderMountTimer = activeLadderState.ladderMountTimer;
+  scratchState.isWallClimbing = activeLadderState.isWallClimbing;
+  scratchState.wallClimbProgress = activeLadderState.wallClimbProgress;
+  scratchState.wallClimbDir = wallClimbDirScratch.copy(activeLadderState.wallClimbDir);
+  scratchState.isInWater = inWaterStates.get(pos) ?? false;
 
   const analogIn = keys.current.analog as { x: number; y: number } | null | undefined;
-  const isJoyUp = analogIn && analogIn.y < -0.3; // y < 0 is UP on thumbstick
-  const isJoyDown = analogIn && analogIn.y > 0.3;
+  const isJoyUp = !!analogIn && analogIn.y < -0.3; // y < 0 is UP on thumbstick
+  const isJoyDown = !!analogIn && analogIn.y > 0.3;
 
   const isLadderState =
-    currentState.isClimbing || currentState.isLadderSliding || currentState.isLadderHanging;
+    scratchState.isClimbing || scratchState.isLadderSliding || scratchState.isLadderHanging;
 
-  const inputs = {
-    dt: dt,
-    moveDir: inputDir,
-    actions: {
-      jump:
-        currentState.isGrounded || canCoyoteJump
-          ? (performJump && !isLadderState) || (justPressedJump && isLadderState)
-          : isJumpDown,
-      allowCoyoteJump: canCoyoteJump && !isLadderState,
-      charge: !!(aiInput ? aiInput.charge : keys.current['c']),
-      climb: !!(aiInput ? aiInput.climb : isJumpDown),
-      run: !!((keys.current['shift'] && !aiInput) || isAnalogRunning || (aiInput && aiInput.run)),
-      attemptRoll: jumpBufferTimer.current > 0 || !!(aiInput && aiInput.attemptRoll),
-      ladderUp:
-        !!(!aiInput && (keys.current['w'] || keys.current['arrowup'] || isJoyUp)) ||
-        !!(aiInput && aiInput.ladderUp),
-      ladderDown:
-        !!(!aiInput && (keys.current['s'] || keys.current['arrowdown'] || isJoyDown)) ||
-        !!(aiInput && aiInput.ladderDown),
-      grabLadder: !!(aiInput ? (aiInput.grabLadder ?? isJumpDown) : isJumpDown),
-    },
-    stats: { speed: speedSettings, climbSpeed: 2.5 },
-    world: {
-      collisionGrid: collisionGrid,
-      bGrid: bridgeGrid,
-      wGrid: waterGrid,
-      size: worldSize,
-      ladderZones,
-      riverOrientation,
-      riverFlow,
-    },
-  };
+  scratchActions.jump =
+    scratchState.isGrounded || canCoyoteJump
+      ? (performJump && !isLadderState) || (justPressedJump && isLadderState)
+      : isJumpDown;
+  scratchActions.allowCoyoteJump = canCoyoteJump && !isLadderState;
+  scratchActions.charge = !!(aiInput ? aiInput.charge : keys.current['c']);
+  scratchActions.climb = !!(aiInput ? aiInput.climb : isJumpDown);
+  scratchActions.run = !!(
+    (keys.current['shift'] && !aiInput) ||
+    isAnalogRunning ||
+    (aiInput && aiInput.run)
+  );
+  scratchActions.attemptRoll = jumpBufferTimer.current > 0 || !!(aiInput && aiInput.attemptRoll);
+  scratchActions.ladderUp =
+    !!(!aiInput && (keys.current['w'] || keys.current['arrowup'] || isJoyUp)) ||
+    !!(aiInput && aiInput.ladderUp);
+  scratchActions.ladderDown =
+    !!(!aiInput && (keys.current['s'] || keys.current['arrowdown'] || isJoyDown)) ||
+    !!(aiInput && aiInput.ladderDown);
+  scratchActions.grabLadder = !!(aiInput ? (aiInput.grabLadder ?? isJumpDown) : isJumpDown);
+
+  scratchStats.speed = speedSettings;
+  scratchStats.climbSpeed = 2.5;
+
+  scratchInput.dt = dt;
+  scratchInput.moveDir = inputDir;
+  scratchInput.world.collisionGrid = collisionGrid;
+  scratchInput.world.bGrid = bridgeGrid;
+  scratchInput.world.wGrid = waterGrid;
+  scratchInput.world.size = worldSize;
+  scratchInput.world.ladderZones = ladderZones;
+  scratchInput.world.riverOrientation = riverOrientation;
+  scratchInput.world.riverFlow = riverFlow;
+
+  // Exhaustion hysteresis: when stamina hits 0, disable sprint until it regenerates to 15%
+  if (stamina.current <= 0.1) {
+    exhaustedSprintRefs.add(pos);
+  } else if (stamina.current >= 15.0) {
+    exhaustedSprintRefs.delete(pos);
+  }
+  const isSprintExhausted = exhaustedSprintRefs.has(pos);
+  if (isSprintExhausted || isInWheat) {
+    scratchActions.run = false;
+  }
 
   // 4. Run Physics Engine
-  const nextState = updateEntityPhysics(currentState, inputs);
+  const nextState = updateEntityPhysics(scratchState, scratchInput);
+  inWaterStates.set(pos, !!nextState.isInWater);
+  if (nextState.stamina <= 0.1) {
+    exhaustedSprintRefs.add(pos);
+  }
 
   // Consume coyote timer once airborne with upward velocity
   if (!nextState.isGrounded && nextState.vel.y > 1.0) {
@@ -288,16 +382,12 @@ export const updatePlayerPhysics = (
   }
 
   // 5. Apply Results back to Mutable Refs
-  pos.copy(nextState.pos);
-  velocity.copy(nextState.vel);
   isGrounded.current = nextState.isGrounded;
   isChargingRef.current = nextState.isCharging;
   isRollingRef.current = nextState.isRolling;
   stamina.current = nextState.stamina;
   airTimeHighPoint.current = nextState.airTimeHigh;
-  playerLastDir.current.copy(nextState.lastDir);
   stumbleTimer.current = nextState.stumbleTimer;
-  stumbleVelocityRef.current.copy(nextState.stumbleVel);
 
   activeLadderState.isClimbing = nextState.isClimbing;
   activeLadderState.isLadderSliding = nextState.isLadderSliding;
@@ -313,11 +403,16 @@ export const updatePlayerPhysics = (
     jumpDelayTimer.current = 0;
   }
 
-  // Handle Landing Event
+  // Handle Landing Event (use recorded fall distance before airTimeHigh was reset on landing)
   let justLanded = false;
+  const landedFallDist =
+    nextState.lastFallDistance && nextState.lastFallDistance > 0
+      ? nextState.lastFallDistance
+      : Math.max(0, prevAirTimeHigh - nextState.pos.y);
+
   if (!wasGrounded && nextState.isGrounded) {
     landingAnimTimer.current = 0.3;
-    lastFallDistRef.current = currentState.airTimeHigh - nextState.pos.y;
+    lastFallDistRef.current = landedFallDist;
     justLanded = true;
   }
 
@@ -326,22 +421,26 @@ export const updatePlayerPhysics = (
     if (landingAnimTimer.current < 0) landingAnimTimer.current = 0;
   }
 
-  // Handle Fall Damage
+  // Handle Fall Damage (scale stun duration with actual fall distance, clamped to [1.0s, 5.0s])
   if (nextState.stunned && !effectiveStunned) {
-    const fallSeverity = nextState.airTimeHigh - nextState.pos.y - 2.5;
-    stunTimer.current = Math.max(2.0, fallSeverity * 0.8);
+    const fallSeverity = Math.max(0, landedFallDist - 4.0);
+    stunTimer.current = Math.min(5.0, Math.max(1.0, fallSeverity * 0.35));
     stumbleTimer.current = 0.15;
     effectiveStunned = true;
   }
 
+  const outDir = aiInput ? aiDirScratch : playerDirScratch;
+
   return {
     isRunning:
-      !!((keys.current['shift'] && !aiInput) || isAnalogRunning || (aiInput && aiInput.run)) &&
-      inputDir.lengthSq() > 0,
+      scratchActions.run &&
+      inputDir.lengthSq() > 0 &&
+      stamina.current > 0.1 &&
+      !exhaustedSprintRefs.has(pos),
     isCharging: nextState.isCharging || isVisualPreJumping,
     isRolling: nextState.isRolling,
     pMoving: inputDir.lengthSq() > 0,
-    pDir: playerDirScratch.set(nextState.lastDir.x, 0, nextState.lastDir.y),
+    pDir: outDir.set(nextState.lastDir.x, 0, nextState.lastDir.y),
     effectiveStunned,
     isStumbling: stumbleTimer.current > 0,
     isGrounded: nextState.isGrounded,

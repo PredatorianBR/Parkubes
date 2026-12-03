@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import { MatchContext } from '../MatchContext';
 import { VisualState } from '../types';
 import { ParticleEffects } from './ParticleEffects';
+import { SILENT_WALK_SPEED_THRESHOLD } from '../utils/soundEffects';
 
 interface CharacterProps {
   groupRef: React.RefObject<THREE.Group>;
@@ -24,6 +25,7 @@ interface CharacterProps {
   stunTimerRef?: React.MutableRefObject<number>;
   rollTimerRef?: React.MutableRefObject<number>;
   isHiding?: boolean;
+  roundOutcome?: 'celebrate' | 'cry' | null;
   staminaRef?: React.MutableRefObject<number>;
   currentSurface?: number;
   fallDistance?: number;
@@ -40,6 +42,7 @@ interface CharacterProps {
   lookAtPosRef?: React.MutableRefObject<THREE.Vector3 | null>;
   color?: string; // Optional coloring
   visible?: boolean; // Control character visibility (e.g. AI hidden when out of sight)
+  showOverlays?: boolean; // Hide floating HTML overlays (emoji, stun, stamina) on menus/end screens
   showXRay?: boolean; // Whether to render through-wall x-ray silhouette
 }
 
@@ -48,148 +51,168 @@ export const MatchTimerOverlay: React.FC = () => {
   return <>{timer}</>;
 };
 
-export const Character: React.FC<CharacterProps> = ({
-  groupRef,
-  staminaFillRef,
-  staminaGroupRef,
-  overlayContent,
-  visualStateRef,
-  stunned: _stunned = false,
-  isCharging: _isCharging = false,
-  isRolling: _isRolling = false,
-  isStumbling: _isStumbling = false,
-  isRunning: _isRunning = false,
-  isMoving: _isMoving = false,
-  moveSpeed: _moveSpeed = 0,
-  isGrounded: _isGrounded = true,
-  landingFactor: _landingFactor = 0,
-  stunTimerRef,
-  rollTimerRef,
-  isHiding: _isHiding = false,
-  staminaRef,
-  currentSurface: _currentSurface = 0,
-  fallDistance: _fallDistance = 0,
-  justLanded: _justLanded = false,
-  isClimbing: _isClimbing = false,
-  isLadderSliding: _isLadderSliding = false,
-  isNearLadder: _isNearLadder = false,
-  isLadderHanging: _isLadderHanging = false,
-  isLadderMounting: _isLadderMounting = false,
-  ladderFaceAngle: _ladderFaceAngle = 0,
-  isWallClimbing: _isWallClimbing = false,
-  wallClimbProgress: _wallClimbProgress = 0,
-  waterExitTimerRef,
-  lookAtPosRef,
-  color = '#1f91db', // Default character color (blue)
-  visible = true,
-  showXRay = true,
-}) => {
-  const stunIndicatorRef = useRef<HTMLDivElement>(null!);
-  const overlayWrapperRef = useRef<HTMLDivElement>(null!);
-  const bodyColorNormal = useMemo(
-    () => new THREE.Color(color).multiplyScalar(0.8).getStyle(),
-    [color],
-  );
-  const headColor = color;
-  const bodyColor = bodyColorNormal;
+const STUN_HEAD_COLOR = new THREE.Color('#9ca3af');
+const STUN_BODY_COLOR = new THREE.Color('#4b5563');
 
-  // Internal refs for animation parts
-  const modelGroup = useRef<THREE.Group>(null!);
-  const headMesh = useRef<THREE.Mesh>(null!);
-  const bodyMesh = useRef<THREE.Mesh>(null!);
-  const eyesMesh = useRef<THREE.Group>(null!);
+export const Character: React.FC<CharacterProps> = React.memo(
+  ({
+    groupRef,
+    staminaFillRef,
+    staminaGroupRef,
+    overlayContent,
+    visualStateRef,
+    stunned: _stunned = false,
+    isCharging: _isCharging = false,
+    isRolling: _isRolling = false,
+    isStumbling: _isStumbling = false,
+    isRunning: _isRunning = false,
+    isMoving: _isMoving = false,
+    moveSpeed: _moveSpeed = 0,
+    isGrounded: _isGrounded = true,
+    landingFactor: _landingFactor = 0,
+    stunTimerRef,
+    rollTimerRef,
+    isHiding: _isHiding = false,
+    staminaRef,
+    currentSurface: _currentSurface = 0,
+    fallDistance: _fallDistance = 0,
+    justLanded: _justLanded = false,
+    isClimbing: _isClimbing = false,
+    isLadderSliding: _isLadderSliding = false,
+    isNearLadder: _isNearLadder = false,
+    isLadderHanging: _isLadderHanging = false,
+    isLadderMounting: _isLadderMounting = false,
+    ladderFaceAngle: _ladderFaceAngle = 0,
+    isWallClimbing: _isWallClimbing = false,
+    wallClimbProgress: _wallClimbProgress = 0,
+    waterExitTimerRef,
+    lookAtPosRef,
+    color = '#1f91db', // Default character color (blue)
+    visible = true,
+    showOverlays = true,
+    showXRay = true,
+  }) => {
+    const stunIndicatorRef = useRef<HTMLDivElement>(null!);
+    const overlayWrapperRef = useRef<HTMLDivElement>(null!);
+    const headColorObj = useMemo(() => new THREE.Color(color), [color]);
+    const bodyColorObj = useMemo(() => new THREE.Color(color).multiplyScalar(0.8), [color]);
+    const bodyColorNormal = useMemo(() => bodyColorObj.getStyle(), [bodyColorObj]);
+    const headColor = color;
+    const bodyColor = bodyColorNormal;
 
-  // Animation State Refs
-  const idleTimer = useRef(0);
-  const walkPhase = useRef(0);
-  const baseYRef = useRef(0);
-  const baseRotX = useRef(0);
-  const baseRotZ = useRef(0);
-  const baseRotYModel = useRef(0);
-  const idleState = useRef(0);
-  const idleTargetRotY = useRef(0);
+    const lastStunColorState = useRef<boolean | null>(null);
 
-  // Roll Recovery Animation
-  const wasRolling = useRef(false);
-  const rollRecoveryTimer = useRef(0);
-  const ROLL_RECOVERY_DURATION = 0.35;
+    // Reset color cache whenever base color prop changes
+    const prevBaseColorRef = useRef(color);
+    if (prevBaseColorRef.current !== color) {
+      prevBaseColorRef.current = color;
+      lastStunColorState.current = null;
+    }
 
-  // Tired Breath State
-  const tiredBreathCount = useRef(0);
-  const isTiredBreathing = useRef(false);
-  const lastBreathCycle = useRef(0);
+    // Internal refs for animation parts
+    const modelGroup = useRef<THREE.Group>(null!);
+    const headMesh = useRef<THREE.Mesh>(null!);
+    const bodyMesh = useRef<THREE.Mesh>(null!);
+    const eyesMesh = useRef<THREE.Group>(null!);
+    const tearLeftRef = useRef<THREE.Mesh>(null!);
+    const tearRightRef = useRef<THREE.Mesh>(null!);
 
-  // Water Exit Animation State
-  const wasInWaterAnim = useRef(false);
-  const waterExitTimer = useRef(0);
+    // Animation State Refs
+    const idleTimer = useRef(0);
+    const walkPhase = useRef(0);
+    const baseYRef = useRef(0);
+    const baseRotX = useRef(0);
+    const prevWorldYRef = useRef<number | null>(null);
+    const vaultAnimTimerRef = useRef(0);
+    const vaultStartOffsetRef = useRef(0);
+    const baseRotZ = useRef(0);
+    const baseRotYModel = useRef(0);
+    const idleState = useRef(0);
+    const idleTargetRotY = useRef(0);
+    const idleShiftDir = useRef(1);
 
-  // Eye Blink State
-  const blinkTimer = useRef(0);
-  const nextBlinkTime = useRef(2 + Math.random() * 4);
-  const blinkPhase = useRef(0); // 0 = open, 1 = closing, 2 = opening
+    // Roll Recovery Animation
+    const wasRolling = useRef(false);
+    const rollRecoveryTimer = useRef(0);
+    const ROLL_RECOVERY_DURATION = 0.35;
 
-  // Stun bounce
-  const stunLandBounce = useRef(0);
-  const wasStunned = useRef(false);
+    // Tired Breath State
+    const tiredBreathCount = useRef(0);
+    const isTiredBreathing = useRef(false);
+    const lastBreathCycle = useRef(0);
 
-  // Charge anticipation
-  const chargeTimer = useRef(0);
-  const wasCharging = useRef(false);
+    // Water Exit Animation State
+    const wasInWaterAnim = useRef(false);
+    const waterExitTimer = useRef(0);
 
-  // Head independent animation
-  const headRotX = useRef(0);
-  const headScaleY = useRef(1);
+    // Eye Blink State
+    const blinkTimer = useRef(0);
+    const nextBlinkTime = useRef(2 + Math.random() * 4);
+    const blinkPhase = useRef(0); // 0 = open, 1 = closing, 2 = opening
 
-  // Wall Climb Animation State
-  const wallClimbPhase = useRef(0);
-  const wallClimbAnimTime = useRef(0);
-  const wasWallClimbing = useRef(false);
-  const wallClimbRecoveryTimer = useRef(0);
+    // Stun bounce
+    const stunLandBounce = useRef(0);
+    const wasStunned = useRef(false);
 
-  // Smooth Hiding / Crouch Transition & Alert Look-around
-  const hidingProgress = useRef(0);
-  const hidingLookTimer = useRef(0);
-  const hidingLookState = useRef(0); // 0 = forward, 1 = turning, 2 = holding glance, 3 = returning
-  const hidingNextLookTime = useRef(1.5 + Math.random() * 2.0);
-  const hidingLookTargetYaw = useRef(0);
-  const hidingLookTargetPitch = useRef(0);
+    // Charge anticipation
+    const chargeTimer = useRef(0);
+    const wasCharging = useRef(false);
 
-  useFrame((state, delta) => {
-    try {
-      const vs = visualStateRef?.current || {};
-    const stunned = vs.stunned ?? _stunned;
-    const isCharging = vs.isCharging ?? _isCharging;
-    const isRolling = vs.isRolling ?? _isRolling;
-    const isStumbling = vs.isStumbling ?? _isStumbling;
-    const isRunning = vs.isRunning ?? _isRunning;
-    const isMoving = vs.isMoving ?? _isMoving;
-    const moveSpeed = vs.moveSpeed ?? _moveSpeed;
-    const isGrounded = vs.isGrounded ?? _isGrounded;
-    const landingFactor = vs.landingFactor ?? _landingFactor;
-    const isHiding = vs.isHiding ?? _isHiding;
-    const currentSurface = vs.currentSurface ?? _currentSurface;
-    const fallDistance = vs.fallDistance ?? _fallDistance;
-    const isClimbing = vs.isClimbing ?? _isClimbing;
-    const isLadderSliding = vs.isLadderSliding ?? _isLadderSliding;
-    const isNearLadder = vs.isNearLadder ?? _isNearLadder;
-    const isLadderHanging = vs.isLadderHanging ?? _isLadderHanging;
-    const isLadderMounting = vs.isLadderMounting ?? _isLadderMounting;
-    const ladderFaceAngle = vs.ladderFaceAngle ?? _ladderFaceAngle;
-    const isWallClimbing = vs.isWallClimbing ?? _isWallClimbing;
-    const wallClimbProgress = vs.wallClimbProgress ?? _wallClimbProgress;
+    // Head independent animation
+    const headRotX = useRef(0);
+    const headScaleY = useRef(1);
 
-    const stunTimeLeft = stunTimerRef?.current || 0;
-    const time = state.clock.getElapsedTime();
+    // Wall Climb Animation State
+    const wallClimbPhase = useRef(0);
+    const wallClimbAnimTime = useRef(0);
+    const wasWallClimbing = useRef(false);
+    const wallClimbRecoveryTimer = useRef(0);
 
-    // ANIMATION PHASES
-    const GET_UP_DURATION = 0.7;
-    const isGettingUp =
-      stunned && !isStumbling && stunTimeLeft <= GET_UP_DURATION && stunTimeLeft > 0;
-    const isLyingDownAnim = stunned && !isStumbling && stunTimeLeft > GET_UP_DURATION;
+    // Smooth Hiding / Crouch Transition & Alert Look-around
+    const hidingProgress = useRef(0);
+    const hidingLookTimer = useRef(0);
+    const hidingLookState = useRef(0); // 0 = forward, 1 = turning, 2 = holding glance, 3 = returning
+    const hidingNextLookTime = useRef(1.5 + Math.random() * 2.0);
+    const hidingLookTargetYaw = useRef(0);
+    const hidingLookTargetPitch = useRef(0);
 
-    // --- EYE BLINK LOGIC ---
-    let eyeBlinkScale = 1.0;
-    blinkTimer.current += delta;
+    useFrame((state, rawDelta) => {
+      try {
+        const delta = Math.min(rawDelta, 0.05);
+        const vs = visualStateRef?.current || {};
+        const stunned = vs.stunned ?? _stunned;
+        const isCharging = vs.isCharging ?? _isCharging;
+        const isRolling = vs.isRolling ?? _isRolling;
+        const isStumbling = vs.isStumbling ?? _isStumbling;
+        const isRunning = vs.isRunning ?? _isRunning;
+        const isMoving = vs.isMoving ?? _isMoving;
+        const moveSpeed = vs.moveSpeed ?? _moveSpeed;
+        const isGrounded = vs.isGrounded ?? _isGrounded;
+        const landingFactor = vs.landingFactor ?? _landingFactor;
+        const isHiding = vs.isHiding ?? _isHiding;
+        const currentSurface = vs.currentSurface ?? _currentSurface;
+        const fallDistance = vs.fallDistance ?? _fallDistance;
+        const isClimbing = vs.isClimbing ?? _isClimbing;
+        const isLadderSliding = vs.isLadderSliding ?? _isLadderSliding;
+        const isNearLadder = vs.isNearLadder ?? _isNearLadder;
+        const isLadderHanging = vs.isLadderHanging ?? _isLadderHanging;
+        const isLadderMounting = vs.isLadderMounting ?? _isLadderMounting;
+        const ladderFaceAngle = vs.ladderFaceAngle ?? _ladderFaceAngle;
+        const isWallClimbing = vs.isWallClimbing ?? _isWallClimbing;
+        const wallClimbProgress = vs.wallClimbProgress ?? _wallClimbProgress;
+
+        const stunTimeLeft = stunTimerRef?.current || 0;
+        const time = state.clock.elapsedTime;
+
+        // ANIMATION PHASES
+        const GET_UP_DURATION = 0.7;
+        const isGettingUp =
+          stunned && !isStumbling && stunTimeLeft <= GET_UP_DURATION && stunTimeLeft > 0;
+        const isLyingDownAnim = stunned && !isStumbling && stunTimeLeft > GET_UP_DURATION;
+
+        // --- EYE BLINK LOGIC ---
+        let eyeBlinkScale = 1.0;
+        blinkTimer.current += delta;
     if (blinkPhase.current === 0) {
       // Waiting to blink
       if (blinkTimer.current >= nextBlinkTime.current) {
@@ -361,9 +384,10 @@ export const Character: React.FC<CharacterProps> = ({
             const roll = Math.random();
             if (roll < 0.35)
               idleState.current = 1; // Look around
-            else if (roll < 0.65)
+            else if (roll < 0.65) {
               idleState.current = 2; // Shift weight
-            else idleState.current = 3; // Stretch
+              idleShiftDir.current = Math.random() > 0.5 ? 1 : -1;
+            } else idleState.current = 3; // Stretch
             idleTimer.current = 0;
             if (idleState.current === 1) idleTargetRotY.current = (Math.random() - 0.5) * 1.2;
           }
@@ -387,7 +411,7 @@ export const Character: React.FC<CharacterProps> = ({
         // Shift Weight
         const tp = Math.min(idleTimer.current / 0.5, 1);
         const eased = Math.sin(tp * Math.PI);
-        bodyRotZ += eased * 0.06 * (Math.random() > 0.5 ? 1 : -1);
+        bodyRotZ += eased * 0.06 * idleShiftDir.current;
         if (idleTimer.current > 1.2) {
           idleState.current = 0;
           idleTimer.current = 0;
@@ -496,6 +520,45 @@ export const Character: React.FC<CharacterProps> = ({
 
         // Head counter-tilt (rolls opposite to body)
         targetHeadRotX = -0.15 * speedFact;
+      } else if (!isRunning && moveSpeed <= SILENT_WALK_SPEED_THRESHOLD) {
+        // --- SNEAKING / TIP-TOE ANIMATION (Silent stealth walk) ---
+        const sneakFreq = 6.2;
+        const sneakSpeedFact = Math.max(0.35, Math.min(1.0, moveSpeed / SILENT_WALK_SPEED_THRESHOLD));
+        walkPhase.current += delta * sneakFreq * sneakSpeedFact;
+        const t = walkPhase.current;
+
+        // 1. Low crouched stealth posture with subtle careful tip-toe lift (no bouncy hop)
+        const tiptoeLift = Math.pow(Math.abs(Math.sin(t)), 1.6);
+        bobY = tiptoeLift * 0.1 - 0.14;
+
+        // 2. Noticeable crouched squash while sneaking
+        moveSquash = 0.17 + (1 - tiptoeLift) * 0.04;
+
+        // 3. Deliberate, exaggerated slow tip-toe side sway
+        targetRotZ = Math.sin(t) * 0.18;
+
+        // 4. Careful weight transfer side-to-side
+        const sideShift = Math.sin(t) * 0.12;
+        if (modelGroup.current) {
+          modelGroup.current.position.x = THREE.MathUtils.lerp(
+            modelGroup.current.position.x,
+            sideShift,
+            delta * 12,
+          );
+        }
+
+        // 5. Sneaky forward hunch while keeping gaze mostly forward with subtle alert sweep
+        const alertScanYaw = Math.sin(time * 1.15) * 0.14;
+        const alertScanPitch = Math.cos(time * 1.4) * 0.04;
+        targetRotX = 0.28;
+        targetHeadRotX = -0.22 + alertScanPitch;
+
+        // 6. Sneaky shoulder twist with forward-focused head
+        targetRotY = Math.sin(t) * 0.14;
+        headRotYTarget = -targetRotY * 0.85 + alertScanYaw;
+
+        // 7. Minimal head bob (steady stealth gaze)
+        headBobLag = bobY * 0.1;
       } else {
         // --- GROUND WALK/RUN ANIMATION (Enhanced) ---
         const freq = isRunning ? 16 : 10;
@@ -969,8 +1032,9 @@ export const Character: React.FC<CharacterProps> = ({
       targetHeadRotX = -0.12;
     }
 
-    // Apply Lerps
-    const squashLerpSpeed = delta * 20;
+    // Apply Lerps (clamped to <= 1 so frame spikes never overshoot)
+    const clampedRotLerp = Math.min(1, rotLerpSpeed);
+    const squashLerpSpeed = Math.min(1, delta * 20);
 
     // Floating Animation (Water) - dual-frequency for organic feel
     let floatingY = 0;
@@ -985,32 +1049,69 @@ export const Character: React.FC<CharacterProps> = ({
       headRotYTarget += Math.sin(time * 0.7) * 0.04;
     }
 
+    // Automatic low-obstacle vault / step-up animation (fences, curbs, low ruins)
+    let vaultYOffset = 0;
+    let vaultRotX = 0;
+    let vaultRotZ = 0;
+    let vaultScaleY = 1.0;
+    if (groupRef.current) {
+      const curWorldY = groupRef.current.position.y;
+      if (prevWorldYRef.current !== null) {
+        const dyStep = curWorldY - prevWorldYRef.current;
+        if (
+          dyStep > 0.35 &&
+          dyStep <= 2.1 &&
+          isGrounded &&
+          !isClimbing &&
+          !isWallClimbing &&
+          !isLadderMounting &&
+          !isRolling &&
+          !stunned
+        ) {
+          vaultAnimTimerRef.current = 0.28;
+          vaultStartOffsetRef.current = -Math.min(dyStep, 1.85);
+        }
+      }
+      prevWorldYRef.current = curWorldY;
+
+      if (vaultAnimTimerRef.current > 0) {
+        vaultAnimTimerRef.current = Math.max(0, vaultAnimTimerRef.current - delta);
+        const p = 1 - vaultAnimTimerRef.current / 0.28;
+        const arc = Math.sin(p * Math.PI);
+        vaultYOffset = vaultStartOffsetRef.current * (1 - p) * (1 - p) + arc * 0.42;
+        vaultRotX = arc * 0.42;
+        vaultRotZ = arc * 0.18;
+        vaultScaleY = 1.0 + arc * 0.16;
+      }
+    }
+
     // Apply Container Rotation and Position
     if (modelGroup.current) {
       if (applyRoll) {
         modelGroup.current.rotation.x = targetRotX;
         baseRotX.current = targetRotX;
-        baseYRef.current = THREE.MathUtils.lerp(baseYRef.current, targetPivotY, delta * 20);
+        baseYRef.current = THREE.MathUtils.lerp(baseYRef.current, targetPivotY, squashLerpSpeed);
       } else {
         if (baseRotX.current > Math.PI) baseRotX.current -= Math.PI * 2;
-        baseRotX.current = THREE.MathUtils.lerp(baseRotX.current, targetRotX, rotLerpSpeed);
-        baseRotZ.current = THREE.MathUtils.lerp(baseRotZ.current, targetRotZ, rotLerpSpeed);
+        baseRotX.current = THREE.MathUtils.lerp(baseRotX.current, targetRotX, clampedRotLerp);
+        baseRotZ.current = THREE.MathUtils.lerp(baseRotZ.current, targetRotZ, clampedRotLerp);
         baseRotYModel.current = THREE.MathUtils.lerp(
           baseRotYModel.current,
           targetRotY,
-          rotLerpSpeed,
+          clampedRotLerp,
         );
-        modelGroup.current.rotation.x = baseRotX.current + floatingRotX;
-        modelGroup.current.rotation.z = baseRotZ.current + floatingRotZ;
+        modelGroup.current.rotation.x = baseRotX.current + floatingRotX + vaultRotX;
+        modelGroup.current.rotation.z = baseRotZ.current + floatingRotZ + vaultRotZ;
         modelGroup.current.rotation.y = baseRotYModel.current;
-        baseYRef.current = THREE.MathUtils.lerp(baseYRef.current, targetPivotY, rotLerpSpeed);
+        baseYRef.current = THREE.MathUtils.lerp(baseYRef.current, targetPivotY, clampedRotLerp);
       }
 
-      modelGroup.current.position.y = baseYRef.current + bobY + floatingY;
+      modelGroup.current.position.y = baseYRef.current + bobY + floatingY + vaultYOffset;
+      modelGroup.current.scale.set(1.0 / Math.sqrt(vaultScaleY), vaultScaleY, 1.0 / Math.sqrt(vaultScaleY));
       modelGroup.current.position.z = THREE.MathUtils.lerp(
         modelGroup.current.position.z,
         targetZOffset,
-        delta * 15,
+        Math.min(1, delta * 15),
       );
     }
 
@@ -1050,26 +1151,35 @@ export const Character: React.FC<CharacterProps> = ({
       const distToTarget = Math.hypot(toTargetX, toTargetZ);
 
       // Only look directly at the other character when within close proximity (<= 14.0m)
-      if (distToTarget <= 14.0) {
+      if (distToTarget <= 14.0 && distToTarget > 0.01) {
         const bodyYaw = groupRef.current.rotation.y;
-        // Rotate world offset into character's local coordinates
-        const localTargetX = toTargetX * Math.cos(-bodyYaw) - toTargetZ * Math.sin(-bodyYaw);
-        const localTargetZ = toTargetX * Math.sin(-bodyYaw) + toTargetZ * Math.cos(-bodyYaw);
+        const worldAngle = Math.atan2(toTargetX, toTargetZ);
+        const targetHeadYaw = Math.atan2(
+          Math.sin(worldAngle - bodyYaw),
+          Math.cos(worldAngle - bodyYaw),
+        );
 
-        // Local yaw angle to face the target
-        const targetHeadYaw = -Math.atan2(localTargetX, localTargetZ);
-        if (Math.abs(targetHeadYaw) < 2.5) {
-          headRotYTarget = THREE.MathUtils.clamp(targetHeadYaw, -1.4, 1.4);
+        const MAX_HEAD_YAW = Math.PI / 3; // 60 degrees
+        const MAX_HEAD_PITCH = Math.PI / 6; // 30 degrees
+        if (distToTarget <= 0.35 && toTargetY < -0.4) {
+          // Target is directly below (e.g. falling straight down): look down immediately
+          targetHeadRotX = MAX_HEAD_PITCH;
+        } else if (Math.abs(targetHeadYaw) < Math.PI / 2) {
+          headRotYTarget = THREE.MathUtils.clamp(targetHeadYaw, -MAX_HEAD_YAW, MAX_HEAD_YAW);
 
-          const horizontalDist = Math.hypot(localTargetX, localTargetZ);
-          if (horizontalDist > 0.3) {
-            const targetHeadPitch = -Math.atan2(toTargetY, horizontalDist);
-            targetHeadRotX = THREE.MathUtils.clamp(targetHeadPitch, -0.75, 0.75);
+          if (distToTarget > 0.05) {
+            const targetHeadPitch = -Math.atan2(toTargetY, distToTarget);
+            targetHeadRotX = THREE.MathUtils.clamp(
+              targetHeadPitch,
+              -MAX_HEAD_PITCH,
+              MAX_HEAD_PITCH,
+            );
           }
         }
       }
     }
 
+    const headYawLerp = Math.min(1, delta * 5.2);
     if (headMesh.current) {
       // Head position with vertical lag compensation
       const headTargetY = targetHeadLocalY - headBobLag;
@@ -1082,13 +1192,21 @@ export const Character: React.FC<CharacterProps> = ({
       headMesh.current.rotation.y = THREE.MathUtils.lerp(
         headMesh.current.rotation.y,
         headRotYTarget,
-        delta * 10,
+        headYawLerp,
       );
-      headRotX.current = THREE.MathUtils.lerp(headRotX.current, targetHeadRotX, delta * 8);
+      headRotX.current = THREE.MathUtils.lerp(
+        headRotX.current,
+        targetHeadRotX,
+        Math.min(1, delta * 5.5),
+      );
       headMesh.current.rotation.x = headRotX.current;
       // Head squash compensation (stays rounder when body squishes)
       const headSquashComp = 1.0 + totalSquash * 0.12;
-      headScaleY.current = THREE.MathUtils.lerp(headScaleY.current, headSquashComp, delta * 15);
+      headScaleY.current = THREE.MathUtils.lerp(
+        headScaleY.current,
+        headSquashComp,
+        Math.min(1, delta * 15),
+      );
       headMesh.current.scale.y = headScaleY.current;
     }
     if (eyesMesh.current) {
@@ -1102,33 +1220,98 @@ export const Character: React.FC<CharacterProps> = ({
       eyesMesh.current.rotation.y = THREE.MathUtils.lerp(
         eyesMesh.current.rotation.y,
         headRotYTarget,
-        delta * 10,
+        headYawLerp,
       );
       eyesMesh.current.rotation.x = headRotX.current;
       // Eye blink: scale Y of the eyes group
       eyesMesh.current.scale.y = THREE.MathUtils.lerp(
         eyesMesh.current.scale.y,
         eyeBlinkScale,
-        delta * 40,
+        Math.min(1, delta * 40),
       );
     }
 
-    if (headMesh.current) {
-      const hMat = headMesh.current.material as THREE.MeshStandardMaterial;
-      if (hMat) hMat.color.set(stunned ? '#9ca3af' : color);
+    // Round Outcome Emotes: Winner celebrates (joyful hops), Loser cries (slumped sobbing + teardrops)
+    const outcome = vs.roundOutcome ?? null;
+    const tEmote = state.clock.elapsedTime;
+    if (outcome === 'celebrate' && modelGroup.current) {
+      const hopPhase = tEmote * 8.0;
+      const hop = Math.abs(Math.sin(hopPhase));
+      modelGroup.current.position.y += hop * 0.55;
+      modelGroup.current.rotation.z = Math.sin(hopPhase * 0.5) * 0.2;
+      modelGroup.current.rotation.x = -0.08 * hop;
+      const stretch = 1.0 + (hop - 0.35) * 0.22;
+      const squashXZ = 1.0 / Math.sqrt(Math.max(0.6, stretch));
+      modelGroup.current.scale.set(squashXZ, stretch, squashXZ);
+      if (headMesh.current) {
+        headMesh.current.rotation.x = -0.22;
+        headMesh.current.rotation.y = Math.sin(tEmote * 5.0) * 0.22;
+      }
+      if (eyesMesh.current) {
+        eyesMesh.current.rotation.x = -0.22;
+        eyesMesh.current.rotation.y = Math.sin(tEmote * 5.0) * 0.22;
+      }
+    } else if (outcome === 'cry' && modelGroup.current) {
+      const sob = Math.sin(tEmote * 11.0);
+      modelGroup.current.position.y -= 0.14;
+      modelGroup.current.rotation.x = 0.22 + sob * 0.05;
+      modelGroup.current.rotation.z = Math.sin(tEmote * 4.5) * 0.08;
+      modelGroup.current.scale.set(1.06, 0.88 + sob * 0.035, 1.06);
+      const headShake = Math.sin(tEmote * 5.2) * 0.26;
+      if (headMesh.current) {
+        headMesh.current.rotation.x = 0.42;
+        headMesh.current.rotation.y = headShake;
+      }
+      if (eyesMesh.current) {
+        eyesMesh.current.rotation.x = 0.42;
+        eyesMesh.current.rotation.y = headShake;
+        eyesMesh.current.scale.y = 0.45;
+      }
     }
-    if (bodyMesh.current) {
-      const bMat = bodyMesh.current.material as THREE.MeshStandardMaterial;
-      if (bMat) bMat.color.set(stunned ? '#4b5563' : bodyColorNormal);
+
+    // Animated cyan teardrops streaming down from the eyes when crying
+    if (tearLeftRef.current && tearRightRef.current) {
+      const isCrying = outcome === 'cry';
+      tearLeftRef.current.visible = isCrying;
+      tearRightRef.current.visible = isCrying;
+      if (isCrying) {
+        const dropL = (tEmote * 2.2) % 1;
+        const dropR = (tEmote * 2.2 + 0.5) % 1;
+        tearLeftRef.current.position.set(-0.36, -0.16 - dropL * 0.48, 0.76);
+        tearRightRef.current.position.set(0.36, -0.16 - dropR * 0.48, 0.76);
+        const sL = 1.0 - dropL * 0.45;
+        const sR = 1.0 - dropR * 0.45;
+        tearLeftRef.current.scale.set(sL, sL * 1.4, sL);
+        tearRightRef.current.scale.set(sR, sR * 1.4, sR);
+      }
     }
+
+    if (lastStunColorState.current !== stunned) {
+      lastStunColorState.current = stunned;
+      if (headMesh.current) {
+        const hMat = headMesh.current.material as THREE.MeshStandardMaterial;
+        if (hMat) hMat.color.copy(stunned ? STUN_HEAD_COLOR : headColorObj);
+      }
+      if (bodyMesh.current) {
+        const bMat = bodyMesh.current.material as THREE.MeshStandardMaterial;
+        if (bMat) bMat.color.copy(stunned ? STUN_BODY_COLOR : bodyColorObj);
+      }
+    }
+
     const isCharacterVisible = groupRef.current ? groupRef.current.visible !== false : visible;
     if (overlayWrapperRef.current) {
-      overlayWrapperRef.current.style.display = isCharacterVisible ? 'block' : 'none';
+      const nextDisplay = isCharacterVisible ? 'block' : 'none';
+      if (overlayWrapperRef.current.style.display !== nextDisplay) {
+        overlayWrapperRef.current.style.display = nextDisplay;
+      }
     }
     if (stunIndicatorRef.current) {
-      stunIndicatorRef.current.style.display = isCharacterVisible && stunned ? 'block' : 'none';
+      const nextDisplay = isCharacterVisible && stunned ? 'block' : 'none';
+      if (stunIndicatorRef.current.style.display !== nextDisplay) {
+        stunIndicatorRef.current.style.display = nextDisplay;
+      }
     }
-    if (staminaGroupRef?.current && !isCharacterVisible) {
+    if (staminaGroupRef?.current && !isCharacterVisible && staminaGroupRef.current.style.display !== 'none') {
       staminaGroupRef.current.style.display = 'none';
     }
   } catch (err) {
@@ -1156,20 +1339,26 @@ export const Character: React.FC<CharacterProps> = ({
       />
       <group ref={groupRef} visible={visible}>
         {/* UI Elements */}
-        {overlayContent && (
+        {showOverlays && overlayContent && (
           <Html
             position={[0, 5.7, 0]}
             center
             style={{ pointerEvents: 'none', whiteSpace: 'nowrap', zIndex: 101 }}
           >
-            <div ref={overlayWrapperRef}>
+            <div
+              ref={overlayWrapperRef}
+              style={{
+                display:
+                  groupRef.current?.visible === false || !visible ? 'none' : 'block',
+              }}
+            >
               {overlayContent}
             </div>
           </Html>
         )}
 
         {/* Stun Indicator - Show during the entire stun sequence */}
-        {visible && (
+        {showOverlays && visible && (
           <Html position={[0, 5.0, 0]} center style={{ pointerEvents: 'none', zIndex: 100 }}>
             <div ref={stunIndicatorRef} style={{ display: 'none' }} className="text-xl animate-spin">
               💫
@@ -1178,7 +1367,7 @@ export const Character: React.FC<CharacterProps> = ({
         )}
 
         {/* Stamina Bar */}
-        {visible && staminaGroupRef && staminaFillRef && (
+        {showOverlays && visible && staminaGroupRef && staminaFillRef && (
           <Html position={[0, 4.4, 0]} center style={{ pointerEvents: 'none', zIndex: 90 }}>
             <div
               ref={staminaGroupRef}
@@ -1333,9 +1522,34 @@ export const Character: React.FC<CharacterProps> = ({
                 </mesh>
               )}
             </mesh>
+
+            {/* Left & Right Teardrops (shown during 'cry' roundOutcome) */}
+            <mesh
+              ref={tearLeftRef}
+              position={[-0.36, -0.2, 0.78]}
+              visible={false}
+              castShadow={false}
+              receiveShadow={false}
+              renderOrder={2.3}
+            >
+              <boxGeometry args={[0.09, 0.14, 0.06]} />
+              <meshStandardMaterial color="#38bdf8" emissive="#0ea5e9" emissiveIntensity={0.4} roughness={0.1} />
+            </mesh>
+            <mesh
+              ref={tearRightRef}
+              position={[0.36, -0.2, 0.78]}
+              visible={false}
+              castShadow={false}
+              receiveShadow={false}
+              renderOrder={2.3}
+            >
+              <boxGeometry args={[0.09, 0.14, 0.06]} />
+              <meshStandardMaterial color="#38bdf8" emissive="#0ea5e9" emissiveIntensity={0.4} roughness={0.1} />
+            </mesh>
           </group>
         </group>
       </group>
     </>
   );
-};
+  },
+);

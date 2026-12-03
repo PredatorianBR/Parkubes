@@ -13,6 +13,24 @@ export interface LadderState {
 
 export type Position = [number, number, number];
 
+export interface FlagObjective {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  collected: boolean;
+}
+
+export interface FullReplayController {
+  active: boolean;
+  playing: boolean;
+  speed: number;
+  time: number;
+  duration: number;
+  seekTo: number | null;
+  roundNumber?: number | null;
+}
+
 export enum GameStatus {
   IDLE = 'IDLE',
   PREP = 'PREP',
@@ -145,6 +163,8 @@ export interface MatchState {
   currentRound: number;
   maxRounds: number;
   scorePlayer: number;
+  scoreAI: number;
+  roundWinners?: ('player' | 'ai')[];
   timer: number;
 }
 
@@ -181,4 +201,6 @@ export interface VisualState {
   ladderFaceAngle?: number;
   isWallClimbing?: boolean;
   wallClimbProgress?: number;
+  isInWheat?: boolean;
+  roundOutcome?: 'celebrate' | 'cry' | null;
 }

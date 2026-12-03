@@ -1,27 +1,44 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { GameStatus, Position } from '../../types';
 import { FLOOR_HEIGHT } from '../../utils/physics';
 import { WallAC, RoofAC } from './AcUnits';
 import { Chimney } from './Chimney';
-import { DoorBlock, IndustrialDoorBlock } from './Doors';
+import { BuildingDoors } from './Doors';
 import { Ladder } from './Ladder';
 import { GridMaterial } from '../GridMaterial';
-import { BlinkingWindow } from './BlinkingWindow';
+import { BuildingWindows } from './BlinkingWindow';
 import { Roof } from './Roof';
+
+const WIREFRAME_OFFSETS: ReadonlyArray<readonly [number, number]> = [
+  [0, 0],
+  [0.02, 0.02],
+  [-0.02, -0.02],
+  [0.02, -0.02],
+  [-0.02, 0.02],
+];
 
 function createLineSegmentsGeometry(shape: THREE.Shape): THREE.BufferGeometry {
   const points = shape.getPoints();
-  const vertices: number[] = [];
-  for (let i = 0; i < points.length - 1; i++) {
-    const p1 = points[i];
-    const p2 = points[i + 1];
-    vertices.push(p1.x, 0, p1.y);
-    vertices.push(p2.x, 0, p2.y);
+  const segCount = Math.max(0, points.length - 1);
+  const vertices = new Float32Array(segCount * WIREFRAME_OFFSETS.length * 6);
+  let idx = 0;
+  for (let o = 0; o < WIREFRAME_OFFSETS.length; o++) {
+    const [ox, oz] = WIREFRAME_OFFSETS[o];
+    for (let i = 0; i < segCount; i++) {
+      const p1 = points[i];
+      const p2 = points[i + 1];
+      vertices[idx++] = p1.x + ox;
+      vertices[idx++] = 0;
+      vertices[idx++] = p1.y + oz;
+      vertices[idx++] = p2.x + ox;
+      vertices[idx++] = 0;
+      vertices[idx++] = p2.y + oz;
+    }
   }
   const geom = new THREE.BufferGeometry();
-  geom.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+  geom.setAttribute('position', new THREE.BufferAttribute(vertices, 3));
   return geom;
 }
 
@@ -58,10 +75,45 @@ function offsetOrthogonalPolygon(points: [number, number][], d: number): [number
   return offsetPoints;
 }
 
-interface CachedMeshFadeEntry {
-  mesh: THREE.Mesh;
-  materials: THREE.Material[];
-  isLadder: boolean;
+const BAYER_DITHER_GLSL = `
+#include <clipping_planes_fragment>
+if (uFadeOpacity < 0.999) {
+  if (uFadeOpacity <= 0.001) discard;
+  vec2 dPos = floor(mod(gl_FragCoord.xy, 4.0));
+  vec4 bRow = dPos.y < 0.5 ? vec4(0.0625, 0.5625, 0.1875, 0.6875)
+            : dPos.y < 1.5 ? vec4(0.8125, 0.3125, 0.9375, 0.4375)
+            : dPos.y < 2.5 ? vec4(0.2500, 0.7500, 0.1250, 0.6250)
+                           : vec4(1.0000, 0.5000, 0.8750, 0.3750);
+  float dThresh = dPos.x < 0.5 ? bRow.x
+                : dPos.x < 1.5 ? bRow.y
+                : dPos.x < 2.5 ? bRow.z
+                               : bRow.w;
+  if (uFadeOpacity < dThresh) discard;
+}
+`;
+
+function injectDitherFade(mat: THREE.Material, fadeUniform: { value: number }): void {
+  if (mat.userData.__ditherFadePatched) return;
+  mat.userData.__ditherFadePatched = true;
+
+  const prevOnBeforeCompile = mat.onBeforeCompile;
+  const prevCacheKey = mat.customProgramCacheKey?.bind(mat);
+
+  mat.customProgramCacheKey = () => `${prevCacheKey ? prevCacheKey() : ''}|dither-fade-v1`;
+  mat.onBeforeCompile = (shader, renderer) => {
+    if (prevOnBeforeCompile) {
+      prevOnBeforeCompile.call(mat, shader, renderer);
+    }
+    shader.uniforms.uFadeOpacity = fadeUniform;
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform float uFadeOpacity;`,
+      )
+      .replace('#include <clipping_planes_fragment>', BAYER_DITHER_GLSL);
+  };
+  mat.needsUpdate = true;
 }
 
 export interface BuildingProps {
@@ -95,11 +147,13 @@ export interface BuildingProps {
   ladders?: { pos: Position; rot: [number, number, number]; height: number }[];
   variant?: number;
   isLit?: boolean;
+  litBuildingIdRef?: React.MutableRefObject<string | null>;
   isCooking?: boolean;
   showWireframe?: boolean;
   showGrid?: boolean;
   status?: GameStatus;
   debugMode?: boolean;
+  activeLadderPosRef?: React.MutableRefObject<{ x: number; z: number } | null>;
 }
 
 export const Building: React.FC<BuildingProps> = React.memo(
@@ -117,12 +171,57 @@ export const Building: React.FC<BuildingProps> = React.memo(
     windows = [],
     doors = [],
     ladders = [],
+    isLit = false,
+    litBuildingIdRef,
     isCooking = false,
+    showWireframe = true,
     showGrid = false,
+    activeLadderPosRef,
   }) => {
     const groupRef = useRef<THREE.Group>(null!);
-    const cachedMeshesRef = useRef<CachedMeshFadeEntry[]>([]);
+    const wireframeRef = useRef<THREE.LineSegments>(null!);
+    const fillMeshRef = useRef<THREE.Mesh>(null!);
+    const doorMarkersRef = useRef<THREE.Group>(null!);
+    const detailsGroupRef = useRef<THREE.Group>(null!);
+    const laddersGroupRef = useRef<THREE.Group>(null!);
+    const doorArrowRefs = useRef<(THREE.Mesh | null)[]>([]);
+    const fadeUniformRef = useRef({ value: 1.0 });
+    const ladderFadeUniformRef = useRef({ value: 1.0 });
+    const forceLitUniformRef = useRef({ value: isLit ? 1 : 0 });
+    const hullMaterialsRef = useRef<THREE.Material[]>([]);
+    const doorMarkerMaterial = useMemo(
+      () =>
+        new THREE.MeshBasicMaterial({
+          color: '#facc15',
+          transparent: true,
+          opacity: 0,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+        }),
+      [],
+    );
+    useEffect(() => () => doorMarkerMaterial.dispose(), [doorMarkerMaterial]);
+    const ladderMarkerMaterial = useMemo(
+      () =>
+        new THREE.MeshBasicMaterial({
+          color: '#e0f2fe',
+          transparent: true,
+          opacity: 0,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+        }),
+      [],
+    );
+    useEffect(() => () => ladderMarkerMaterial.dispose(), [ladderMarkerMaterial]);
     const lastSettledOccludedRef = useRef<boolean | null>(null);
+    const lastSettledLitRef = useRef(false);
+    const lastSettledClimbingRef = useRef(false);
+    const unoccludeHoldRef = useRef(0);
+    const showWireframeRef = useRef(showWireframe);
+    if (showWireframeRef.current !== showWireframe) {
+      showWireframeRef.current = showWireframe;
+      lastSettledOccludedRef.current = null;
+    }
     const [w, h, d] = scale;
     const isFactory = type === 'factory';
 
@@ -444,15 +543,15 @@ export const Building: React.FC<BuildingProps> = React.memo(
       };
     }, [hullGeometry, fillGeometry, wireframeEdges, roofBaseGeometry, roofShadowGeometry]);
 
-    // Cache child meshes and assign renderOrders once after mount/update instead of traversing every frame
-    useEffect(() => {
+    // Patch every child material ONCE with screen-door Bayer 4x4 dither dissolve so ALL building elements
+    // (walls, roofs, lit windows, doors, ACs, chimneys, ladders) dissolve identically in the opaque pass
+    // with zero Z-fighting, zero back-side bleed-through, zero emissive desync, and zero runtime recompiles.
+    useLayoutEffect(() => {
       if (!groupRef.current) return;
-      const entries: CachedMeshFadeEntry[] = [];
+      const hullMats: THREE.Material[] = [];
 
       groupRef.current.traverse((child) => {
         if (child instanceof THREE.Mesh && child.userData.type !== 'footprint') {
-          child.visible = true;
-
           let partType = child.userData.type;
           let p = child.parent;
           while (!partType && p) {
@@ -464,33 +563,22 @@ export const Building: React.FC<BuildingProps> = React.memo(
           }
 
           const isLadder = partType === 'ladder' || !!child.userData.isLadder;
+          const isHull = partType === 'hull';
           const materials = Array.isArray(child.material) ? child.material : [child.material];
-
-          if (partType === 'hull') {
-            child.renderOrder = 10;
-          } else if (partType === 'roof') {
-            const isShadow = materials.some((m) => m.transparent || m.opacity < 0.999);
-            child.renderOrder = isShadow ? 12 : 11;
-          } else if (isLadder) {
-            child.renderOrder = 13;
-          } else if (partType === 'detail-fade') {
-            child.renderOrder = child instanceof THREE.InstancedMesh ? 14 : 13;
-          } else {
-            child.renderOrder = 13;
-          }
+          const targetUniform = isLadder ? ladderFadeUniformRef.current : fadeUniformRef.current;
 
           for (let i = 0; i < materials.length; i++) {
             const mat = materials[i];
-            if (mat.userData.initialOpacity === undefined) {
-              mat.userData.initialOpacity = mat.opacity !== undefined ? mat.opacity : 1.0;
+            if (!mat) continue;
+            injectDitherFade(mat, targetUniform);
+            if (isHull) {
+              hullMats.push(mat);
             }
           }
-
-          entries.push({ mesh: child, materials, isLadder });
         }
       });
 
-      cachedMeshesRef.current = entries;
+      hullMaterialsRef.current = hullMats;
       lastSettledOccludedRef.current = null;
     }, [hullGeometry, parts, windows, doors, ladders, attachedChimneys, acs, chimney]);
 
@@ -498,25 +586,29 @@ export const Building: React.FC<BuildingProps> = React.memo(
     const currentWireframeOpacity = useRef(0.0);
     const currentFillOpacity = useRef(0.0);
 
+    const isSingleFloor = h <= FLOOR_HEIGHT + 0.5;
+    const outlineColor = isSingleFloor ? '#bae6fd' : '#3b82f6';
+    const footprintFillColor = isSingleFloor ? '#7dd3fc' : '#1d4ed8';
+
     const wireframeMaterial = useMemo(() => {
       return new THREE.LineBasicMaterial({
-        color: '#00e5ff',
+        color: outlineColor,
         transparent: true,
         opacity: 0.0,
         depthWrite: false,
         blending: THREE.AdditiveBlending,
       });
-    }, []);
+    }, [outlineColor]);
 
     const fillMaterial = useMemo(() => {
       return new THREE.MeshBasicMaterial({
-        color: '#00e5ff',
+        color: footprintFillColor,
         transparent: true,
         opacity: 0.0,
         depthWrite: false,
         side: THREE.DoubleSide,
       });
-    }, []);
+    }, [footprintFillColor]);
 
     useEffect(() => {
       return () => {
@@ -525,18 +617,49 @@ export const Building: React.FC<BuildingProps> = React.memo(
       };
     }, [wireframeMaterial, fillMaterial]);
 
+    const chimneyPos = useMemo<[number, number, number] | null>(
+      () => (chimney ? [0, chimney.position[1] - posArr[1], 0] : null),
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+      [chimney, posArr[1]],
+    );
+
     useFrame((_state, delta) => {
       if (!groupRef.current) return;
       const dt = Math.min(delta, 0.1);
 
-      const isOccluded = occludedBuildingIdsRef.current.has(id);
+      const rawOccluded = occludedBuildingIdsRef.current.has(id);
+      if (rawOccluded) {
+        unoccludeHoldRef.current = 0.18;
+      } else if (unoccludeHoldRef.current > 0) {
+        unoccludeHoldRef.current = Math.max(0, unoccludeHoldRef.current - dt);
+      }
+      const isOccluded = rawOccluded || unoccludeHoldRef.current > 0;
+      const currentlyLit = litBuildingIdRef ? litBuildingIdRef.current === id : isLit;
+      let isClimbingThisLadder = false;
+      const activeLP = activeLadderPosRef?.current;
+      if (activeLP && ladders.length > 0) {
+        const bx = position[0];
+        const bz = position[2];
+        for (let li = 0; li < ladders.length; li++) {
+          const lx = bx + ladders[li].pos[0];
+          const lz = bz + ladders[li].pos[2];
+          if (Math.hypot(activeLP.x - lx, activeLP.z - lz) < 1.8) {
+            isClimbingThisLadder = true;
+            break;
+          }
+        }
+      }
+      const showWf = showWireframeRef.current;
       const targetOpacity = isOccluded ? 0.0 : 1.0;
-      const targetWireframeOpacity = isOccluded ? 0.95 : 0.0;
-      const targetFillOpacity = isOccluded ? 1.0 : 0.0;
+      const targetWireframeOpacity = isOccluded && showWf ? 0.95 : 0.0;
+      const targetFillOpacity = isOccluded && showWf ? 1.0 : 0.0;
 
-      // Skip all mesh updates when opacity fade has completely settled
+      // Skip all updates when fade, lit state, and ladder climb state have completely settled
       if (
+        (rawOccluded || unoccludeHoldRef.current <= 0) &&
         lastSettledOccludedRef.current === isOccluded &&
+        lastSettledLitRef.current === currentlyLit &&
+        lastSettledClimbingRef.current === isClimbingThisLadder &&
         Math.abs(currentOpacity.current - targetOpacity) < 0.001 &&
         Math.abs(currentWireframeOpacity.current - targetWireframeOpacity) < 0.001 &&
         Math.abs(currentFillOpacity.current - targetFillOpacity) < 0.001
@@ -544,51 +667,75 @@ export const Building: React.FC<BuildingProps> = React.memo(
         return;
       }
 
+      // Sync lit-windows shader uniform & ground door exit arrows (zero React re-renders)
+      forceLitUniformRef.current.value = currentlyLit ? 1 : 0;
+      const arrowRotZ = currentlyLit ? -Math.PI / 2 : Math.PI / 2;
+      for (let i = 0; i < doorArrowRefs.current.length; i++) {
+        const arrow = doorArrowRefs.current[i];
+        if (arrow) arrow.rotation.z = arrowRotZ;
+      }
+
+      const alpha = Math.min(1, dt * (isOccluded ? 20.0 : 13.0));
       const prevOpacity = currentOpacity.current;
-      currentOpacity.current = THREE.MathUtils.lerp(prevOpacity, targetOpacity, dt * 8.0);
-      if (Math.abs(currentOpacity.current - targetOpacity) < 0.001) {
+      currentOpacity.current = THREE.MathUtils.lerp(prevOpacity, targetOpacity, alpha);
+      if (Math.abs(currentOpacity.current - targetOpacity) < 0.02) {
         currentOpacity.current = targetOpacity;
       }
 
-      const entries = cachedMeshesRef.current;
-      const depthWriteVal = currentOpacity.current > 0.001;
-      for (let i = 0; i < entries.length; i++) {
-        const entry = entries[i];
-        const meshOpacity = entry.isLadder
-          ? currentOpacity.current * 0.85 + 0.15
-          : currentOpacity.current;
+      const buildingVisible = currentOpacity.current > 0.001;
+      fadeUniformRef.current.value = currentOpacity.current;
+      ladderFadeUniformRef.current.value = isClimbingThisLadder ? 1.0 : currentOpacity.current;
 
-        for (let m = 0; m < entry.materials.length; m++) {
-          const mat = entry.materials[m];
-          mat.opacity = mat.userData.initialOpacity * meshOpacity;
-          const targetTransparent = mat.opacity < 0.999;
-          if (mat.transparent !== targetTransparent) {
-            mat.transparent = targetTransparent;
-            mat.needsUpdate = true;
-          }
-          mat.depthWrite = depthWriteVal;
-        }
+      // Atomically hide/show all building details (roofs, windows, doors, ACs, chimneys) together
+      if (detailsGroupRef.current && detailsGroupRef.current.visible !== buildingVisible) {
+        detailsGroupRef.current.visible = buildingVisible;
+      }
+      const ladderVisible = isClimbingThisLadder || buildingVisible;
+      if (laddersGroupRef.current && laddersGroupRef.current.visible !== ladderVisible) {
+        laddersGroupRef.current.visible = ladderVisible;
+      }
+
+      // Keep hull mesh visible even at 0 opacity so its castShadow never disappears;
+      // disable colorWrite/depthWrite only at 0 opacity so it stays 100% invisible without blocking depth.
+      const hullMats = hullMaterialsRef.current;
+      for (let i = 0; i < hullMats.length; i++) {
+        const mat = hullMats[i];
+        if (mat.colorWrite !== buildingVisible) mat.colorWrite = buildingVisible;
+        if (mat.depthWrite !== buildingVisible) mat.depthWrite = buildingVisible;
       }
 
       currentWireframeOpacity.current = THREE.MathUtils.lerp(
         currentWireframeOpacity.current,
         targetWireframeOpacity,
-        dt * 8.0,
+        alpha,
       );
-      if (Math.abs(currentWireframeOpacity.current - targetWireframeOpacity) < 0.001) {
+      if (Math.abs(currentWireframeOpacity.current - targetWireframeOpacity) < 0.01) {
         currentWireframeOpacity.current = targetWireframeOpacity;
       }
       wireframeMaterial.opacity = currentWireframeOpacity.current;
+      if (wireframeRef.current) {
+        wireframeRef.current.visible = currentWireframeOpacity.current > 0.001;
+      }
+      doorMarkerMaterial.opacity = currentlyLit
+        ? 0.95
+        : Math.min(1, currentWireframeOpacity.current * 1.15);
+      ladderMarkerMaterial.opacity = Math.min(1, currentWireframeOpacity.current * 1.15);
+      if (doorMarkersRef.current) {
+        doorMarkersRef.current.visible = currentlyLit || currentWireframeOpacity.current > 0.001;
+      }
 
       currentFillOpacity.current = THREE.MathUtils.lerp(
         currentFillOpacity.current,
         targetFillOpacity,
-        dt * 8.0,
+        alpha,
       );
-      if (Math.abs(currentFillOpacity.current - targetFillOpacity) < 0.001) {
+      if (Math.abs(currentFillOpacity.current - targetFillOpacity) < 0.01) {
         currentFillOpacity.current = targetFillOpacity;
       }
       fillMaterial.opacity = currentFillOpacity.current;
+      if (fillMeshRef.current) {
+        fillMeshRef.current.visible = currentFillOpacity.current > 0.001;
+      }
 
       if (
         currentOpacity.current === targetOpacity &&
@@ -596,6 +743,8 @@ export const Building: React.FC<BuildingProps> = React.memo(
         currentFillOpacity.current === targetFillOpacity
       ) {
         lastSettledOccludedRef.current = isOccluded;
+        lastSettledLitRef.current = currentlyLit;
+        lastSettledClimbingRef.current = isClimbingThisLadder;
       } else {
         lastSettledOccludedRef.current = null;
       }
@@ -607,122 +756,193 @@ export const Building: React.FC<BuildingProps> = React.memo(
           <GridMaterial color={color} showGrid={showGrid} floorHeight={FLOOR_HEIGHT} />
         </mesh>
 
-        <lineSegments geometry={wireframeEdges} position={[0, -h / 2 + 0.06, 0]}>
-          <primitive object={wireframeMaterial} attach="material" />
-        </lineSegments>
-        <lineSegments geometry={wireframeEdges} position={[0.02, -h / 2 + 0.06, 0.02]}>
-          <primitive object={wireframeMaterial} attach="material" />
-        </lineSegments>
-        <lineSegments geometry={wireframeEdges} position={[-0.02, -h / 2 + 0.06, -0.02]}>
-          <primitive object={wireframeMaterial} attach="material" />
-        </lineSegments>
-        <lineSegments geometry={wireframeEdges} position={[0.02, -h / 2 + 0.06, -0.02]}>
-          <primitive object={wireframeMaterial} attach="material" />
-        </lineSegments>
-        <lineSegments geometry={wireframeEdges} position={[-0.02, -h / 2 + 0.06, 0.02]}>
+        <lineSegments
+          ref={wireframeRef}
+          geometry={wireframeEdges}
+          position={[0, -h / 2 + 0.06, 0]}
+          visible={false}
+        >
           <primitive object={wireframeMaterial} attach="material" />
         </lineSegments>
 
         <mesh
+          ref={fillMeshRef}
           geometry={fillGeometry}
           position={[0, -h / 2 + 0.05, 0]}
+          visible={false}
           userData={{ type: 'footprint' }}
         >
           <primitive object={fillMaterial} attach="material" />
         </mesh>
 
-        {shape?.active &&
-        shape.points &&
-        shape.points.length >= 3 &&
-        roofBaseGeometry &&
-        roofShadowGeometry ? (
-          <>
-            <mesh
-              geometry={roofBaseGeometry}
-              castShadow={false}
-              receiveShadow
-              userData={{ type: 'roof' }}
-            >
-              <primitive object={roofMaterial} attach="material" />
-            </mesh>
-            <mesh geometry={roofShadowGeometry} castShadow={false} userData={{ type: 'roof' }}>
-              <primitive object={roofShadowMaterial} attach="material" />
-            </mesh>
-          </>
-        ) : (
-          parts.map((part, i) => (
-            <group key={i} position={part.pos}>
-              <group position={[0, h / 2, 0]}>
-                <Roof size={part.size} color={roofColor} />
+        {(doors.length > 0 || ladders.length > 0) && (
+          <group ref={doorMarkersRef} position={[0, -h / 2 + 0.08, 0]} visible={false}>
+            {doors.map((door, idx) => {
+              const doorW = door.type === 'industrial' ? 3.5 : 1.8;
+              return (
+                <group
+                  key={`door-marker-${idx}`}
+                  position={[door.pos[0], 0, door.pos[2]]}
+                  rotation={[0, door.rot[1], 0]}
+                >
+                  {/* Threshold bar along the doorway */}
+                  <mesh rotation={[-Math.PI / 2, 0, 0]} userData={{ type: 'footprint' }}>
+                    <planeGeometry args={[doorW, 0.36]} />
+                    <primitive object={doorMarkerMaterial} attach="material" />
+                  </mesh>
+                  {/* Arrow pointing inward to enter (when outside) or outward to exit (when inside) */}
+                  <mesh
+                    ref={(el) => {
+                      doorArrowRefs.current[idx] = el;
+                    }}
+                    position={[0, 0, 0.45]}
+                    rotation={[-Math.PI / 2, 0, isLit ? -Math.PI / 2 : Math.PI / 2]}
+                    userData={{ type: 'footprint' }}
+                  >
+                    <circleGeometry args={[0.32, 3]} />
+                    <primitive object={doorMarkerMaterial} attach="material" />
+                  </mesh>
+                </group>
+              );
+            })}
+            {ladders.map((ladder, idx) => (
+              <group
+                key={`ladder-marker-${idx}`}
+                position={[ladder.pos[0], 0, ladder.pos[2]]}
+                rotation={[0, ladder.rot[1], 0]}
+              >
+                {/* Two parallel rails extending outward from the wall */}
+                <mesh
+                  position={[-0.36, 0, 0.55]}
+                  rotation={[-Math.PI / 2, 0, 0]}
+                  userData={{ type: 'footprint' }}
+                >
+                  <planeGeometry args={[0.14, 1.05]} />
+                  <primitive object={ladderMarkerMaterial} attach="material" />
+                </mesh>
+                <mesh
+                  position={[0.36, 0, 0.55]}
+                  rotation={[-Math.PI / 2, 0, 0]}
+                  userData={{ type: 'footprint' }}
+                >
+                  <planeGeometry args={[0.14, 1.05]} />
+                  <primitive object={ladderMarkerMaterial} attach="material" />
+                </mesh>
+                {/* Three horizontal rungs */}
+                {[0.25, 0.55, 0.85].map((rz, rIdx) => (
+                  <mesh
+                    key={`rung-${rIdx}`}
+                    position={[0, 0, rz]}
+                    rotation={[-Math.PI / 2, 0, 0]}
+                    userData={{ type: 'footprint' }}
+                  >
+                    <planeGeometry args={[0.72, 0.12]} />
+                    <primitive object={ladderMarkerMaterial} attach="material" />
+                  </mesh>
+                ))}
               </group>
-            </group>
-          ))
+            ))}
+          </group>
         )}
 
-        <group userData={{ type: 'detail-fade' }}>
-          {windows.map((item, i) => (
-            <BlinkingWindow
-              key={i}
-              position={item.pos}
-              rotation={item.rot}
+        <group ref={detailsGroupRef}>
+          {shape?.active &&
+          shape.points &&
+          shape.points.length >= 3 &&
+          roofBaseGeometry &&
+          roofShadowGeometry ? (
+            <>
+              <mesh
+                geometry={roofBaseGeometry}
+                castShadow={false}
+                receiveShadow
+                userData={{ type: 'roof' }}
+              >
+                <primitive object={roofMaterial} attach="material" />
+              </mesh>
+              <mesh geometry={roofShadowGeometry} castShadow={false} userData={{ type: 'roof' }}>
+                <primitive object={roofShadowMaterial} attach="material" />
+              </mesh>
+            </>
+          ) : (
+            parts.map((part, i) => (
+              <group key={i} position={part.pos}>
+                <group position={[0, h / 2, 0]}>
+                  <Roof size={part.size} color={roofColor} />
+                </group>
+              </group>
+            ))
+          )}
+
+          {windows.length > 0 && (
+            <BuildingWindows
+              windows={windows}
               size={1.0}
-              color="white"
               type={isFactory ? 'industrial' : 'residential'}
-              forceOn={isFactory}
+              forceLit={isLit}
+              forceLitUniform={forceLitUniformRef.current}
             />
-          ))}
-        </group>
+          )}
 
-        <group userData={{ type: 'detail-fade' }}>
-          {doors.map((item, i) =>
-            item.type === 'industrial' ? (
-              <IndustrialDoorBlock key={`door-${i}`} position={item.pos} rotation={item.rot} />
-            ) : (
-              <DoorBlock key={`door-${i}`} position={item.pos} rotation={item.rot} />
-            ),
+          {doors.length > 0 && <BuildingDoors doors={doors} />}
+
+          <group userData={{ type: 'detail-fade' }}>
+            {attachedChimneys.map((item, i) => (
+              <Chimney
+                key={`chim-${i}`}
+                position={item.pos}
+                scale={item.scale}
+                color={item.color}
+                smoke={isFactory ? true : isCooking && item.smoke}
+                rotation={item.rotation}
+                isIndustrial={isFactory}
+                showGrid={showGrid}
+              />
+            ))}
+          </group>
+
+          <group userData={{ type: 'detail-fade' }}>
+            {acs.map((item, i) =>
+              item.type === 'wall' ? (
+                <WallAC
+                  key={`ac-${i}`}
+                  position={item.pos}
+                  scale={item.scale}
+                  color={item.color}
+                  rotation={item.rotation}
+                  showGrid={showGrid}
+                />
+              ) : (
+                <RoofAC
+                  key={`ac-${i}`}
+                  position={item.pos}
+                  scale={item.scale}
+                  color={item.color}
+                  rotation={item.rotation}
+                  showGrid={showGrid}
+                />
+              ),
+            )}
+          </group>
+
+          {chimney && chimneyPos && (
+            <group
+              position={[chimney.position[0] - posArr[0], 0, chimney.position[2] - posArr[2]]}
+              userData={{ type: 'detail-fade' }}
+            >
+              <Chimney
+                position={chimneyPos}
+                scale={chimney.scale}
+                color={chimney.color}
+                smoke={isFactory ? true : isCooking}
+                isIndustrial={isFactory}
+                showGrid={showGrid}
+              />
+            </group>
           )}
         </group>
 
-        <group userData={{ type: 'detail-fade' }}>
-          {attachedChimneys.map((item, i) => (
-            <Chimney
-              key={`chim-${i}`}
-              position={new THREE.Vector3(...item.pos)}
-              scale={item.scale}
-              color={item.color}
-              smoke={isFactory ? true : isCooking && item.smoke}
-              rotation={item.rotation}
-              isIndustrial={isFactory}
-              showGrid={showGrid}
-            />
-          ))}
-        </group>
-
-        <group userData={{ type: 'detail-fade' }}>
-          {acs.map((item, i) =>
-            item.type === 'wall' ? (
-              <WallAC
-                key={`ac-${i}`}
-                position={new THREE.Vector3(...item.pos)}
-                scale={item.scale}
-                color={item.color}
-                rotation={item.rotation}
-                showGrid={showGrid}
-              />
-            ) : (
-              <RoofAC
-                key={`ac-${i}`}
-                position={new THREE.Vector3(...item.pos)}
-                scale={item.scale}
-                color={item.color}
-                rotation={item.rotation}
-                showGrid={showGrid}
-              />
-            ),
-          )}
-        </group>
-
-        <group userData={{ type: 'detail-fade' }}>
+        <group ref={laddersGroupRef} userData={{ type: 'detail-fade' }}>
           {ladders.map((item, i) => (
             <Ladder
               key={`ladder-${i}`}
@@ -732,22 +952,6 @@ export const Building: React.FC<BuildingProps> = React.memo(
             />
           ))}
         </group>
-
-        {chimney && (
-          <group
-            position={[chimney.position[0] - posArr[0], 0, chimney.position[2] - posArr[2]]}
-            userData={{ type: 'detail-fade' }}
-          >
-            <Chimney
-              position={new THREE.Vector3(0, chimney.position[1] - posArr[1], 0)}
-              scale={chimney.scale}
-              color={chimney.color}
-              smoke={isFactory ? true : isCooking}
-              isIndustrial={isFactory}
-              showGrid={showGrid}
-            />
-          </group>
-        )}
       </group>
     );
   },

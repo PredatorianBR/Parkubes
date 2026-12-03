@@ -6,6 +6,7 @@ import {
   isPositionBlocked,
   checkLineOfSight,
   SpatialHashGrid,
+  CollisionBox,
   PLAYER_HEIGHT,
   PLAYER_RADIUS,
   CLIMB_THRESHOLD,
@@ -13,13 +14,42 @@ import {
   calculateMaxJumpDistance,
 } from './physics';
 import { VoxelObject } from '../types';
-import { MinBinaryHeap } from './heap';
+import { MinBinaryHeap, NumberMinHeap } from './heap';
 
 export { MinBinaryHeap };
 
 export const MAX_SCALABLE_HEIGHT = FLOOR_HEIGHT + 0.5; // 6.5m (1 floor height limit: only <= 1 floor is scalable without ladder)
 
 export type EdgeType = 'walk' | 'climb' | 'drop' | 'ladder' | 'jump';
+
+const EDGE_TYPE_TO_CODE: Record<EdgeType, number> = {
+  walk: 1,
+  climb: 2,
+  drop: 3,
+  ladder: 4,
+  jump: 5,
+};
+const CODE_TO_EDGE_TYPE: (EdgeType | undefined)[] = [
+  undefined,
+  'walk',
+  'climb',
+  'drop',
+  'ladder',
+  'jump',
+];
+
+const NEIGHBOR_OFFSETS: readonly [number, number][] = [
+  [-1, 0],
+  [1, 0],
+  [0, -1],
+  [0, 1],
+  [-1, -1],
+  [-1, 1],
+  [1, -1],
+  [1, 1],
+];
+
+const CORRIDOR_SAMPLES = [0.25, 0.5, 0.75] as const;
 
 export interface LadderZone {
   minX: number;
@@ -52,24 +82,71 @@ export interface NavEdge {
   cost: number;
 }
 
+interface IndexedNavEdge {
+  targetIdx: number;
+  target: NavNode;
+  type: EdgeType;
+  typeCode: number;
+  cost: number;
+}
+
+interface ScoredCandidate {
+  node: NavNode;
+  score: number;
+}
+
+function insertTopK(list: ScoredCandidate[], node: NavNode, score: number, maxK: number): void {
+  const len = list.length;
+  if (len === maxK && score <= list[len - 1].score) return;
+
+  let pos = len < maxK ? len : maxK - 1;
+  if (len < maxK) {
+    list.push({ node, score });
+  } else {
+    list[pos].node = node;
+    list[pos].score = score;
+  }
+
+  while (pos > 0 && list[pos].score > list[pos - 1].score) {
+    const tmp = list[pos];
+    list[pos] = list[pos - 1];
+    list[pos - 1] = tmp;
+    pos--;
+  }
+}
+
 const scratchPosA = new THREE.Vector3();
 const scratchPosB = new THREE.Vector3();
 const scratchPatrolTarget = new THREE.Vector3();
+const scratchBoxes: CollisionBox[] = [];
 
 export class NavigationGraph {
   public nodes: Map<string, NavNode> = new Map();
   public nodesArray: NavNode[] = [];
   public edges: Map<string, NavEdge[]> = new Map();
   public ladderZones: LadderZone[] = [];
-  private gridBuckets: Map<number, NavNode[]> = new Map();
+  private gridBuckets: (NavNode[] | undefined)[];
   public collisionGrid?: SpatialHashGrid;
   public bGrid: number[][] = [];
   public wGrid: number[][] = [];
   private solidRoofGrid: number[][] = [];
   private nearWaterGrid: Uint8Array;
-  private mapHasWater: boolean = false;
-  private worldSize: number;
+  private hasLowElevatedCell: Uint8Array;
+  private mapHasWater = false;
+  private mapHasLowElevated = false;
+  public readonly worldSize: number;
   private halfSize: number;
+
+  // Dense indexed graph & reusable zero-allocation A* buffers
+  private nodeIndexMap: Map<string, number> = new Map();
+  private indexedEdges: IndexedNavEdge[][] = [];
+  private astarHeap = new NumberMinHeap(512);
+  private astarGScore = new Float64Array(0);
+  private astarCameFrom = new Int32Array(0);
+  private astarCameFromEdge = new Uint8Array(0);
+  private astarGStamp = new Int32Array(0);
+  private astarClosedStamp = new Int32Array(0);
+  private astarStamp = 0;
 
   constructor(mapData: {
     objects: VoxelObject[];
@@ -87,12 +164,80 @@ export class NavigationGraph {
     this.collisionGrid = mapData.collisionGrid;
     this.bGrid = mapData.bGrid || [];
     this.wGrid = mapData.wGrid || [];
-    this.nearWaterGrid = new Uint8Array(this.worldSize * this.worldSize);
+    const totalCells = this.worldSize * this.worldSize;
+    this.gridBuckets = new Array(totalCells);
+    this.nearWaterGrid = new Uint8Array(totalCells);
+    this.hasLowElevatedCell = new Uint8Array(totalCells);
 
     this.precomputeGrids(mapData.collisionGrid);
     this.buildNodes(mapData);
-    this.nodesArray = Array.from(this.nodes.values());
     this.buildEdges(mapData);
+    this.finalizeIndex();
+  }
+
+  private getBucket(gx: number, gz: number): NavNode[] | undefined {
+    if (gx < 0 || gx >= this.worldSize || gz < 0 || gz >= this.worldSize) return undefined;
+    return this.gridBuckets[gx * this.worldSize + gz];
+  }
+
+  private addToBucket(node: NavNode): void {
+    if (node.gx < 0 || node.gx >= this.worldSize || node.gz < 0 || node.gz >= this.worldSize) {
+      return;
+    }
+    const idx = node.gx * this.worldSize + node.gz;
+    let bucket = this.gridBuckets[idx];
+    if (!bucket) {
+      bucket = [];
+      this.gridBuckets[idx] = bucket;
+    }
+    bucket.push(node);
+    if (!node.isWater && node.y > 0.5 && node.y <= 2.5) {
+      this.hasLowElevatedCell[idx] = 1;
+      this.mapHasLowElevated = true;
+    }
+  }
+
+  private finalizeIndex(): void {
+    this.nodesArray = Array.from(this.nodes.values());
+    const count = this.nodesArray.length;
+    this.nodeIndexMap.clear();
+    for (let i = 0; i < count; i++) {
+      this.nodeIndexMap.set(this.nodesArray[i].id, i);
+    }
+
+    this.indexedEdges = new Array(count);
+    for (let i = 0; i < count; i++) {
+      const node = this.nodesArray[i];
+      const rawEdges = this.edges.get(node.id);
+      if (!rawEdges || rawEdges.length === 0) {
+        this.indexedEdges[i] = [];
+        continue;
+      }
+      const list: IndexedNavEdge[] = new Array(rawEdges.length);
+      let outLen = 0;
+      for (let j = 0; j < rawEdges.length; j++) {
+        const e = rawEdges[j];
+        const targetIdx = this.nodeIndexMap.get(e.target.id);
+        if (targetIdx !== undefined) {
+          list[outLen++] = {
+            targetIdx,
+            target: e.target,
+            type: e.type,
+            typeCode: EDGE_TYPE_TO_CODE[e.type],
+            cost: e.cost,
+          };
+        }
+      }
+      list.length = outLen;
+      this.indexedEdges[i] = list;
+    }
+
+    this.astarGScore = new Float64Array(count);
+    this.astarCameFrom = new Int32Array(count);
+    this.astarCameFromEdge = new Uint8Array(count);
+    this.astarGStamp = new Int32Array(count);
+    this.astarClosedStamp = new Int32Array(count);
+    this.astarStamp = 0;
   }
 
   private precomputeGrids(collisionGrid: SpatialHashGrid): void {
@@ -162,15 +307,29 @@ export class NavigationGraph {
     wGrid: number[][];
   }) {
     const { collisionGrid, bGrid, wGrid, objects } = mapData;
+    const borderMargin = PLAYER_RADIUS - 0.36;
+    const minBound = -this.halfSize + borderMargin;
+    const maxBound = this.halfSize - borderMargin;
+    const reachMin = -this.halfSize + PLAYER_RADIUS + 0.12;
+    const reachMax = this.halfSize - PLAYER_RADIUS - 0.12;
+    const groundTargetClearance = PLAYER_RADIUS + 0.20; // 1.00m -> centers 2-wide (2.0m) corridors cleanly
+    const roofTargetClearance = PLAYER_RADIUS + 0.10; // ~0.90m on rooftops
+    const uniqueHeights = new Set<number>();
 
     // 1. Probing nodes across the grid XZ coordinates
     for (let gx = 0; gx < this.worldSize; gx++) {
-      for (let gz = 0; gz < this.worldSize; gz++) {
-        const worldX = gx + 0.5 - this.halfSize;
-        const worldZ = gz + 0.5 - this.halfSize;
+      const worldX = gx + 0.5 - this.halfSize;
+      if (worldX < minBound || worldX > maxBound) continue;
 
-        // Gather unique standing heights at this cell
-        const uniqueHeights = new Set<number>();
+      const bCol = bGrid[gx];
+      const wCol = wGrid[gx];
+      const solidCol = this.solidRoofGrid[gx];
+
+      for (let gz = 0; gz < this.worldSize; gz++) {
+        const worldZ = gz + 0.5 - this.halfSize;
+        if (worldZ < minBound || worldZ > maxBound) continue;
+
+        uniqueHeights.clear();
 
         // Check ground / water height
         const groundH = getTerrainHeight(
@@ -196,10 +355,15 @@ export class NavigationGraph {
           }
         }
 
-        // Probe building rooftop heights by querying boxes
-        const nearbyBoxes = collisionGrid.query(worldX, worldZ, 0.5);
-        for (const box of nearbyBoxes) {
-          // Check if box contains XZ
+        // Probe building rooftop heights using zero-allocation queryInto
+        const nearbyCount = collisionGrid.queryInto(
+          worldX,
+          worldZ,
+          groundTargetClearance + 0.25,
+          scratchBoxes,
+        );
+        for (let b = 0; b < nearbyCount; b++) {
+          const box = scratchBoxes[b];
           if (
             worldX >= box.minX &&
             worldX <= box.maxX &&
@@ -207,11 +371,7 @@ export class NavigationGraph {
             worldZ <= box.maxZ
           ) {
             const topY = box.maxY;
-            // All surfaces and rooftops (low obstacles, ruins, AC units, containers, low buildings, highrises, factories) can be accessible standable nodes
-            const allowRooftop = topY >= 0.5;
-
-            if (allowRooftop) {
-              // Check headroom
+            if (topY >= 0.5) {
               const ceil = getCeilingHeight(
                 worldX,
                 worldZ,
@@ -227,31 +387,20 @@ export class NavigationGraph {
           }
         }
 
+        const bVal = bCol?.[gz];
+        const solidVal = solidCol?.[gz] ?? 0;
+        const isWaterCell = wCol?.[gz] === 1;
+
         // Add NavNode for each standable height found
-        uniqueHeights.forEach((y) => {
-          // Check if position is within reachable physics boundaries
-          const borderMargin = PLAYER_RADIUS - 0.36;
-          const minBound = -this.halfSize + borderMargin;
-          const maxBound = this.halfSize - borderMargin;
-          if (worldX < minBound || worldX > maxBound || worldZ < minBound || worldZ > maxBound) {
-            return; // Out of bounds, cannot walk here
-          }
+        for (const y of uniqueHeights) {
+          // 1. Strict Building Interior Footprint Check
+          if (bVal !== undefined && bVal > 0.5 && y < bVal - 0.1) continue;
+          if (solidVal > 0.5 && y < solidVal - 0.1) continue;
 
-          // 1. Strict Building Interior Footprint Check:
-          // Never allow a ground or lower-level node inside the footprint/interior of a building
-          if (bGrid[gx]?.[gz] !== undefined && bGrid[gx][gz] > 0.5 && y < bGrid[gx][gz] - 0.1) {
-            return; // Skip node inside building footprint!
-          }
-          if (this.solidRoofGrid[gx]?.[gz] > 0.5 && y < this.solidRoofGrid[gx][gz] - 0.1) {
-            return; // Skip node inside building interior (O(1))
-          }
-
-          // Check if position itself is inside or overlapping any building collision box
-          const checkBoxes = collisionGrid.query(worldX, worldZ, PLAYER_RADIUS + 0.2);
+          // Check if position itself is inside building interior volume using already-queried scratchBoxes
           let isInsideBuilding = false;
-
-          for (const box of checkBoxes) {
-            // Check if Y height is inside building interior volume (between minY and maxY - 0.35)
+          for (let b = 0; b < nearbyCount; b++) {
+            const box = scratchBoxes[b];
             if (
               y >= box.minY + 0.1 &&
               y < box.maxY - 0.35 &&
@@ -264,31 +413,28 @@ export class NavigationGraph {
               break;
             }
           }
+          if (isInsideBuilding) continue;
 
-          if (isInsideBuilding) {
-            return; // Skip node inside building interior!
-          }
-
-          // Check if position itself is blocked
           if (!isPositionBlocked(worldX, y, worldZ, collisionGrid, y >= 0.5 ? 0.15 : 0.35)) {
-            const isWaterVal = wGrid[gx]?.[gz] === 1 && y < 0;
+            const isWaterVal = isWaterCell && y < 0;
             const id = `${gx},${gz},${y.toFixed(2)}`;
 
             // Clamp node world coordinates so they remain physically reachable by the AI
-            const reachMin = -this.halfSize + PLAYER_RADIUS + 0.12;
-            const reachMax = this.halfSize - PLAYER_RADIUS - 0.12;
             let nodeX = Math.max(reachMin, Math.min(reachMax, worldX));
             let nodeZ = Math.max(reachMin, Math.min(reachMax, worldZ));
 
-            // Corner & Wall Clearance Nudging:
-            // Calculate repulsive offset away from vertical obstacle walls/corners to ensure
-            // nodes don't hug walls or clip quinas (minimum clearance >= PLAYER_RADIUS + 0.10)
-            const targetClearance = PLAYER_RADIUS + 0.10; // ~0.90m
-            const nearbyObstacles = collisionGrid.query(nodeX, nodeZ, targetClearance + 0.25);
-            let pushX = 0;
-            let pushZ = 0;
+            // Corner & Wall Clearance Nudging using already-queried nearby boxes
+            // Track max push per cardinal direction so multi-box building strips never overpower an opposite wall
+            const isGroundLevel = y <= 0.5;
+            const targetClearance = isGroundLevel ? groundTargetClearance : roofTargetClearance;
+            const targetClearanceSq = targetClearance * targetClearance;
+            let maxPushPosX = 0;
+            let maxPushNegX = 0;
+            let maxPushPosZ = 0;
+            let maxPushNegZ = 0;
 
-            for (const box of nearbyObstacles) {
+            for (let b = 0; b < nearbyCount; b++) {
+              const box = scratchBoxes[b];
               if (y + 0.1 < box.maxY && y + PLAYER_HEIGHT - 0.1 > box.minY) {
                 const closeX = Math.max(box.minX, Math.min(nodeX, box.maxX));
                 const closeZ = Math.max(box.minZ, Math.min(nodeZ, box.maxZ));
@@ -296,35 +442,71 @@ export class NavigationGraph {
                 const dz = nodeZ - closeZ;
                 const distSq = dx * dx + dz * dz;
 
-                if (distSq < targetClearance * targetClearance && distSq > 0.00001) {
+                if (distSq < targetClearanceSq && distSq > 0.00001) {
                   const dist = Math.sqrt(distSq);
                   const pushDist = targetClearance - dist;
-                  pushX += (dx / dist) * pushDist;
-                  pushZ += (dz / dist) * pushDist;
+                  const px = (dx / dist) * pushDist;
+                  const pz = (dz / dist) * pushDist;
+                  if (px > maxPushPosX) maxPushPosX = px;
+                  else if (-px > maxPushNegX) maxPushNegX = -px;
+                  if (pz > maxPushPosZ) maxPushPosZ = pz;
+                  else if (-pz > maxPushNegZ) maxPushNegZ = -pz;
                 }
               }
             }
 
-            if (Math.abs(pushX) > 0.001 || Math.abs(pushZ) > 0.001) {
-              // Clamp push offset within cell boundaries (max offset 0.40m)
-              const maxPush = 0.40;
-              const pushLen = Math.hypot(pushX, pushZ);
-              if (pushLen > maxPush) {
-                pushX = (pushX / pushLen) * maxPush;
-                pushZ = (pushZ / pushLen) * maxPush;
+            // Include world boundary planes on ground so 2-wide border corridors center cleanly
+            if (isGroundLevel) {
+              const distLeftBorder = nodeX + this.halfSize;
+              if (distLeftBorder < targetClearance) {
+                const p = targetClearance - distLeftBorder;
+                if (p > maxPushPosX) maxPushPosX = p;
               }
+              const distRightBorder = this.halfSize - nodeX;
+              if (distRightBorder < targetClearance) {
+                const p = targetClearance - distRightBorder;
+                if (p > maxPushNegX) maxPushNegX = p;
+              }
+              const distNorthBorder = nodeZ + this.halfSize;
+              if (distNorthBorder < targetClearance) {
+                const p = targetClearance - distNorthBorder;
+                if (p > maxPushPosZ) maxPushPosZ = p;
+              }
+              const distSouthBorder = this.halfSize - nodeZ;
+              if (distSouthBorder < targetClearance) {
+                const p = targetClearance - distSouthBorder;
+                if (p > maxPushNegZ) maxPushNegZ = p;
+              }
+            }
+
+            let pushX = maxPushPosX - maxPushNegX;
+            let pushZ = maxPushPosZ - maxPushNegZ;
+
+            if (Math.abs(pushX) > 0.001 || Math.abs(pushZ) > 0.001) {
+              const maxAxisPush = isGroundLevel ? 0.50 : 0.40;
+              if (pushX > maxAxisPush) pushX = maxAxisPush;
+              else if (pushX < -maxAxisPush) pushX = -maxAxisPush;
+              if (pushZ > maxAxisPush) pushZ = maxAxisPush;
+              else if (pushZ < -maxAxisPush) pushZ = -maxAxisPush;
 
               const candX = Math.max(reachMin, Math.min(reachMax, nodeX + pushX));
               const candZ = Math.max(reachMin, Math.min(reachMax, nodeZ + pushZ));
 
-              // Verify candidate offset position is not blocked and supported
               if (!isPositionBlocked(candX, y, candZ, collisionGrid, 0.40)) {
-                if (y <= 0.5) {
+                if (isGroundLevel) {
                   nodeX = candX;
                   nodeZ = candZ;
                 } else {
-                  // If on roof/elevated surface, ensure the nudged position still has floor support
-                  const floorH = getTerrainHeight(candX, candZ, y, collisionGrid, bGrid, wGrid, this.worldSize, 0.6);
+                  const floorH = getTerrainHeight(
+                    candX,
+                    candZ,
+                    y,
+                    collisionGrid,
+                    bGrid,
+                    wGrid,
+                    this.worldSize,
+                    0.6,
+                  );
                   if (Math.abs(floorH - y) <= 0.6) {
                     nodeX = candX;
                     nodeZ = candZ;
@@ -341,32 +523,26 @@ export class NavigationGraph {
               y,
               z: nodeZ,
               isWater: isWaterVal,
-              isCorner: false, // will compute next
-              isEdge: false, // will compute next
+              isCorner: false, // computed below
+              isEdge: false, // computed below
             };
             this.nodes.set(id, nodeObj);
-
-            const bucketKey = gx * 1000 + gz;
-            let bucket = this.gridBuckets.get(bucketKey);
-            if (!bucket) {
-              bucket = [];
-              this.gridBuckets.set(bucketKey, bucket);
-            }
-            bucket.push(nodeObj);
+            this.addToBucket(nodeObj);
           }
-        });
+        }
       }
     }
 
     // 1.5 Guaranteed Rooftop Nodes for Every Building Object in the Map
     if (objects && objects.length > 0) {
-      objects.forEach((obj) => {
+      for (let oi = 0; oi < objects.length; oi++) {
+        const obj = objects[oi];
         const isBuildingObj =
           obj.type === 'box' ||
           obj.type === 'factory' ||
           obj.type === 'highrise' ||
           obj.type === 'ruin';
-        if (!isBuildingObj) return;
+        if (!isBuildingObj) continue;
 
         const w = obj.scale[0];
         const d = obj.scale[2];
@@ -376,7 +552,6 @@ export class NavigationGraph {
         const maxZ = obj.position[2] + d / 2;
         const roofY = obj.position[1] + obj.scale[1] / 2 + (obj.type !== 'ruin' ? 0.3 : 0);
 
-        // Check via spatial buckets if any node already exists on this building roof
         let countOnRoof = 0;
         const minGx = worldToIndex(minX, this.halfSize, this.worldSize);
         const maxGx = worldToIndex(maxX, this.halfSize, this.worldSize);
@@ -384,7 +559,7 @@ export class NavigationGraph {
         const maxGz = worldToIndex(maxZ, this.halfSize, this.worldSize);
         for (let gx = minGx; gx <= maxGx && countOnRoof === 0; gx++) {
           for (let gz = minGz; gz <= maxGz; gz++) {
-            const bucket = this.gridBuckets.get(gx * 1000 + gz);
+            const bucket = this.getBucket(gx, gz);
             if (!bucket) continue;
             for (let i = 0; i < bucket.length; i++) {
               const n = bucket[i];
@@ -402,14 +577,11 @@ export class NavigationGraph {
           }
         }
 
-        // If no nodes on this roof, generate guaranteed rooftop nodes
         if (countOnRoof === 0) {
-          const samplePoints: { x: number; z: number }[] = [];
+          const samplePoints: { x: number; z: number }[] = [
+            { x: obj.position[0], z: obj.position[2] },
+          ];
 
-          // Center of roof
-          samplePoints.push({ x: obj.position[0], z: obj.position[2] });
-
-          // Quadrants for larger roofs
           if (w >= 3.0 && d >= 3.0) {
             const offX = Math.max(0.6, w * 0.25);
             const offZ = Math.max(0.6, d * 0.25);
@@ -419,21 +591,27 @@ export class NavigationGraph {
             samplePoints.push({ x: obj.position[0] + offX, z: obj.position[2] + offZ });
           }
 
-          samplePoints.forEach((pt) => {
-            const reachMin = -this.halfSize + PLAYER_RADIUS + 0.12;
-            const reachMax = this.halfSize - PLAYER_RADIUS - 0.12;
+          for (let sp = 0; sp < samplePoints.length; sp++) {
+            const pt = samplePoints[sp];
             const ptX = Math.max(reachMin, Math.min(reachMax, pt.x));
             const ptZ = Math.max(reachMin, Math.min(reachMax, pt.z));
 
-            // Ensure there is actual rooftop floor beneath this point (handles cut-out L/U shapes)
-            const floorH = getTerrainHeight(ptX, ptZ, roofY + 0.5, collisionGrid, bGrid, wGrid, this.worldSize, 0.6);
-            if (Math.abs(floorH - roofY) > 0.6) return;
+            const floorH = getTerrainHeight(
+              ptX,
+              ptZ,
+              roofY + 0.5,
+              collisionGrid,
+              bGrid,
+              wGrid,
+              this.worldSize,
+              0.6,
+            );
+            if (Math.abs(floorH - roofY) > 0.6) continue;
 
             const ceil = getCeilingHeight(ptX, ptZ, roofY, collisionGrid, bGrid, this.worldSize);
-            if (ceil !== Infinity && ceil - roofY < PLAYER_HEIGHT) return;
+            if (ceil !== Infinity && ceil - roofY < PLAYER_HEIGHT) continue;
 
-            // Check if blocked by high obstacle
-            if (isPositionBlocked(ptX, roofY, ptZ, collisionGrid, 0.15)) return;
+            if (isPositionBlocked(ptX, roofY, ptZ, collisionGrid, 0.15)) continue;
 
             const gx = worldToIndex(ptX, this.halfSize, this.worldSize);
             const gz = worldToIndex(ptZ, this.halfSize, this.worldSize);
@@ -452,68 +630,46 @@ export class NavigationGraph {
                 isEdge: true,
               };
               this.nodes.set(id, nodeObj);
-
-              const bucketKey = gx * 1000 + gz;
-              let bucket = this.gridBuckets.get(bucketKey);
-              if (!bucket) {
-                bucket = [];
-                this.gridBuckets.set(bucketKey, bucket);
-              }
-              bucket.push(nodeObj);
+              this.addToBucket(nodeObj);
             }
-          });
+          }
         }
-      });
+      }
     }
 
-    // 2. Compute isCorner (proximity to walls/obstacles)
+    // 2. Compute isCorner (proximity to walls/obstacles) & 3. Compute isEdge (near ledges on roofs)
+    const checkRadius = PLAYER_RADIUS + 0.3;
+    const checkRadiusSq = checkRadius * checkRadius;
+
     this.nodes.forEach((node) => {
-      const checkRadius = PLAYER_RADIUS + 0.3; // Check slightly outside player radius
-      const boxes = collisionGrid.query(node.x, node.z, checkRadius);
-      for (const box of boxes) {
-        // If there's an obstacle overlapping with node's height space
+      const boxCount = collisionGrid.queryInto(node.x, node.z, checkRadius, scratchBoxes);
+      for (let i = 0; i < boxCount; i++) {
+        const box = scratchBoxes[i];
         if (node.y + 0.1 < box.maxY && node.y + PLAYER_HEIGHT - 0.1 > box.minY) {
-          // Check horizontal overlap
           const closeX = Math.max(box.minX, Math.min(node.x, box.maxX));
           const closeZ = Math.max(box.minZ, Math.min(node.z, box.maxZ));
           const dx = node.x - closeX;
           const dz = node.z - closeZ;
-          if (dx * dx + dz * dz < checkRadius * checkRadius) {
+          if (dx * dx + dz * dz < checkRadiusSq) {
             node.isCorner = true;
             break;
           }
         }
       }
-    });
 
-    // 3. Compute isEdge (near ledges on roofs)
-    this.nodes.forEach((node) => {
-      if (node.y <= 2.0) return; // ignore ground edges
-
-      // Check adjacent cells. If any neighbor doesn't have a similar height, node is on an edge.
-      const directions = [
-        [-1, 0],
-        [1, 0],
-        [0, -1],
-        [0, 1],
-        [-1, -1],
-        [-1, 1],
-        [1, -1],
-        [1, 1],
-      ];
+      if (node.y <= 2.0) return;
 
       let onEdge = false;
-      for (const [dx, dz] of directions) {
-        const ngx = node.gx + dx;
-        const ngz = node.gz + dz;
+      for (let d = 0; d < NEIGHBOR_OFFSETS.length; d++) {
+        const ngx = node.gx + NEIGHBOR_OFFSETS[d][0];
+        const ngz = node.gz + NEIGHBOR_OFFSETS[d][1];
         if (ngx < 0 || ngx >= this.worldSize || ngz < 0 || ngz >= this.worldSize) {
-          onEdge = true; // map boundary
+          onEdge = true;
           break;
         }
 
-        // Check if any node exists in neighbor cell within safe height difference (e.g. 1.0 unit)
         let foundNeighbor = false;
-        const neighborBucket = this.gridBuckets.get(ngx * 1000 + ngz);
+        const neighborBucket = this.gridBuckets[ngx * this.worldSize + ngz];
         if (neighborBucket) {
           for (let i = 0; i < neighborBucket.length; i++) {
             if (Math.abs(neighborBucket[i].y - node.y) < 1.5) {
@@ -534,85 +690,105 @@ export class NavigationGraph {
 
   private buildEdges(mapData: {
     collisionGrid: SpatialHashGrid;
-    ladderZones: {
-      minX: number;
-      minY: number;
-      minZ: number;
-      maxX: number;
-      maxY: number;
-      maxZ: number;
-      faceAngle: number;
-      railX: number;
-      railZ: number;
-    }[];
+    ladderZones: LadderZone[];
   }) {
     const { collisionGrid, ladderZones } = mapData;
+    const size = this.worldSize;
 
     // Initialize edge lists
     this.nodes.forEach((node) => {
       this.edges.set(node.id, []);
     });
 
-    const neighborsOffsets = [
-      [-1, 0],
-      [1, 0],
-      [0, -1],
-      [0, 1],
-      [-1, -1],
-      [-1, 1],
-      [1, -1],
-      [1, 1],
-    ];
-
-    // 1. Establish grid-adjacent edges (Walk, Climb, Drop) using spatial grid buckets
+    // 1. Establish grid-adjacent edges (Walk, Climb, Drop) using flat spatial grid buckets
     this.nodes.forEach((node) => {
       const edgeList = this.edges.get(node.id)!;
 
-      neighborsOffsets.forEach(([dx, dz]) => {
+      for (let d = 0; d < NEIGHBOR_OFFSETS.length; d++) {
+        const dx = NEIGHBOR_OFFSETS[d][0];
+        const dz = NEIGHBOR_OFFSETS[d][1];
         const ngx = node.gx + dx;
         const ngz = node.gz + dz;
 
-        const neighborBucket = this.gridBuckets.get(ngx * 1000 + ngz);
-        if (!neighborBucket) return;
+        const neighborBucket = this.getBucket(ngx, ngz);
+        if (!neighborBucket) continue;
 
-        // Query nodes at the neighbor grid cell
+        const isDiagonal = dx !== 0 && dz !== 0;
+
         for (let i = 0; i < neighborBucket.length; i++) {
           const other = neighborBucket[i];
           const heightDiff = other.y - node.y;
 
-          // Transition Type Evaluation
-          if (Math.abs(heightDiff) <= CLIMB_THRESHOLD) {
+          const isWaterBankExit =
+            (node.isWater && !other.isWater && other.y <= 0.5 && Math.abs(heightDiff) <= 2.2) ||
+            (!node.isWater && other.isWater && node.y <= 0.5 && Math.abs(heightDiff) <= 2.2);
+          if (Math.abs(heightDiff) <= CLIMB_THRESHOLD || isWaterBankExit) {
             // WALKING transition
-            const isDiagonal = dx !== 0 && dz !== 0;
-
             // In grid navigation, diagonal movement across a building corner is forbidden
-            // if either orthogonal adjacent cell is blocked (inside a building or missing node at this height)
+            // if either orthogonal adjacent cell is blocked (missing node at this height)
             if (isDiagonal) {
-              const orth1Bucket = this.gridBuckets.get((node.gx + dx) * 1000 + node.gz);
-              const orth2Bucket = this.gridBuckets.get(node.gx * 1000 + (node.gz + dz));
-              const hasOrth1 = orth1Bucket?.some((n) => Math.abs(n.y - node.y) <= CLIMB_THRESHOLD);
-              const hasOrth2 = orth2Bucket?.some((n) => Math.abs(n.y - node.y) <= CLIMB_THRESHOLD);
+              const orth1Bucket = this.getBucket(node.gx + dx, node.gz);
+              const orth2Bucket = this.getBucket(node.gx, node.gz + dz);
+              let hasOrth1 = false;
+              if (orth1Bucket) {
+                for (let k = 0; k < orth1Bucket.length; k++) {
+                  if (Math.abs(orth1Bucket[k].y - node.y) <= CLIMB_THRESHOLD) {
+                    hasOrth1 = true;
+                    break;
+                  }
+                }
+              }
+              let hasOrth2 = false;
+              if (hasOrth1 && orth2Bucket) {
+                for (let k = 0; k < orth2Bucket.length; k++) {
+                  if (Math.abs(orth2Bucket[k].y - node.y) <= CLIMB_THRESHOLD) {
+                    hasOrth2 = true;
+                    break;
+                  }
+                }
+              }
               if (!hasOrth1 || !hasOrth2) {
-                return; // Do not cut through building walls or corners diagonally!
+                continue; // Do not cut through building walls or corners diagonally!
               }
             }
 
-            // Multi-point corridor sampling along the edge to ensure no building or wall is intersected
-            const checkRadius = isDiagonal ? PLAYER_RADIUS + 0.05 : 0.55;
+            // Multi-point corridor sampling along the edge
+            // Ground orthogonal corridors use PLAYER_RADIUS - 0.04 so impassable <1.52m gaps are rejected
+            // while passable 2-wide corridors (centered at 1.0m clearance) always connect cleanly.
+            const isGroundWalk = node.y <= 0.5 && other.y <= 0.5;
+            const checkRadius = isDiagonal
+              ? PLAYER_RADIUS
+              : isGroundWalk
+                ? PLAYER_RADIUS - 0.04
+                : 0.55;
             let corridorBlocked = false;
 
-            for (const t of [0.25, 0.5, 0.75]) {
+            const isStepOverLow = Math.abs(heightDiff) > 0.3;
+            const bothElevated = node.y > 0.5 && other.y > 0.5;
+            const stepCheckY = isStepOverLow ? Math.max(node.y, other.y) : 0;
+
+            for (let s = 0; s < CORRIDOR_SAMPLES.length; s++) {
+              const t = CORRIDOR_SAMPLES[s];
               const px = node.x + (other.x - node.x) * t;
               const pz = node.z + (other.z - node.z) * t;
-              const py = node.y + (other.y - node.y) * t;
+              const py = isStepOverLow ? stepCheckY : node.y + (other.y - node.y) * t;
 
               if (isPositionBlocked(px, py, pz, collisionGrid, checkRadius)) {
                 corridorBlocked = true;
                 break;
               }
 
-              if (py > 0.5) {
-                const floorH = getTerrainHeight(px, pz, py, collisionGrid, this.bGrid, this.wGrid, this.worldSize, 0.6);
+              if (bothElevated && py > 0.5) {
+                const floorH = getTerrainHeight(
+                  px,
+                  pz,
+                  py,
+                  collisionGrid,
+                  this.bGrid,
+                  this.wGrid,
+                  size,
+                  0.6,
+                );
                 if (Math.abs(floorH - py) > 0.6) {
                   corridorBlocked = true;
                   break;
@@ -622,37 +798,40 @@ export class NavigationGraph {
 
             if (!corridorBlocked) {
               const dist = Math.hypot(node.x - other.x, node.z - other.z);
-              let cost = dist;
+              let cost = Math.max(0.05, dist) + (isStepOverLow ? 0.6 : 0);
 
-              // Water traversal penalty: swimming in water drastically reduces speed (WATER_MOVE_SPEED_MULT = 0.4)
-              // and takes extra effort to enter/exit, making land paths and jumping over water heavily preferred.
               if (other.isWater || node.isWater) {
                 cost += dist * 3.5 + 4.0;
               }
-
-              // Corner avoidance cost: prefer wider, clearer paths around quinas
               if (other.isCorner || node.isCorner) cost += 0.4;
 
               edgeList.push({ target: other, type: 'walk', cost });
             }
           } else if (heightDiff > CLIMB_THRESHOLD && heightDiff <= MAX_SCALABLE_HEIGHT) {
             // CLIMBING transition (for any low obstacles, rooftops, or surfaces <= 1 floor)
-            const midX = (node.x + other.x) / 2;
-            const midZ = (node.z + other.z) / 2;
-            const midY = Math.max(node.y, other.y);
+            const midX = (node.x + other.x) * 0.5;
+            const midZ = (node.z + other.z) * 0.5;
+            const midY = node.y > other.y ? node.y : other.y;
 
             if (
               !isPositionBlocked(other.x, other.y, other.z, collisionGrid, 0.4) &&
               !isPositionBlocked(midX, midY, midZ, collisionGrid, 0.4)
             ) {
               const horizDist = Math.hypot(node.x - other.x, node.z - other.z);
-              // If the building has a ladder, apply penalty to prefer the ladder route for whole building climbs
-              const hasLadderOnRoof = ladderZones.some((zone) => {
-                if (Math.abs(other.y - zone.maxY) > 1.5) return false;
-                return Math.hypot(other.x - zone.railX, other.z - zone.railZ) <= 18.0;
-              });
-              const ladderPenalty = hasLadderOnRoof && heightDiff > 3.0 ? 50.0 : 0;
-              // Obstacle Climb Cost: Climbing obstacles takes stamina and effort, making walking around on flat ground preferred
+              let hasLadderOnRoof = false;
+              if (heightDiff > 3.0 && ladderZones.length > 0) {
+                for (let lz = 0; lz < ladderZones.length; lz++) {
+                  const zone = ladderZones[lz];
+                  if (Math.abs(other.y - zone.maxY) > 1.5) continue;
+                  const ldx = other.x - zone.railX;
+                  const ldz = other.z - zone.railZ;
+                  if (ldx * ldx + ldz * ldz <= 324.0) {
+                    hasLadderOnRoof = true;
+                    break;
+                  }
+                }
+              }
+              const ladderPenalty = hasLadderOnRoof ? 50.0 : 0;
               const baseClimbCost = 16.0;
               const heightCost = heightDiff * 4.0;
               const cost = horizDist + baseClimbCost + heightCost + ladderPenalty;
@@ -660,41 +839,41 @@ export class NavigationGraph {
             }
           } else if (heightDiff < -CLIMB_THRESHOLD) {
             // DROPPING transition: connect to adjacent lower node with safety cost
-            const midX = (node.x + other.x) / 2;
-            const midZ = (node.z + other.z) / 2;
-            const midY = Math.max(node.y, other.y);
+            const midX = (node.x + other.x) * 0.5;
+            const midZ = (node.z + other.z) * 0.5;
+            const midY = node.y > other.y ? node.y : other.y;
 
             if (
               !isPositionBlocked(other.x, other.y, other.z, collisionGrid, 0.4) &&
               !isPositionBlocked(midX, midY, midZ, collisionGrid, 0.4)
             ) {
               const horizDist = Math.hypot(node.x - other.x, node.z - other.z);
-              const dropCost = Math.abs(heightDiff) > MAX_SCALABLE_HEIGHT ? 50.0 : Math.abs(heightDiff) * 0.5;
+              const absDiff = Math.abs(heightDiff);
+              const dropCost = absDiff > MAX_SCALABLE_HEIGHT ? 50.0 : absDiff * 0.5;
               const cost = horizDist + dropCost;
               edgeList.push({ target: other, type: 'drop', cost });
             }
           }
         }
-      });
+      }
     });
 
     // 2. Establish ladder connections with explicit foot and top nodes
-    ladderZones.forEach((zone, index) => {
+    for (let index = 0; index < ladderZones.length; index++) {
+      const zone = ladderZones[index];
       const railX = zone.railX;
       const railZ = zone.railZ;
       const bottomY = zone.minY;
       const topY = zone.maxY;
 
-      // Create explicit foot node and top node for the ladder
       const footId = `ladder_foot_${index}`;
       const topId = `ladder_top_${index}`;
-
       const footY = bottomY;
 
       const footNode: NavNode = {
         id: footId,
-        gx: worldToIndex(railX, this.halfSize, this.worldSize),
-        gz: worldToIndex(railZ, this.halfSize, this.worldSize),
+        gx: worldToIndex(railX, this.halfSize, size),
+        gz: worldToIndex(railZ, this.halfSize, size),
         x: railX,
         y: footY,
         z: railZ,
@@ -703,15 +882,16 @@ export class NavigationGraph {
         isEdge: false,
       };
 
-      // Ladder rotation faceAngle points INTO the building (towards the wall/roof).
+      const sinFace = Math.sin(zone.faceAngle);
+      const cosFace = Math.cos(zone.faceAngle);
       const topDist = 0.5;
-      const topX = railX + Math.sin(zone.faceAngle) * topDist;
-      const topZ = railZ + Math.cos(zone.faceAngle) * topDist;
+      const topX = railX + sinFace * topDist;
+      const topZ = railZ + cosFace * topDist;
 
       const topNode: NavNode = {
         id: topId,
-        gx: worldToIndex(topX, this.halfSize, this.worldSize),
-        gz: worldToIndex(topZ, this.halfSize, this.worldSize),
+        gx: worldToIndex(topX, this.halfSize, size),
+        gz: worldToIndex(topZ, this.halfSize, size),
         x: topX,
         y: topY,
         z: topZ,
@@ -720,16 +900,15 @@ export class NavigationGraph {
         isEdge: true,
       };
 
-      // Create explicit ground approach node placed 1.0m in front of the ladder foot on the ground (away from wall)
       const groundApproachId = `ladder_ground_${index}`;
       const groundDist = 1.0;
-      const groundApproachX = railX - Math.sin(zone.faceAngle) * groundDist;
-      const groundApproachZ = railZ - Math.cos(zone.faceAngle) * groundDist;
+      const groundApproachX = railX - sinFace * groundDist;
+      const groundApproachZ = railZ - cosFace * groundDist;
 
       const groundApproachNode: NavNode = {
         id: groundApproachId,
-        gx: worldToIndex(groundApproachX, this.halfSize, this.worldSize),
-        gz: worldToIndex(groundApproachZ, this.halfSize, this.worldSize),
+        gx: worldToIndex(groundApproachX, this.halfSize, size),
+        gz: worldToIndex(groundApproachZ, this.halfSize, size),
         x: groundApproachX,
         y: footY,
         z: groundApproachZ,
@@ -738,16 +917,15 @@ export class NavigationGraph {
         isEdge: false,
       };
 
-      // Create explicit roof dismount node placed 1.8m into the roof in the direction of the ladder faceAngle
       const roofId = `ladder_roof_${index}`;
       const dismountDist = 1.8;
-      const roofX = railX + Math.sin(zone.faceAngle) * dismountDist;
-      const roofZ = railZ + Math.cos(zone.faceAngle) * dismountDist;
+      const roofX = railX + sinFace * dismountDist;
+      const roofZ = railZ + cosFace * dismountDist;
 
       const roofNode: NavNode = {
         id: roofId,
-        gx: worldToIndex(roofX, this.halfSize, this.worldSize),
-        gz: worldToIndex(roofZ, this.halfSize, this.worldSize),
+        gx: worldToIndex(roofX, this.halfSize, size),
+        gz: worldToIndex(roofZ, this.halfSize, size),
         x: roofX,
         y: topY,
         z: roofZ,
@@ -761,42 +939,29 @@ export class NavigationGraph {
       this.nodes.set(topId, topNode);
       this.nodes.set(roofId, roofNode);
 
-      [groundApproachNode, footNode, topNode, roofNode].forEach((nodeObj) => {
-        const bucketKey = nodeObj.gx * 1000 + nodeObj.gz;
-        let bucket = this.gridBuckets.get(bucketKey);
-        if (!bucket) {
-          bucket = [];
-          this.gridBuckets.set(bucketKey, bucket);
-        }
-        bucket.push(nodeObj);
-      });
+      this.addToBucket(groundApproachNode);
+      this.addToBucket(footNode);
+      this.addToBucket(topNode);
+      this.addToBucket(roofNode);
 
-      this.edges.set(groundApproachId, []);
-      this.edges.set(footId, []);
-      this.edges.set(topId, []);
-      this.edges.set(roofId, []);
+      const groundApproachEdges: NavEdge[] = [{ target: footNode, type: 'walk', cost: 1.0 }];
+      const footEdges: NavEdge[] = [{ target: groundApproachNode, type: 'walk', cost: 1.0 }];
+      const topEdges: NavEdge[] = [{ target: roofNode, type: 'walk', cost: 1.0 }];
+      const roofEdges: NavEdge[] = [{ target: topNode, type: 'walk', cost: 1.0 }];
 
-      // Connect groundApproachNode to footNode bi-directionally
-      this.edges.get(groundApproachId)!.push({ target: footNode, type: 'walk', cost: 1.0 });
-      this.edges.get(footId)!.push({ target: groundApproachNode, type: 'walk', cost: 1.0 });
-
-      // Connect foot and top with ladder edges (BI-DIRECTIONAL: climb up & slide down)
       const heightDiff = topY - bottomY;
-      const climbCost = heightDiff * 1.2 + 2.0;
-      const slideCost = heightDiff * 0.8 + 1.0;
+      footEdges.push({ target: topNode, type: 'ladder', cost: heightDiff * 1.2 + 2.0 });
+      topEdges.push({ target: footNode, type: 'ladder', cost: heightDiff * 0.8 + 1.0 });
 
-      this.edges.get(footId)!.push({ target: topNode, type: 'ladder', cost: climbCost });
-      this.edges.get(topId)!.push({ target: footNode, type: 'ladder', cost: slideCost });
+      this.edges.set(groundApproachId, groundApproachEdges);
+      this.edges.set(footId, footEdges);
+      this.edges.set(topId, topEdges);
+      this.edges.set(roofId, roofEdges);
 
-      // Connect topNode to roofNode bi-directionally (mount/dismount from/to roof)
-      this.edges.get(topId)!.push({ target: roofNode, type: 'walk', cost: 1.0 });
-      this.edges.get(roofId)!.push({ target: topNode, type: 'walk', cost: 1.0 });
-
-      // Connect groundApproachNode and roofNode to nearby ground/roof walking nodes using local bucket scan
       const scanDist = 4;
       for (let dx = -scanDist; dx <= scanDist; dx++) {
         for (let dz = -scanDist; dz <= scanDist; dz++) {
-          const gBucket = this.gridBuckets.get((groundApproachNode.gx + dx) * 1000 + (groundApproachNode.gz + dz));
+          const gBucket = this.getBucket(groundApproachNode.gx + dx, groundApproachNode.gz + dz);
           if (gBucket) {
             for (let i = 0; i < gBucket.length; i++) {
               const other = gBucket[i];
@@ -807,20 +972,25 @@ export class NavigationGraph {
                 other.id === roofId
               )
                 continue;
-              const distGround = Math.hypot(other.x - groundApproachNode.x, other.z - groundApproachNode.z);
+              const distGround = Math.hypot(
+                other.x - groundApproachNode.x,
+                other.z - groundApproachNode.z,
+              );
               if (distGround <= 3.5 && Math.abs(other.y - groundApproachNode.y) <= 1.5) {
-                const midX = (other.x + groundApproachNode.x) / 2;
-                const midZ = (other.z + groundApproachNode.z) / 2;
-                const midY = (other.y + groundApproachNode.y) / 2;
+                const midX = (other.x + groundApproachNode.x) * 0.5;
+                const midZ = (other.z + groundApproachNode.z) * 0.5;
+                const midY = (other.y + groundApproachNode.y) * 0.5;
                 if (!isPositionBlocked(midX, midY, midZ, collisionGrid, 0.25)) {
-                  this.edges.get(other.id)?.push({ target: groundApproachNode, type: 'walk', cost: distGround });
-                  this.edges.get(groundApproachId)!.push({ target: other, type: 'walk', cost: distGround });
+                  this.edges
+                    .get(other.id)
+                    ?.push({ target: groundApproachNode, type: 'walk', cost: distGround });
+                  groundApproachEdges.push({ target: other, type: 'walk', cost: distGround });
                 }
               }
             }
           }
 
-          const rBucket = this.gridBuckets.get((roofNode.gx + dx) * 1000 + (roofNode.gz + dz));
+          const rBucket = this.getBucket(roofNode.gx + dx, roofNode.gz + dz);
           if (rBucket) {
             for (let i = 0; i < rBucket.length; i++) {
               const other = rBucket[i];
@@ -833,40 +1003,69 @@ export class NavigationGraph {
                 continue;
               const distRoof = Math.hypot(other.x - roofNode.x, other.z - roofNode.z);
               if (distRoof <= 3.5 && Math.abs(other.y - roofNode.y) <= 1.5) {
-                const midX = (other.x + roofNode.x) / 2;
-                const midZ = (other.z + roofNode.z) / 2;
-                const midY = (other.y + roofNode.y) / 2;
+                const midX = (other.x + roofNode.x) * 0.5;
+                const midZ = (other.z + roofNode.z) * 0.5;
+                const midY = (other.y + roofNode.y) * 0.5;
                 if (!isPositionBlocked(midX, midY, midZ, collisionGrid, 0.25)) {
                   this.edges.get(other.id)?.push({ target: roofNode, type: 'walk', cost: distRoof });
-                  this.edges.get(roofId)!.push({ target: other, type: 'walk', cost: distRoof });
+                  roofEdges.push({ target: other, type: 'walk', cost: distRoof });
                 }
               }
             }
           }
         }
       }
-    });
+    }
 
     // 3. Establish jump connections across gaps between buildings and across rivers/water channels
+    const jumpRadius = 7; // Max jump distance is 6.2m (plus nudge <= 0.8m -> 7 grid cells)
+    const maxCellDistSq = 58; // Circular scan bound for jumpRadius = 7
+
     this.nodes.forEach((node) => {
-      // Jump from elevated positions (roofs / ledges) or from dry land across rivers/water gaps
       if (node.isWater) return;
 
-      const edgeList = this.edges.get(node.id)!;
-      const jumpRadius = 7; // Max jump distance is 6.2m (plus nudge <= 0.8m -> 7 grid cells)
       const isGroundOrigin = node.y <= 0.5;
       const originNearWater =
         this.mapHasWater &&
         node.gx >= 0 &&
-        node.gx < this.worldSize &&
+        node.gx < size &&
         node.gz >= 0 &&
-        node.gz < this.worldSize &&
-        this.nearWaterGrid[node.gx * this.worldSize + node.gz] === 1;
+        node.gz < size &&
+        this.nearWaterGrid[node.gx * size + node.gz] === 1;
 
-      for (let dx = -jumpRadius; dx <= jumpRadius; dx++) {
-        for (let dz = -jumpRadius; dz <= jumpRadius; dz++) {
+      // Fast skip: ground nodes far from water can only jump onto low elevated platforms (0.5 < y <= 2.5)
+      if (isGroundOrigin && !originNearWater && !this.mapHasLowElevated) {
+        return;
+      }
+
+      // Fast skip: unnudged interior rooftop nodes (>1.5m from every roof edge) cannot pass the 1.15m ledge probe
+      const isCustomRoof = node.id.startsWith('bldg_roof_');
+      if (!isGroundOrigin && !isCustomRoof && node.y > 2.0 && !node.isEdge && !node.isCorner) {
+        return;
+      }
+
+      const edgeList = this.edges.get(node.id)!;
+      const onlyLowElevatedTargets = isGroundOrigin && !originNearWater;
+
+      const xMin = Math.max(0, node.gx - jumpRadius);
+      const xMax = Math.min(size - 1, node.gx + jumpRadius);
+      const zMin = Math.max(0, node.gz - jumpRadius);
+      const zMax = Math.min(size - 1, node.gz + jumpRadius);
+
+      for (let ngx = xMin; ngx <= xMax; ngx++) {
+        const dx = ngx - node.gx;
+        const dxSq = dx * dx;
+        const rowOffset = ngx * size;
+
+        for (let ngz = zMin; ngz <= zMax; ngz++) {
+          const dz = ngz - node.gz;
           if (dx === 0 && dz === 0) continue;
-          const targetBucket = this.gridBuckets.get((node.gx + dx) * 1000 + (node.gz + dz));
+          if (dxSq + dz * dz > maxCellDistSq) continue;
+
+          const cellIdx = rowOffset + ngz;
+          if (onlyLowElevatedTargets && this.hasLowElevatedCell[cellIdx] === 0) continue;
+
+          const targetBucket = this.gridBuckets[cellIdx];
           if (!targetBucket) continue;
 
           for (let i = 0; i < targetBucket.length; i++) {
@@ -881,8 +1080,9 @@ export class NavigationGraph {
             const distSqXZ = ddx * ddx + ddz * ddz;
             if (distSqXZ < 1.96 || distSqXZ > 38.44) continue;
 
-            // Fast ground-to-ground filter: flat ground jumps are only useful across water channels
-            if (isGroundOrigin && other.y <= 0.5 && Math.abs(heightDiff) <= 0.6) {
+            // Never generate jump edges between ground and/or auto-steppable low obstacles (fences <= CLIMB_THRESHOLD)
+            // unless actually jumping across a water channel
+            if (node.y <= CLIMB_THRESHOLD && other.y <= CLIMB_THRESHOLD) {
               if (!originNearWater || !this.hasWaterBetween(node.gx, node.gz, other.gx, other.gz)) {
                 continue;
               }
@@ -895,11 +1095,15 @@ export class NavigationGraph {
             if (distXZ < 1.4 || distXZ > maxAchievableDist) continue;
 
             // For elevated nodes (rooftops), only allow jumping from actual roof ledges in the jump direction
-            if (!isGroundOrigin && !node.id.startsWith('bldg_roof_')) {
+            if (!isGroundOrigin && !isCustomRoof) {
               const edgeProbeDist = 1.15;
               const edgeProbeX = node.x + (ddx / distXZ) * edgeProbeDist;
               const edgeProbeZ = node.z + (ddz / distXZ) * edgeProbeDist;
-              const aheadFloor = collisionGrid.getHighestTopBelow(edgeProbeX, edgeProbeZ, node.y + 0.6);
+              const aheadFloor = collisionGrid.getHighestTopBelow(
+                edgeProbeX,
+                edgeProbeZ,
+                node.y + 0.6,
+              );
               if (aheadFloor >= node.y - 0.8) {
                 continue;
               }
@@ -941,7 +1145,9 @@ export class NavigationGraph {
             if (!trajectoryBlocked) {
               node.isEdge = true;
               other.isEdge = true;
-              const cost = distXZ * 1.6 + 1.5;
+              const isLowFenceJump =
+                (node.y > 0.5 || other.y > 0.5) && node.y <= 2.5 && other.y <= 2.5;
+              const cost = isLowFenceJump ? distXZ * 2.2 + 14.0 : distXZ * 1.6 + 1.5;
               edgeList.push({ target: other, type: 'jump', cost });
             }
           }
@@ -1052,9 +1258,11 @@ export class NavigationGraph {
     let closest: NavNode | null = null;
     let minDist = Infinity;
 
-    // Fast grid lookup first
-    const gx = worldToIndex(pos.x, this.halfSize, this.worldSize);
-    const gz = worldToIndex(pos.z, this.halfSize, this.worldSize);
+    const size = this.worldSize;
+    const gx = worldToIndex(pos.x, this.halfSize, size);
+    const gz = worldToIndex(pos.z, this.halfSize, size);
+    const yWeight = pos.y >= 2.0 ? 4.0 : 2.0;
+    const collisionGrid = this.collisionGrid;
 
     // Ring search around lookup cell (up to 8 cells distance in O(1))
     for (let r = 0; r <= 8; r++) {
@@ -1065,26 +1273,29 @@ export class NavigationGraph {
           const cx = gx + dx;
           const cz = gz + dz;
 
-          if (cx >= 0 && cx < this.worldSize && cz >= 0 && cz < this.worldSize) {
-            const bucket = this.gridBuckets.get(cx * 1000 + cz);
+          if (cx >= 0 && cx < size && cz >= 0 && cz < size) {
+            const bucket = this.gridBuckets[cx * size + cz];
             if (bucket) {
               for (let i = 0; i < bucket.length; i++) {
                 const node = bucket[i];
                 const dy = node.y - pos.y;
                 const upPenalty = dy > 0.8 ? (dy > 2.0 ? dy * dy * 35.0 : dy * dy * 12.0) : 0;
-                const yWeight = pos.y >= 2.0 ? 4.0 : 2.0;
+                const ndx = pos.x - node.x;
+                const ndz = pos.z - node.z;
+                const baseDist = ndx * ndx + ndz * ndz + dy * dy * yWeight + upPenalty;
+                // Skip expensive LOS check if geometric score is already worse than current best
+                if (baseDist >= minDist) continue;
 
-                // Penalize nodes separated from pos by a building wall
                 let losPenalty = 0;
-                if (this.collisionGrid && Math.abs(dy) <= 1.0) {
+                if (collisionGrid && Math.abs(dy) <= 1.0) {
                   scratchPosA.set(pos.x, pos.y + 0.5, pos.z);
                   scratchPosB.set(node.x, node.y + 0.5, node.z);
-                  if (!checkLineOfSight(scratchPosA, scratchPosB, this.collisionGrid)) {
+                  if (!checkLineOfSight(scratchPosA, scratchPosB, collisionGrid)) {
                     losPenalty = 2000.0;
                   }
                 }
 
-                const d = (pos.x - node.x) ** 2 + (pos.z - node.z) ** 2 + dy * dy * yWeight + upPenalty + losPenalty;
+                const d = baseDist + losPenalty;
                 if (d < minDist) {
                   minDist = d;
                   closest = node;
@@ -1100,22 +1311,26 @@ export class NavigationGraph {
 
     // Fallback: fast scan on cached nodesArray if out of grid bounds
     if (!closest && this.nodesArray.length > 0) {
-      for (let i = 0; i < this.nodesArray.length; i++) {
-        const node = this.nodesArray[i];
+      const arr = this.nodesArray;
+      for (let i = 0; i < arr.length; i++) {
+        const node = arr[i];
         const dy = node.y - pos.y;
         const upPenalty = dy > 0.8 ? (dy > 2.0 ? dy * dy * 35.0 : dy * dy * 12.0) : 0;
-        const yWeight = pos.y >= 2.0 ? 4.0 : 2.0;
+        const ndx = pos.x - node.x;
+        const ndz = pos.z - node.z;
+        const baseDist = ndx * ndx + ndz * ndz + dy * dy * yWeight + upPenalty;
+        if (baseDist >= minDist) continue;
 
         let losPenalty = 0;
-        if (this.collisionGrid && Math.abs(dy) <= 1.0) {
+        if (collisionGrid && Math.abs(dy) <= 1.0) {
           scratchPosA.set(pos.x, pos.y + 0.5, pos.z);
           scratchPosB.set(node.x, node.y + 0.5, node.z);
-          if (!checkLineOfSight(scratchPosA, scratchPosB, this.collisionGrid)) {
+          if (!checkLineOfSight(scratchPosA, scratchPosB, collisionGrid)) {
             losPenalty = 2000.0;
           }
         }
 
-        const d = (pos.x - node.x) ** 2 + (pos.z - node.z) ** 2 + dy * dy * yWeight + upPenalty + losPenalty;
+        const d = baseDist + losPenalty;
         if (d < minDist) {
           minDist = d;
           closest = node;
@@ -1127,8 +1342,37 @@ export class NavigationGraph {
   }
 
   /**
+   * Checks whether a straight segment A -> B cuts meaningfully closer to a threat
+   * than its endpoints while dipping inside the threat's danger radius.
+   */
+  public static isSegmentSafeFromThreat(
+    ax: number,
+    az: number,
+    bx: number,
+    bz: number,
+    threat: { x: number; z: number; radius: number; weight: number },
+  ): boolean {
+    const abx = bx - ax;
+    const abz = bz - az;
+    const abLenSq = abx * abx + abz * abz;
+    if (abLenSq < 0.01) return true;
+    const t = Math.max(
+      0,
+      Math.min(1, ((threat.x - ax) * abx + (threat.z - az) * abz) / abLenSq),
+    );
+    const cx = ax + abx * t;
+    const cz = az + abz * t;
+    const segDist = Math.hypot(threat.x - cx, threat.z - cz);
+    const minEndDist = Math.min(
+      Math.hypot(threat.x - ax, threat.z - az),
+      Math.hypot(threat.x - bx, threat.z - bz),
+    );
+    return !(segDist < threat.radius * 0.78 && segDist < minEndDist - 0.35);
+  }
+
+  /**
    * Runs A* algorithm to find the path from startPos to endPos.
-   * Supports options to avoid/penalize specific nodes or add variation cost.
+   * Uses pre-allocated typed arrays and NumberMinHeap for zero-GC search.
    * Returns an array of NavNodes representing the path, or null if no path is found.
    */
   public findPath(
@@ -1138,6 +1382,7 @@ export class NavigationGraph {
       avoidNodeIds?: Set<string>;
       penalizedNodeIds?: Set<string>;
       variationCost?: number;
+      avoidThreat?: { x: number; z: number; radius: number; weight: number };
     },
   ): NavNode[] | null {
     const startNode = this.findClosestNode(startPos);
@@ -1146,59 +1391,90 @@ export class NavigationGraph {
     if (!startNode || !endNode) return null;
     if (startNode.id === endNode.id) return [startNode];
 
-    // Fast MinBinaryHeap Priority Queue for O(log N) extraction
-    const openSet = new MinBinaryHeap<NavNode>();
-    const closedSet = new Set<string>();
-    const cameFrom: Map<string, NavNode> = new Map();
+    const startIdx = this.nodeIndexMap.get(startNode.id);
+    const endIdx = this.nodeIndexMap.get(endNode.id);
+    if (startIdx === undefined || endIdx === undefined) return null;
 
-    const gScore: Map<string, number> = new Map();
-    gScore.set(startNode.id, 0);
+    this.astarStamp++;
+    if (this.astarStamp >= 0x7fffffff) {
+      this.astarGStamp.fill(0);
+      this.astarClosedStamp.fill(0);
+      this.astarStamp = 1;
+    }
+    const stamp = this.astarStamp;
 
-    const fScore: Map<string, number> = new Map();
+    const heap = this.astarHeap;
+    const gScore = this.astarGScore;
+    const cameFrom = this.astarCameFrom;
+    const cameFromEdge = this.astarCameFromEdge;
+    const gStamp = this.astarGStamp;
+    const closedStamp = this.astarClosedStamp;
+    const indexedEdges = this.indexedEdges;
+    const nodesArray = this.nodesArray;
+
+    heap.clear();
+    gScore[startIdx] = 0;
+    gStamp[startIdx] = stamp;
+    cameFrom[startIdx] = -1;
+    cameFromEdge[startIdx] = 0;
+
+    const endX = endNode.x;
+    const endY = endNode.y;
+    const endZ = endNode.z;
+
     const initialF = startPos.distanceTo(endPos);
-    fScore.set(startNode.id, initialF);
+    heap.push(startIdx, initialF);
 
-    openSet.push(startNode, initialF);
+    const avoidNodeIds = options?.avoidNodeIds;
+    const penalizedNodeIds = options?.penalizedNodeIds;
+    const variationCost = options?.variationCost;
+    const avoidThreat = options?.avoidThreat;
+    const threatX = avoidThreat ? avoidThreat.x : 0;
+    const threatZ = avoidThreat ? avoidThreat.z : 0;
+    const threatRadius = avoidThreat ? avoidThreat.radius : 0;
+    const threatRadiusSq = threatRadius * threatRadius;
+    const threatWeight = avoidThreat ? avoidThreat.weight : 0;
 
     let iterations = 0;
     const maxIterations = 6000;
 
-    while (!openSet.isEmpty() && iterations < maxIterations) {
+    while (!heap.isEmpty() && iterations < maxIterations) {
       iterations++;
 
-      const current = openSet.pop()!;
-      if (closedSet.has(current.id)) continue;
-      closedSet.add(current.id);
+      const currentIdx = heap.pop();
+      if (closedStamp[currentIdx] === stamp) continue;
+      closedStamp[currentIdx] = stamp;
 
-      // Target reached! Reconstruct path without mutating shared graph nodes.
-      if (current.id === endNode.id) {
-        const rawPath: NavNode[] = [current];
-        let currId = current.id;
-        const visitedInPath = new Set<string>([currId]);
-        while (cameFrom.has(currId)) {
-          const parent = cameFrom.get(currId)!;
-          if (visitedInPath.has(parent.id)) {
-            break; // Prevent infinite cycle
-          }
-          visitedInPath.add(parent.id);
-          rawPath.unshift(parent);
-          currId = parent.id;
+      if (currentIdx === endIdx) {
+        // Reconstruct path in O(L) with push + reverse
+        const revIndices: number[] = [];
+        let curr = endIdx;
+        let guard = 0;
+        const maxPathLen = nodesArray.length;
+        while (curr !== -1 && guard <= maxPathLen) {
+          revIndices.push(curr);
+          if (curr === startIdx) break;
+          curr = cameFrom[curr];
+          guard++;
         }
+        revIndices.reverse();
 
         // Strict Accessibility Validation:
         // 1. Objects and surfaces with height difference <= 1 floor (<= MAX_SCALABLE_HEIGHT) are scalable via wall vault/climb.
         // 2. Vertical steps > 1 floor (> MAX_SCALABLE_HEIGHT) are ONLY accessible via ladders or rooftop jumps.
         // 3. If any step scales > MAX_SCALABLE_HEIGHT without a ladder, discard route.
-        const path: NavNode[] = [{ ...rawPath[0], edgeType: 'walk' }];
-        for (let i = 0; i < rawPath.length - 1; i++) {
-          const fromNode = rawPath[i];
-          const toNode = rawPath[i + 1];
-          const edgeType = this.getEdgeType(fromNode, toNode);
+        const path: NavNode[] = new Array(revIndices.length);
+        path[0] = { ...nodesArray[revIndices[0]], edgeType: 'walk' };
+
+        for (let i = 0; i < revIndices.length - 1; i++) {
+          const fromNode = nodesArray[revIndices[i]];
+          const toIdx = revIndices[i + 1];
+          const toNode = nodesArray[toIdx];
+          const edgeType = CODE_TO_EDGE_TYPE[cameFromEdge[toIdx]] ?? this.getEdgeType(fromNode, toNode);
           const heightDiff = toNode.y - fromNode.y;
 
-          // Scaling higher than 1-story step height without a ladder is prohibited
           if (heightDiff > MAX_SCALABLE_HEIGHT && edgeType !== 'ladder') {
-            return null; // Discard invalid route!
+            return null;
           }
 
           const resolvedEdgeType: EdgeType =
@@ -1208,57 +1484,79 @@ export class NavigationGraph {
               : toNode.y > fromNode.y + CLIMB_THRESHOLD
                 ? 'climb'
                 : 'walk');
-          path.push({ ...toNode, edgeType: resolvedEdgeType });
+          path[i + 1] = { ...toNode, edgeType: resolvedEdgeType };
         }
 
         return path;
       }
 
-      const neighbors = this.edges.get(current.id) || [];
+      const currentG = gScore[currentIdx];
+      const currentNode = nodesArray[currentIdx];
+      const curTd = avoidThreat
+        ? Math.hypot(currentNode.x - threatX, currentNode.z - threatZ)
+        : 0;
+      const neighbors = indexedEdges[currentIdx];
       for (let i = 0; i < neighbors.length; i++) {
         const edge = neighbors[i];
+        const neighborIdx = edge.targetIdx;
+        if (closedStamp[neighborIdx] === stamp) continue;
+
         const neighbor = edge.target;
 
-        // Skip avoid nodes (except start and target end node)
         if (
-          options?.avoidNodeIds &&
-          options.avoidNodeIds.has(neighbor.id) &&
-          neighbor.id !== endNode.id &&
-          neighbor.id !== startNode.id
+          avoidNodeIds &&
+          neighborIdx !== endIdx &&
+          neighborIdx !== startIdx &&
+          avoidNodeIds.has(neighbor.id)
         ) {
           continue;
         }
 
         let edgeCost = edge.cost;
-        if (options?.penalizedNodeIds && options.penalizedNodeIds.has(neighbor.id) && neighbor.id !== endNode.id) {
+        if (penalizedNodeIds && neighborIdx !== endIdx && penalizedNodeIds.has(neighbor.id)) {
           edgeCost += 50.0;
         }
-        if (options?.variationCost) {
-          // Deterministic pseudo-random variation per node coordinate
-          const h = (Math.sin(neighbor.x * 12.9898 + neighbor.z * 78.233) * 43758.5453) % 1;
-          edgeCost += Math.abs(h) * options.variationCost;
+        if (avoidThreat && neighborIdx !== startIdx) {
+          const tdx = neighbor.x - threatX;
+          const tdz = neighbor.z - threatZ;
+          const tdSq = tdx * tdx + tdz * tdz;
+          const mdx = (currentNode.x + neighbor.x) * 0.5 - threatX;
+          const mdz = (currentNode.z + neighbor.z) * 0.5 - threatZ;
+          const mdSq = mdx * mdx + mdz * mdz;
+          const minSq = tdSq < mdSq ? tdSq : mdSq;
+          if (minSq < threatRadiusSq) {
+            const minD = Math.sqrt(minSq);
+            const closeness = 1.0 - minD / threatRadius;
+            edgeCost += threatWeight * closeness * closeness;
+            const td = Math.sqrt(tdSq);
+            if (td < curTd - 0.15) {
+              edgeCost += threatWeight * closeness * 1.4;
+            }
+          }
+        }
+        if (variationCost) {
+          const hVar = (Math.sin(neighbor.x * 12.9898 + neighbor.z * 78.233) * 43758.5453) % 1;
+          edgeCost += Math.abs(hVar) * variationCost;
         }
 
-        const tentativeGScore = (gScore.get(current.id) ?? Infinity) + edgeCost;
+        const tentativeGScore = currentG + edgeCost;
+        const prevG = gStamp[neighborIdx] === stamp ? gScore[neighborIdx] : Infinity;
 
-        if (tentativeGScore < (gScore.get(neighbor.id) ?? Infinity)) {
-          cameFrom.set(neighbor.id, current);
-          gScore.set(neighbor.id, tentativeGScore);
+        if (tentativeGScore < prevG) {
+          cameFrom[neighborIdx] = currentIdx;
+          cameFromEdge[neighborIdx] = edge.typeCode;
+          gScore[neighborIdx] = tentativeGScore;
+          gStamp[neighborIdx] = stamp;
 
-          // Euclidean distance heuristic (admissible for shortest path)
-          const dx = neighbor.x - endNode.x;
-          const dy = neighbor.y - endNode.y;
-          const dz = neighbor.z - endNode.z;
+          const dx = neighbor.x - endX;
+          const dy = neighbor.y - endY;
+          const dz = neighbor.z - endZ;
           const h = Math.sqrt(dx * dx + dy * dy + dz * dz);
-          const f = tentativeGScore + h;
-          fScore.set(neighbor.id, f);
-
-          openSet.push(neighbor, f);
+          heap.push(neighborIdx, tentativeGScore + h);
         }
       }
     }
 
-    // Path not found or iteration limit reached
     return null;
   }
 
@@ -1272,63 +1570,59 @@ export class NavigationGraph {
     collisionGrid: SpatialHashGrid,
     clearanceRadius: number = PLAYER_RADIUS + 0.05,
   ): boolean {
-    // If height difference is too large, direct flat walking is not possible
     if (Math.abs(from.y - to.y) > 0.8) return false;
 
     const dx = to.x - from.x;
+    const dy = to.y - from.y;
     const dz = to.z - from.z;
     const dist = Math.hypot(dx, dz);
     if (dist < 0.1) return true;
 
     // 1. Zero-allocation Raycast Line of Sight check at torso and knee height
     if (!collisionGrid.hasLineOfSight3D(from.x, from.y + 1.2, from.z, to.x, to.y + 1.2, to.z)) {
-      return false; // Obstacle or building blocks direct line of sight!
+      return false;
     }
 
     if (!collisionGrid.hasLineOfSight3D(from.x, from.y + 0.4, from.z, to.x, to.y + 0.4, to.z)) {
-      return false; // Low obstacle blocks direct line of sight!
+      return false;
     }
 
     // 2. Fine-grained step corridor check (every 0.25m)
     const stepSize = 0.25;
     const steps = Math.ceil(dist / stepSize);
     const borderMargin = PLAYER_RADIUS - 0.35;
+    const minBound = -this.halfSize + borderMargin;
+    const maxBound = this.halfSize - borderMargin;
+    const checkGroundWater = from.y >= -0.5 && to.y >= -0.5;
 
     for (let s = 0; s <= steps; s++) {
       const t = s / steps;
       const px = from.x + dx * t;
       const pz = from.z + dz * t;
-      const py = from.y;
+      const py = from.y + dy * t;
 
-      // Check boundary bounds
-      if (
-        px < -this.halfSize + borderMargin ||
-        px > this.halfSize - borderMargin ||
-        pz < -this.halfSize + borderMargin ||
-        pz > this.halfSize - borderMargin
-      ) {
+      if (px < minBound || px > maxBound || pz < minBound || pz > maxBound) {
         return false;
       }
 
-      // Check building grid (bGrid) and solid building interior footprint
       const ix = worldToIndex(px, this.halfSize, this.worldSize);
       const iz = worldToIndex(pz, this.halfSize, this.worldSize);
-      if (this.bGrid && this.bGrid[ix]?.[iz] !== undefined && this.bGrid[ix][iz] > 0.5) {
-        if (py < this.bGrid[ix][iz] - 0.1) {
-          return false; // Point intersects building footprint!
-        }
+      const bVal = this.bGrid[ix]?.[iz];
+      if (bVal !== undefined && bVal > 0.5 && py < bVal - 0.1) {
+        return false;
       }
-      if (this.solidRoofGrid[ix]?.[iz] > 0.5 && py < this.solidRoofGrid[ix][iz] - 0.1) {
-        return false; // Point intersects solid building footprint!
-      }
-
-      // Check obstacle collisions with player clearance to prevent corner clipping
-      if (isPositionBlocked(px, py, pz, collisionGrid, clearanceRadius)) {
+      const solidVal = this.solidRoofGrid[ix]?.[iz];
+      if (solidVal > 0.5 && py < solidVal - 0.1) {
         return false;
       }
 
-      // Check solid ground support if elevated above ground level
-      if (py > 0.5) {
+      // At s=0 (origin), avoid falsely rejecting an entity standing validly against a wall (e.g. 0.80-0.85m)
+      const stepClearance = s === 0 ? Math.min(clearanceRadius, PLAYER_RADIUS - 0.04) : clearanceRadius;
+      if (isPositionBlocked(px, py, pz, collisionGrid, stepClearance)) {
+        return false;
+      }
+
+      if (py > CLIMB_THRESHOLD) {
         const floorH = getTerrainHeight(
           px,
           pz,
@@ -1340,12 +1634,11 @@ export class NavigationGraph {
           0.6,
         );
         if (Math.abs(floorH - py) > 0.6) {
-          return false; // Gap or drop detected!
+          return false;
         }
-      } else if (from.y >= -0.5 && to.y >= -0.5) {
-        // Ground-level check: if walking between dry land points, any water cell is a water gap / river
-        if (this.wGrid && this.wGrid[ix]?.[iz] === 1) {
-          return false; // Water channel / river detected along ground path!
+      } else if (checkGroundWater) {
+        if (this.wGrid[ix]?.[iz] === 1) {
+          return false;
         }
       }
     }
@@ -1357,7 +1650,11 @@ export class NavigationGraph {
    * Smooths an A* path (String Pulling) by merging consecutive collinear/direct walkable
    * nodes on the same height, while strictly preserving action nodes (jumps, ladders, climbs).
    */
-  public smoothPath(path: NavNode[], collisionGrid: SpatialHashGrid): NavNode[] {
+  public smoothPath(
+    path: NavNode[],
+    collisionGrid: SpatialHashGrid,
+    avoidThreat?: { x: number; z: number; radius: number; weight: number },
+  ): NavNode[] {
     if (path.length <= 2) return path;
 
     const smoothed: NavNode[] = [path[0]];
@@ -1366,25 +1663,35 @@ export class NavigationGraph {
     while (currIdx < path.length - 1) {
       let furthestIdx = currIdx + 1;
 
-      // Look ahead up to 8 nodes to find the furthest directly walkable node across open space
+      // Scan forward up to 8 nodes, stopping immediately before any special transition
       const maxLookahead = Math.min(path.length - 1, currIdx + 8);
-      for (let nextIdx = maxLookahead; nextIdx > currIdx + 1; nextIdx--) {
-        // Stop lookahead if there is a special transition (jump, ladder, climb, drop)
-        let hasSpecialTransition = false;
-        for (let k = currIdx; k < nextIdx; k++) {
-          const edgeType = this.getEdgeType(path[k], path[k + 1]);
-          const heightDiff = Math.abs(path[k].y - path[k + 1].y);
-          if (
-            (edgeType && edgeType !== 'walk') ||
-            heightDiff > CLIMB_THRESHOLD ||
-            path[k].id.includes('ladder') ||
-            path[k + 1].id.includes('ladder')
-          ) {
-            hasSpecialTransition = true;
-            break;
-          }
+      let safeMaxIdx = currIdx + 1;
+      for (let k = currIdx; k < maxLookahead; k++) {
+        const edgeType = path[k + 1].edgeType ?? this.getEdgeType(path[k], path[k + 1]);
+        const heightDiff = Math.abs(path[k].y - path[k + 1].y);
+        if (
+          (edgeType && edgeType !== 'walk') ||
+          heightDiff > CLIMB_THRESHOLD ||
+          path[k].id.includes('ladder') ||
+          path[k + 1].id.includes('ladder')
+        ) {
+          break;
         }
-        if (!hasSpecialTransition && this.isDirectWalkable(path[currIdx], path[nextIdx], collisionGrid)) {
+        safeMaxIdx = k + 1;
+      }
+
+      for (let nextIdx = safeMaxIdx; nextIdx > currIdx + 1; nextIdx--) {
+        if (
+          this.isDirectWalkable(path[currIdx], path[nextIdx], collisionGrid) &&
+          (!avoidThreat ||
+            NavigationGraph.isSegmentSafeFromThreat(
+              path[currIdx].x,
+              path[currIdx].z,
+              path[nextIdx].x,
+              path[nextIdx].z,
+              avoidThreat,
+            ))
+        ) {
           furthestIdx = nextIdx;
           break;
         }
@@ -1418,83 +1725,102 @@ export class NavigationGraph {
     currentAiPos: THREE.Vector3,
     collisionGrid: SpatialHashGrid,
     seekerVel?: THREE.Vector3,
+    aiStamina: number = 100,
   ): NavNode | null {
-    if (this.nodes.size === 0) return null;
+    const arr = this.nodesArray;
+    if (arr.length === 0) return null;
 
-    // Direction from AI to Seeker (normalized XZ)
     const toSeekerX = seekerPos.x - currentAiPos.x;
     const toSeekerZ = seekerPos.z - currentAiPos.z;
     const distBetween = Math.hypot(toSeekerX, toSeekerZ);
     const dirToSeekerX = distBetween > 0.01 ? toSeekerX / distBetween : 0;
     const dirToSeekerZ = distBetween > 0.01 ? toSeekerZ / distBetween : 0;
 
-    // Seeker predicted position 2 seconds ahead
-    const hasSeekerVel = seekerVel && (seekerVel.x * seekerVel.x + seekerVel.z * seekerVel.z) > 0.25;
+    const hasSeekerVel =
+      !!seekerVel && seekerVel.x * seekerVel.x + seekerVel.z * seekerVel.z > 0.25;
     const predSeekerX = hasSeekerVel ? seekerPos.x + seekerVel!.x * 2.0 : seekerPos.x;
     const predSeekerZ = hasSeekerVel ? seekerPos.z + seekerVel!.z * 2.0 : seekerPos.z;
 
-    // Fast pass 1: Score all nodes geometrically without expensive raycasting
-    const candidates: { node: NavNode; initialScore: number }[] = [];
+    // Fast pass 1: Keep only top 24 safe candidates (strictly avoiding the Seeker's direction unless cornered)
+    const topCandidates: ScoredCandidate[] = [];
+    const fallbackCandidates: ScoredCandidate[] = [];
+    const indexedEdges = this.indexedEdges;
+    const halfSize = this.halfSize;
+    const avoidCloseClimb = distBetween < 14.0 && aiStamina < 45.0;
 
-    this.nodes.forEach((node) => {
-      const edges = this.edges.get(node.id);
-      if (!edges || edges.length === 0) return;
+    for (let i = 0; i < arr.length; i++) {
+      const edges = indexedEdges[i];
+      if (edges.length === 0) continue;
 
-      const distToSeeker = Math.hypot(node.x - seekerPos.x, node.z - seekerPos.z);
-      if (distToSeeker < 6.0) return;
+      const node = arr[i];
+      const dsx = node.x - seekerPos.x;
+      const dsz = node.z - seekerPos.z;
+      const distToSeekerSq = dsx * dsx + dsz * dsz;
+      if (distToSeekerSq < 36.0) continue;
+      const distToSeeker = Math.sqrt(distToSeekerSq);
 
       const dxAi = node.x - currentAiPos.x;
       const dzAi = node.z - currentAiPos.z;
       const distToAi = Math.hypot(dxAi, dzAi);
 
-      let score = 0;
-      score += Math.min(distToSeeker, 40.0) * 4.0;
-      score -= distToAi * 0.35;
+      const distWeight = distBetween < 15.0 ? 0.65 : 0.35;
+      let score = Math.min(distToSeeker, 36.0) * 4.0 - distToAi * distWeight + Math.random() * 4.0;
 
-      // Penalize running towards the seeker when seeker is nearby
-      if (distToAi > 1.0 && distBetween > 0.5 && distBetween < 26.0) {
-        const dotTowardsSeeker = (dxAi / distToAi) * dirToSeekerX + (dzAi / distToAi) * dirToSeekerZ;
-        if (dotTowardsSeeker > 0.3) {
-          score -= dotTowardsSeeker * 90.0;
+      if (distBetween < 24.0 && distToAi < 5.0) {
+        score -= (5.0 - distToAi) * 7.5;
+      }
+
+      let isTowardSeeker = false;
+      if (distToAi > 1.0 && distBetween > 0.5 && distBetween < 28.0) {
+        const dotTowardsSeeker =
+          (dxAi / distToAi) * dirToSeekerX + (dzAi / distToAi) * dirToSeekerZ;
+        if (dotTowardsSeeker > 0.05) {
+          score -= dotTowardsSeeker * 240.0;
+          if (dotTowardsSeeker > 0.3 && distBetween < 22.0) {
+            isTowardSeeker = true;
+          }
+        } else if (dotTowardsSeeker < -0.15) {
+          score += -dotTowardsSeeker * 65.0;
         }
       }
 
-      // Penalize spots lying along seeker's projected intercept vector
       if (hasSeekerVel) {
         const distToPred = Math.hypot(node.x - predSeekerX, node.z - predSeekerZ);
-        if (distToPred < 8.0) {
-          score -= (8.0 - distToPred) * 8.0;
+        if (distToPred < 9.0) {
+          score -= (9.0 - distToPred) * 10.0;
         }
       }
 
-      if (node.y >= 2.5) score += 30.0;
+      if (node.y >= 2.5) {
+        score += avoidCloseClimb ? -35.0 : 30.0;
+      }
       if (node.isCorner) score += 20.0;
       if (node.isWater) score -= 45.0;
 
-      // Penalize dead ends / low escape connectivity
       if (edges.length <= 2) score -= 25.0;
       else if (edges.length >= 5) score += 10.0;
 
-      const marginX = this.halfSize - Math.abs(node.x);
-      const marginZ = this.halfSize - Math.abs(node.z);
-      if (marginX < 2.5 && marginZ < 2.5) score -= 65.0; // Trapped map corner
+      const marginX = halfSize - Math.abs(node.x);
+      const marginZ = halfSize - Math.abs(node.z);
+      if (marginX < 2.5 && marginZ < 2.5) score -= 65.0;
       else if (Math.min(marginX, marginZ) < 2.5) score -= 30.0;
 
-      candidates.push({ node, initialScore: score });
-    });
+      if (isTowardSeeker) {
+        insertTopK(fallbackCandidates, node, score, 12);
+      } else {
+        insertTopK(topCandidates, node, score, 24);
+      }
+    }
 
+    const candidates = topCandidates.length > 0 ? topCandidates : fallbackCandidates;
     if (candidates.length === 0) return null;
 
-    // Sort to get the top 24 best candidates
-    candidates.sort((a, b) => b.initialScore - a.initialScore);
-    const topCandidates = candidates.slice(0, 24);
-
     // Fast pass 2: Run 3D Line of Sight & deep cover check ONLY on top candidates
-    let bestNode: NavNode | null = topCandidates[0].node;
+    let bestNode: NavNode | null = candidates[0].node;
     let highestFinalScore = -Infinity;
 
-    for (let i = 0; i < topCandidates.length; i++) {
-      const { node, initialScore } = topCandidates[i];
+    for (let i = 0; i < candidates.length; i++) {
+      const { node, score: initialScore } = candidates[i];
       const hasDirectLOS = collisionGrid.hasLineOfSight3D(
         seekerPos.x,
         seekerPos.y + 1.5,
@@ -1506,7 +1832,6 @@ export class NavigationGraph {
 
       let coverBonus = !hasDirectLOS ? 120.0 : -80.0;
 
-      // Check lateral peek angles (±2.5m perpendicular to seeker->node vector) for true deep cover
       if (!hasDirectLOS) {
         const vx = node.x - seekerPos.x;
         const vz = node.z - seekerPos.z;
@@ -1521,16 +1846,18 @@ export class NavigationGraph {
           node.y + 1.0,
           node.z,
         );
-        const peekRightBlocked = !collisionGrid.hasLineOfSight3D(
-          seekerPos.x - perpX,
-          seekerPos.y + 1.5,
-          seekerPos.z - perpZ,
-          node.x,
-          node.y + 1.0,
-          node.z,
-        );
-        if (peekLeftBlocked && peekRightBlocked) {
-          coverBonus += 45.0; // Deep solid cover
+        const peekRightBlocked =
+          peekLeftBlocked &&
+          !collisionGrid.hasLineOfSight3D(
+            seekerPos.x - perpX,
+            seekerPos.y + 1.5,
+            seekerPos.z - perpZ,
+            node.x,
+            node.y + 1.0,
+            node.z,
+          );
+        if (peekRightBlocked) {
+          coverBonus += 45.0;
         }
       }
 
@@ -1555,9 +1882,9 @@ export class NavigationGraph {
     visitedQuadrants: Set<number>,
     collisionGrid: SpatialHashGrid,
   ): NavNode | null {
-    if (this.nodes.size === 0) return null;
+    const arr = this.nodesArray;
+    if (arr.length === 0) return null;
 
-    // Helper for quadrant
     const getQuad = (x: number, z: number): number => {
       if (x >= 0 && z >= 0) return 1;
       if (x < 0 && z >= 0) return 2;
@@ -1566,24 +1893,25 @@ export class NavigationGraph {
     };
 
     if (lastKnownPos) {
-      const candidates: { node: NavNode; score: number }[] = [];
-      this.nodes.forEach((node) => {
-        const distToLast = Math.hypot(node.x - lastKnownPos.x, node.z - lastKnownPos.z);
-        if (distToLast < 2.0 || distToLast > 22.0) return;
+      const top: ScoredCandidate[] = [];
+      for (let i = 0; i < arr.length; i++) {
+        const node = arr[i];
+        const dx = node.x - lastKnownPos.x;
+        const dz = node.z - lastKnownPos.z;
+        const distSq = dx * dx + dz * dz;
+        if (distSq < 4.0 || distSq > 484.0) continue;
 
         let score = 0;
         if (node.y >= 2.5) score += 30.0 + node.y * 2.0;
         score -= Math.hypot(node.x - currentPos.x, node.z - currentPos.z) * 0.5;
-        candidates.push({ node, score });
-      });
+        insertTopK(top, node, score, 8);
+      }
 
-      if (candidates.length > 0) {
-        candidates.sort((a, b) => b.score - a.score);
-        const top = candidates.slice(0, 8);
-
+      if (top.length > 0) {
         let bestNode: NavNode | null = top[0].node;
         let highest = -Infinity;
-        for (const item of top) {
+        for (let i = 0; i < top.length; i++) {
+          const item = top[i];
           const hasLOS = collisionGrid.hasLineOfSight3D(
             item.node.x,
             item.node.y + 1.5,
@@ -1602,16 +1930,19 @@ export class NavigationGraph {
       }
     }
 
-    // General patrol/scout search: pure mathematical scoring (zero raycasts!)
     let bestPatrolNode: NavNode | null = null;
     let highestPatrolScore = -Infinity;
+    const indexedEdges = this.indexedEdges;
 
-    this.nodes.forEach((node) => {
-      const edges = this.edges.get(node.id);
-      if (!edges || edges.length === 0) return;
+    for (let i = 0; i < arr.length; i++) {
+      if (indexedEdges[i].length === 0) continue;
+      const node = arr[i];
 
-      const distToCurr = Math.hypot(node.x - currentPos.x, node.z - currentPos.z);
-      if (distToCurr < 6.0) return;
+      const dx = node.x - currentPos.x;
+      const dz = node.z - currentPos.z;
+      const distSq = dx * dx + dz * dz;
+      if (distSq < 36.0) continue;
+      const distToCurr = Math.sqrt(distSq);
 
       const quad = getQuad(node.x, node.z);
       let score = 0;
@@ -1620,11 +1951,10 @@ export class NavigationGraph {
         score += 50.0;
       }
 
-      // Balance between elevated vantage points and ground-level hiding spots/corners
       if (node.y >= 2.5) {
         score += 30.0 + node.y * 2.0;
       } else if (node.isCorner) {
-        score += 35.0; // Check corners and alleys on the ground
+        score += 35.0;
       }
 
       score += Math.min(distToCurr, 25.0);
@@ -1634,7 +1964,7 @@ export class NavigationGraph {
         highestPatrolScore = score;
         bestPatrolNode = node;
       }
-    });
+    }
 
     return bestPatrolNode;
   }
@@ -1648,7 +1978,8 @@ export class NavigationGraph {
     visitedQuadrants: Set<number>,
     collisionGrid: SpatialHashGrid,
   ): { target: NavNode; path: NavNode[] } | null {
-    if (this.nodes.size === 0) return null;
+    const arr = this.nodesArray;
+    if (arr.length === 0) return null;
 
     const getQuad = (x: number, z: number): number => {
       if (x >= 0 && z >= 0) return 1;
@@ -1657,39 +1988,36 @@ export class NavigationGraph {
       return 4;
     };
 
-    const candidates: { node: NavNode; score: number }[] = [];
+    const topCandidates: ScoredCandidate[] = [];
+    const indexedEdges = this.indexedEdges;
 
-    this.nodes.forEach((node) => {
-      const edges = this.edges.get(node.id);
-      if (!edges || edges.length === 0) return;
-      if (node.isWater) return;
+    for (let i = 0; i < arr.length; i++) {
+      if (indexedEdges[i].length === 0) continue;
+      const node = arr[i];
+      if (node.isWater) continue;
 
-      const distToCurr = Math.hypot(node.x - currentPos.x, node.z - currentPos.z);
-      if (distToCurr < 6.0) return;
+      const dx = node.x - currentPos.x;
+      const dz = node.z - currentPos.z;
+      const distSq = dx * dx + dz * dz;
+      if (distSq < 36.0) continue;
+      const distToCurr = Math.sqrt(distSq);
 
       const quad = getQuad(node.x, node.z);
-      let score = 0;
+      let score = Math.random() * 14.0;
 
       if (!visitedQuadrants.has(quad)) {
         score += 60.0;
       }
 
-      // High priority for street corners, alleys, and ground covers where players hide
-      if (node.isCorner) score += 35.0;
+      if (node.isCorner) score += 30.0;
       if (node.y < 2.0) score += 20.0;
       if (node.y >= 2.5) score += 15.0;
 
-      score += Math.min(distToCurr, 25.0);
+      score += Math.min(distToCurr, 28.0);
 
-      candidates.push({ node, score });
-    });
+      insertTopK(topCandidates, node, score, 16);
+    }
 
-    if (candidates.length === 0) return null;
-
-    candidates.sort((a, b) => b.score - a.score);
-
-    // Test reachable path on top candidate nodes
-    const topCandidates = candidates.slice(0, 12);
     for (let i = 0; i < topCandidates.length; i++) {
       const candidate = topCandidates[i].node;
       scratchPatrolTarget.set(candidate.x, candidate.y, candidate.z);
@@ -1713,11 +2041,13 @@ export class NavigationGraph {
     maxRadius: number = 18.0,
     excludeNodeIds?: Set<string>,
     preferredDir?: THREE.Vector3,
+    wheatCells?: Set<number>,
   ): NavNode[] {
-    if (this.nodes.size === 0) return [];
+    const arr = this.nodesArray;
+    if (arr.length === 0) return [];
 
     const hasPreferredDir =
-      preferredDir && (preferredDir.x * preferredDir.x + preferredDir.z * preferredDir.z) > 0.01;
+      !!preferredDir && preferredDir.x * preferredDir.x + preferredDir.z * preferredDir.z > 0.01;
     let prefX = 0;
     let prefZ = 0;
     if (hasPreferredDir && preferredDir) {
@@ -1726,37 +2056,48 @@ export class NavigationGraph {
       prefZ = preferredDir.z / len;
     }
 
-    const candidates: { node: NavNode; score: number }[] = [];
+    const minRadSq = minRadius * minRadius;
+    const maxRadSq = maxRadius * maxRadius;
+    const top: ScoredCandidate[] = [];
+    const indexedEdges = this.indexedEdges;
+    const hasWheat = Boolean(wheatCells && wheatCells.size > 0);
+    const size = this.worldSize;
+    const halfSize = this.halfSize;
 
-    this.nodes.forEach((node) => {
-      if (excludeNodeIds && excludeNodeIds.has(node.id)) return;
-      if (node.isWater) return;
-      const edges = this.edges.get(node.id);
-      if (!edges || edges.length === 0) return;
+    for (let i = 0; i < arr.length; i++) {
+      if (indexedEdges[i].length === 0) continue;
+      const node = arr[i];
+      if (node.isWater) continue;
+      if (excludeNodeIds && excludeNodeIds.has(node.id)) continue;
 
       const dx = node.x - searchOrigin.x;
       const dz = node.z - searchOrigin.z;
-      const dist = Math.hypot(dx, dz);
-      if (dist < minRadius || dist > maxRadius) return;
+      const distSq = dx * dx + dz * dz;
+      if (distSq < minRadSq || distSq > maxRadSq) continue;
+      const dist = Math.sqrt(distSq);
 
-      let score = 0;
-      // High score for corners, covers, and elevated perches
-      if (node.isCorner) score += 40.0;
+      let score = Math.random() * 5.0;
+      if (node.isCorner) score += 38.0;
       if (node.y >= 2.0) score += 25.0;
 
-      // Distance score: prefer moderate distances (5m - 14m)
-      score += (1.0 - Math.abs(dist - 8.0) / maxRadius) * 20.0;
-
-      // Directional sweep bonus along last known movement direction
-      if (hasPreferredDir && dist > 0.5) {
-        const dot = (dx / dist) * prefX + (dz / dist) * prefZ;
-        if (dot > 0) score += dot * 35.0;
+      if (hasWheat && node.y < 0.6) {
+        const wgx = worldToIndex(node.x, halfSize, size);
+        const wgz = worldToIndex(node.z, halfSize, size);
+        if (wheatCells!.has(wgx * size + wgz)) {
+          score += 34.0;
+        }
       }
 
-      candidates.push({ node, score });
-    });
+      score += (1.0 - Math.abs(dist - 8.0) / maxRadius) * 20.0;
 
-    candidates.sort((a, b) => b.score - a.score);
-    return candidates.slice(0, 4).map((c) => c.node);
+      if (hasPreferredDir && dist > 0.5) {
+        const dot = (dx / dist) * prefX + (dz / dist) * prefZ;
+        if (dot > 0) score += dot * 38.0;
+      }
+
+      insertTopK(top, node, score, 4);
+    }
+
+    return top.map((c) => c.node);
   }
 }

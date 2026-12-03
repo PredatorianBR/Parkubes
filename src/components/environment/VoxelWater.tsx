@@ -1,8 +1,60 @@
 import React, { useRef, useEffect, useMemo } from 'react';
 import * as THREE from 'three';
-import * as BufferGeometryUtils from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { useFrame } from '@react-three/fiber';
 import { GRID_SCALE, GROUND_DEPTH } from '../../utils/physics';
+import {
+  buildMergedBoxesGeometry,
+  greedyMesh2D,
+  TransformedBoxSpec,
+} from '../../utils/geometryBatch';
+
+function buildMergedQuads(
+  quads: {
+    v0: [number, number, number];
+    v1: [number, number, number];
+    v2: [number, number, number];
+    v3: [number, number, number];
+    n: [number, number, number];
+  }[],
+): THREE.BufferGeometry | null {
+  if (quads.length === 0) return null;
+  const vertCount = quads.length * 4;
+  const indexCount = quads.length * 6;
+  const positions = new Float32Array(vertCount * 3);
+  const normals = new Float32Array(vertCount * 3);
+  const indices = vertCount > 65535 ? new Uint32Array(indexCount) : new Uint16Array(indexCount);
+
+  let vOff = 0;
+  let iOff = 0;
+  for (let q = 0; q < quads.length; q++) {
+    const quad = quads[q];
+    const base = vOff;
+    const verts = [quad.v0, quad.v1, quad.v2, quad.v3];
+    for (let c = 0; c < 4; c++) {
+      const o = vOff * 3;
+      positions[o] = verts[c][0];
+      positions[o + 1] = verts[c][1];
+      positions[o + 2] = verts[c][2];
+      normals[o] = quad.n[0];
+      normals[o + 1] = quad.n[1];
+      normals[o + 2] = quad.n[2];
+      vOff++;
+    }
+    indices[iOff++] = base;
+    indices[iOff++] = base + 1;
+    indices[iOff++] = base + 2;
+    indices[iOff++] = base;
+    indices[iOff++] = base + 2;
+    indices[iOff++] = base + 3;
+  }
+
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geom.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  geom.setIndex(new THREE.BufferAttribute(indices, 1));
+  geom.computeBoundingSphere();
+  return geom;
+}
 
 export const VoxelWater: React.FC<{
   size: number;
@@ -35,89 +87,131 @@ export const VoxelWater: React.FC<{
   const sourceTilesRef = useRef<{ x: number; z: number; side: string }[]>([]);
   const exitTilesRef = useRef<{ x: number; z: number; side: string }[]>([]);
 
-  // Build merged geometries for water surface, bed, and walls
-  // ... (rest of useMemo remains same)
+  // Build greedy-merged geometries for water surface, bed, and perimeter walls
   const { surfaceGeom, bedGeom, wallGeom } = useMemo(() => {
     if (!waterGrid) return { surfaceGeom: null, bedGeom: null, wallGeom: null };
 
-    const surfaceGeoms: THREE.BufferGeometry[] = [];
-    const bedGeoms: THREE.BufferGeometry[] = [];
-    const wallGeoms: THREE.BufferGeometry[] = [];
+    const rects = greedyMesh2D(
+      gridSize,
+      (x, z) => (waterGrid[x][z] === 1 ? 1 : 0),
+      (val) => val === 1,
+    );
 
-    const basePlane = new THREE.PlaneGeometry(cellSize, cellSize);
-    const baseBed = new THREE.BoxGeometry(cellSize, 0.5, cellSize);
+    if (rects.length === 0) {
+      return { surfaceGeom: null, bedGeom: null, wallGeom: null };
+    }
+
     const waterDepth = GROUND_DEPTH - 0.2;
+    const topY = -0.2;
+    const botY = topY - waterDepth;
 
-    for (let x = 0; x < gridSize; x++) {
-      for (let z = 0; z < gridSize; z++) {
-        const isWater = waterGrid[x][z] === 1;
-        if (!isWater) continue;
+    const surfaceQuads: Parameters<typeof buildMergedQuads>[0] = [];
+    const wallQuads: Parameters<typeof buildMergedQuads>[0] = [];
+    const bedSpecs: TransformedBoxSpec[] = new Array(rects.length);
 
-        const worldX = (x + 0.5) / GRID_SCALE - halfSize;
-        const worldZ = (z + 0.5) / GRID_SCALE - halfSize;
+    for (let i = 0; i < rects.length; i++) {
+      const rect = rects[i];
+      const minX = rect.x / GRID_SCALE - halfSize;
+      const maxX = (rect.x + rect.w) / GRID_SCALE - halfSize;
+      const minZ = rect.z / GRID_SCALE - halfSize;
+      const maxZ = (rect.z + rect.d) / GRID_SCALE - halfSize;
 
-        // Water surface plane
-        const sp = basePlane.clone();
-        sp.rotateX(-Math.PI / 2);
-        sp.translate(worldX, -0.2, worldZ);
-        surfaceGeoms.push(sp);
+      // Top water surface quad (+Y normal)
+      surfaceQuads.push({
+        v0: [minX, topY, minZ],
+        v1: [minX, topY, maxZ],
+        v2: [maxX, topY, maxZ],
+        v3: [maxX, topY, minZ],
+        n: [0, 1, 0],
+      });
 
-        // River bed
-        const bp = baseBed.clone();
-        bp.translate(worldX, -GROUND_DEPTH + 0.25, worldZ);
-        bedGeoms.push(bp);
+      // River bed box
+      bedSpecs[i] = {
+        lx: (minX + maxX) * 0.5,
+        ly: -GROUND_DEPTH + 0.25,
+        lz: (minZ + maxZ) * 0.5,
+        sx: maxX - minX,
+        sy: 0.5,
+        sz: maxZ - minZ,
+      };
 
-        // Edge walls
-        if (x === 0) {
-          const wp = new THREE.PlaneGeometry(cellSize, waterDepth);
-          wp.rotateY(-Math.PI / 2);
-          wp.translate(worldX - 0.5, -0.2 - waterDepth / 2, worldZ);
-          wallGeoms.push(wp);
-        } else if (x === gridSize - 1) {
-          const wp = new THREE.PlaneGeometry(cellSize, waterDepth);
-          wp.rotateY(Math.PI / 2);
-          wp.translate(worldX + 0.5, -0.2 - waterDepth / 2, worldZ);
-          wallGeoms.push(wp);
-        }
-
-        if (z === 0) {
-          const wp = new THREE.PlaneGeometry(cellSize, waterDepth);
-          wp.rotateY(Math.PI);
-          wp.translate(worldX, -0.2 - waterDepth / 2, worldZ - 0.5);
-          wallGeoms.push(wp);
-        } else if (z === gridSize - 1) {
-          const wp = new THREE.PlaneGeometry(cellSize, waterDepth);
-          // no rotation needed for south-facing
-          wp.translate(worldX, -0.2 - waterDepth / 2, worldZ + 0.5);
-          wallGeoms.push(wp);
-        }
+      // Map-boundary edge walls for this merged water rectangle
+      if (rect.x === 0) {
+        wallQuads.push({
+          v0: [minX, topY, minZ],
+          v1: [minX, botY, minZ],
+          v2: [minX, botY, maxZ],
+          v3: [minX, topY, maxZ],
+          n: [-1, 0, 0],
+        });
+      }
+      if (rect.x + rect.w === gridSize) {
+        wallQuads.push({
+          v0: [maxX, topY, maxZ],
+          v1: [maxX, botY, maxZ],
+          v2: [maxX, botY, minZ],
+          v3: [maxX, topY, minZ],
+          n: [1, 0, 0],
+        });
+      }
+      if (rect.z === 0) {
+        wallQuads.push({
+          v0: [maxX, topY, minZ],
+          v1: [maxX, botY, minZ],
+          v2: [minX, botY, minZ],
+          v3: [minX, topY, minZ],
+          n: [0, 0, -1],
+        });
+      }
+      if (rect.z + rect.d === gridSize) {
+        wallQuads.push({
+          v0: [minX, topY, maxZ],
+          v1: [minX, botY, maxZ],
+          v2: [maxX, botY, maxZ],
+          v3: [maxX, topY, maxZ],
+          n: [0, 0, 1],
+        });
       }
     }
 
-    const surfaceGeom =
-      surfaceGeoms.length > 0 ? BufferGeometryUtils.mergeGeometries(surfaceGeoms) : null;
-    const bedGeom = bedGeoms.length > 0 ? BufferGeometryUtils.mergeGeometries(bedGeoms) : null;
-    const wallGeom = wallGeoms.length > 0 ? BufferGeometryUtils.mergeGeometries(wallGeoms) : null;
-
-    // Dispose temporary geometries
-    surfaceGeoms.forEach((g) => g.dispose());
-    bedGeoms.forEach((g) => g.dispose());
-    wallGeoms.forEach((g) => g.dispose());
-    basePlane.dispose();
-    baseBed.dispose();
-
-    return { surfaceGeom, bedGeom, wallGeom };
-  }, [halfSize, waterGrid, gridSize, cellSize]);
+    return {
+      surfaceGeom: buildMergedQuads(surfaceQuads),
+      bedGeom: buildMergedBoxesGeometry(bedSpecs, false),
+      wallGeom: buildMergedQuads(wallQuads),
+    };
+  }, [halfSize, waterGrid, gridSize]);
 
   useEffect(() => {
     return () => {
-      if (surfaceGeom) surfaceGeom.dispose();
-      if (bedGeom) bedGeom.dispose();
-      if (wallGeom) wallGeom.dispose();
+      surfaceGeom?.dispose();
+      bedGeom?.dispose();
+      wallGeom?.dispose();
     };
   }, [surfaceGeom, bedGeom, wallGeom]);
 
-  const currentMaxFoam = Math.floor(100 + riverFlow * 140); // Max 800 at flow 5
+  const waterMaterial = useMemo(
+    () =>
+      new THREE.MeshStandardMaterial({
+        color: '#60a5fa',
+        transparent: true,
+        opacity: 0.88,
+        roughness: 0.05,
+        metalness: 0.4,
+        emissive: '#1e3a8a',
+        emissiveIntensity: 0.3,
+        side: THREE.DoubleSide,
+        depthWrite: true,
+      }),
+    [],
+  );
+
+  useEffect(() => {
+    return () => {
+      waterMaterial.dispose();
+    };
+  }, [waterMaterial]);
+
+  const currentMaxFoam = Math.min(maxFoam, Math.max(0, Math.floor(100 + riverFlow * 140)));
 
   const flowVector = useMemo(() => {
     switch (riverOrientation) {
@@ -134,9 +228,16 @@ export const VoxelWater: React.FC<{
     }
   }, [riverOrientation]);
 
-  // Initialize foam particles and tile refs
+  // Initialize foam particles and tile refs (skip allocations completely when there is no water)
   useEffect(() => {
-    if (!waterGrid) return;
+    if (!waterGrid) {
+      waterTilesRef.current = [];
+      edgeTilesRef.current = [];
+      sourceTilesRef.current = [];
+      exitTilesRef.current = [];
+      foamParticles.current = [];
+      return;
+    }
 
     const waterTiles: { x: number; z: number }[] = [];
     const edgeTiles: { x: number; z: number; side: 'N' | 'S' | 'E' | 'W' }[] = [];
@@ -155,6 +256,13 @@ export const VoxelWater: React.FC<{
 
     waterTilesRef.current = waterTiles;
     edgeTilesRef.current = edgeTiles;
+
+    if (waterTiles.length === 0) {
+      sourceTilesRef.current = [];
+      exitTilesRef.current = [];
+      foamParticles.current = [];
+      return;
+    }
 
     const sourceSide =
       riverOrientation === 0
@@ -283,25 +391,28 @@ export const VoxelWater: React.FC<{
   const foamScale = useMemo(() => new THREE.Vector3(), []);
 
   useFrame((state, delta) => {
-    if (!foamRef.current || !waterGrid) return;
-    const dummy = foamDummy;
-
     const waterTiles = waterTilesRef.current;
+    if (!foamRef.current || !waterGrid || waterTiles.length === 0) return;
+
+    const dt = Math.min(delta, 0.1);
+    const elapsed = state.clock.elapsedTime;
+    const dummy = foamDummy;
     const sourceTiles = sourceTilesRef.current;
     const exitTiles = exitTilesRef.current;
+    const particles = foamParticles.current;
 
     const flowStrength = Math.max(1.0, riverFlow);
-    const currentRotation = foamRotation;
-    const currentScale = foamScale;
+    const speedFactor = flowStrength / 3.0;
+    const wobbleStep = 0.6 * dt * speedFactor;
+    const count = Math.min(currentMaxFoam, particles.length);
 
-    if (foamRef.current.count !== currentMaxFoam) {
-      foamRef.current.count = currentMaxFoam;
+    if (foamRef.current.count !== count) {
+      foamRef.current.count = count;
     }
 
-    foamParticles.current.forEach((p, i) => {
-      if (i >= currentMaxFoam) return;
-
-      p.life += delta * (p.type !== 'drift' ? 1.5 : 0.6);
+    for (let i = 0; i < count; i++) {
+      const p = particles[i];
+      p.life += dt * (p.type !== 'drift' ? 1.5 : 0.6);
 
       const margin = p.type === 'source' || p.type === 'exit' ? 0.5 : 0.0;
       const isOutOfBounds =
@@ -343,7 +454,7 @@ export const VoxelWater: React.FC<{
             (Math.random() - 0.5) * 1.5,
           );
         } else {
-          const tile = waterTiles[Math.floor(Math.random() * waterTiles.length)] || { x: 0, z: 0 };
+          const tile = waterTiles[Math.floor(Math.random() * waterTiles.length)];
           p.pos.set(
             (tile.x + 0.5) / GRID_SCALE - halfSize,
             -0.17,
@@ -354,62 +465,44 @@ export const VoxelWater: React.FC<{
       }
 
       let scaleMult = 1.0;
-      currentRotation.set(0, 0, 0);
-      currentScale.set(1, 1, 1);
-
-      const speedFactor = flowStrength / 3.0;
-
       if (p.type === 'source' || p.type === 'exit') {
-        p.vel.y -= (p.type === 'source' ? 12.0 : 20.0) * delta;
-        p.pos.addScaledVector(p.vel, delta * speedFactor);
+        p.vel.y -= (p.type === 'source' ? 12.0 : 20.0) * dt;
+        p.pos.addScaledVector(p.vel, dt * speedFactor);
 
         scaleMult = 1.1 * (1.1 - p.life * 0.7);
-        p.pos.x += Math.sin(state.clock.elapsedTime * 4 + i) * 0.01 * speedFactor;
-        p.pos.z += Math.cos(state.clock.elapsedTime * 4 + i) * 0.01 * speedFactor;
+        p.pos.x += Math.sin(elapsed * 4 + i) * wobbleStep;
+        p.pos.z += Math.cos(elapsed * 4 + i) * wobbleStep;
 
-        currentRotation.set(0, state.clock.elapsedTime * i * 0.1, 0);
-        currentScale.set(1, 1, 1);
+        foamRotation.set(0, elapsed * i * 0.1, 0);
+        foamScale.set(1, 1, 1);
       } else {
-        const movement = (p.speed + 1.0) * speedFactor * delta;
+        const movement = (p.speed + 1.0) * speedFactor * dt;
         p.pos.x += flowVector.x * movement;
         p.pos.z += flowVector.y * movement;
 
-        currentRotation.set(-Math.PI / 2, 0, i);
-        currentScale.set(1, 1, 0.001);
+        foamRotation.set(-Math.PI / 2, 0, i);
+        foamScale.set(1, 1, 0.001);
       }
 
       const alpha = isOutOfBounds ? 0 : Math.sin(p.life * Math.PI);
-      const s = p.scale * scaleMult * (0.8 + 0.2 * Math.sin(state.clock.elapsedTime * 4 + i));
+      const s = p.scale * scaleMult * (0.8 + 0.2 * Math.sin(elapsed * 4 + i));
 
       dummy.position.copy(p.pos).add(p.offset);
-      dummy.rotation.copy(currentRotation);
+      dummy.rotation.copy(foamRotation);
       dummy.scale.set(
-        s * alpha * currentScale.x,
-        s * alpha * currentScale.y,
-        s * alpha * currentScale.z,
+        s * alpha * foamScale.x,
+        s * alpha * foamScale.y,
+        s * alpha * foamScale.z,
       );
       dummy.updateMatrix();
       foamRef.current.setMatrixAt(i, dummy.matrix);
-    });
+    }
 
     foamRef.current.instanceMatrix.needsUpdate = true;
   });
 
-  const waterMaterial = (
-    <meshStandardMaterial
-      color="#60a5fa"
-      transparent={true}
-      opacity={0.88}
-      roughness={0.05}
-      metalness={0.4}
-      emissive="#1e3a8a"
-      emissiveIntensity={0.3}
-      side={THREE.DoubleSide}
-      depthWrite={true}
-    />
-  );
-
   const hasWater = surfaceGeom !== null;
+  if (!hasWater) return null;
 
   return (
     <group>
@@ -422,30 +515,34 @@ export const VoxelWater: React.FC<{
 
       {/* Water surface */}
       {surfaceGeom && (
-        <mesh geometry={surfaceGeom} receiveShadow={false} frustumCulled={false}>
-          {waterMaterial}
-        </mesh>
+        <mesh
+          geometry={surfaceGeom}
+          material={waterMaterial}
+          receiveShadow={false}
+          frustumCulled={false}
+        />
       )}
 
       {/* Water edge walls */}
       {wallGeom && (
-        <mesh geometry={wallGeom} receiveShadow={false} frustumCulled={false}>
-          {waterMaterial}
-        </mesh>
+        <mesh
+          geometry={wallGeom}
+          material={waterMaterial}
+          receiveShadow={false}
+          frustumCulled={false}
+        />
       )}
 
       {/* Dynamic River Foam & Waterfall Mist */}
-      {hasWater && (
-        <instancedMesh
-          ref={foamRef}
-          args={[undefined, undefined, maxFoam]}
-          frustumCulled={false}
-          renderOrder={1}
-        >
-          <boxGeometry args={[1, 1, 1]} />
-          <meshBasicMaterial color="#bfdbfe" transparent={true} opacity={0.6} depthWrite={false} />
-        </instancedMesh>
-      )}
+      <instancedMesh
+        ref={foamRef}
+        args={[undefined, undefined, maxFoam]}
+        frustumCulled={false}
+        renderOrder={1}
+      >
+        <boxGeometry args={[1, 1, 1]} />
+        <meshBasicMaterial color="#bfdbfe" transparent={true} opacity={0.6} depthWrite={false} />
+      </instancedMesh>
     </group>
   );
 });

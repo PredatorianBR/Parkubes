@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { VoxelObject } from '../../types';
 import { FLOOR_HEIGHT } from '../../utils/physics';
@@ -7,14 +7,15 @@ import { GridMaterial } from '../GridMaterial';
 export const VoxelRuins: React.FC<{ ruins: VoxelObject[]; showGrid?: boolean }> = React.memo(
   ({ ruins, showGrid }) => {
     const meshRef = useRef<THREE.InstancedMesh>(null!);
-    const meshTop1Ref = useRef<THREE.InstancedMesh>(null!);
-    const meshTop2Ref = useRef<THREE.InstancedMesh>(null!);
+    const meshTopsRef = useRef<THREE.InstancedMesh>(null!);
 
     useEffect(() => {
-      if (!meshRef.current || ruins.length === 0) return;
+      if (!meshRef.current || !meshTopsRef.current || ruins.length === 0) return;
 
       const dummy = new THREE.Object3D();
-      ruins.forEach((obj, i) => {
+      let topIdx = 0;
+      for (let i = 0; i < ruins.length; i++) {
+        const obj = ruins[i];
         const [sx, sy, sz] = obj.scale;
         dummy.position.set(obj.position[0], obj.position[1], obj.position[2]);
         dummy.scale.set(sx, sy, sz);
@@ -28,7 +29,7 @@ export const VoxelRuins: React.FC<{ ruins: VoxelObject[]; showGrid?: boolean }> 
           obj.position[2] + sz * 0.25,
         );
         dummy.updateMatrix();
-        meshTop1Ref.current.setMatrixAt(i, dummy.matrix);
+        meshTopsRef.current.setMatrixAt(topIdx++, dummy.matrix);
 
         dummy.scale.set(sx * 0.3, sy * 0.3, sz * 0.3);
         dummy.position.set(
@@ -37,12 +38,11 @@ export const VoxelRuins: React.FC<{ ruins: VoxelObject[]; showGrid?: boolean }> 
           obj.position[2] - sz * 0.2,
         );
         dummy.updateMatrix();
-        meshTop2Ref.current.setMatrixAt(i, dummy.matrix);
-      });
+        meshTopsRef.current.setMatrixAt(topIdx++, dummy.matrix);
+      }
 
       meshRef.current.instanceMatrix.needsUpdate = true;
-      meshTop1Ref.current.instanceMatrix.needsUpdate = true;
-      meshTop2Ref.current.instanceMatrix.needsUpdate = true;
+      meshTopsRef.current.instanceMatrix.needsUpdate = true;
     }, [ruins]);
 
     if (ruins.length === 0) return null;
@@ -66,22 +66,8 @@ export const VoxelRuins: React.FC<{ ruins: VoxelObject[]; showGrid?: boolean }> 
           />
         </instancedMesh>
         <instancedMesh
-          ref={meshTop1Ref}
-          args={[undefined, undefined, ruins.length]}
-          castShadow
-          receiveShadow
-          frustumCulled={false}
-        >
-          <boxGeometry args={[1, 1, 1]} />
-          <meshStandardMaterial
-            color={ruins[0]?.color || '#4b5563'}
-            transparent={false}
-            opacity={1.0}
-          />
-        </instancedMesh>
-        <instancedMesh
-          ref={meshTop2Ref}
-          args={[undefined, undefined, ruins.length]}
+          ref={meshTopsRef}
+          args={[undefined, undefined, ruins.length * 2]}
           castShadow
           receiveShadow
           frustumCulled={false}
@@ -100,22 +86,17 @@ export const VoxelRuins: React.FC<{ ruins: VoxelObject[]; showGrid?: boolean }> 
 
 export const VoxelFences: React.FC<{ fences: VoxelObject[] }> = React.memo(({ fences }) => {
   const postRef = useRef<THREE.InstancedMesh>(null!);
-  const railNRef = useRef<THREE.InstancedMesh>(null!);
-  const railSRef = useRef<THREE.InstancedMesh>(null!);
-  const railERef = useRef<THREE.InstancedMesh>(null!);
-  const railWRef = useRef<THREE.InstancedMesh>(null!);
+  const railsRef = useRef<THREE.InstancedMesh>(null!);
 
   useEffect(() => {
-    if (!postRef.current || fences.length === 0) return;
+    if (!postRef.current || !railsRef.current || fences.length === 0) return;
 
     const dummy = new THREE.Object3D();
     let postIdx = 0;
-    let nIdx = 0;
-    let sIdx = 0;
-    let eIdx = 0;
-    let wIdx = 0;
+    let railIdx = 0;
 
-    fences.forEach((f) => {
+    for (let i = 0; i < fences.length; i++) {
+      const f = fences[i];
       const isPost = f.isPost;
       const railLength = isPost ? 0.25 : 0.5;
       const nPosZ = isPost ? -0.375 : -0.25;
@@ -135,51 +116,44 @@ export const VoxelFences: React.FC<{ fences: VoxelObject[] }> = React.memo(({ fe
         dummy.scale.set(0.15, 0.15, railLength);
         dummy.position.set(f.position[0], f.position[1] + 1.0, f.position[2] + nPosZ);
         dummy.updateMatrix();
-        railNRef.current.setMatrixAt(nIdx++, dummy.matrix);
+        railsRef.current.setMatrixAt(railIdx++, dummy.matrix);
         dummy.position.set(f.position[0], f.position[1] + 0.5, f.position[2] + nPosZ);
         dummy.updateMatrix();
-        railNRef.current.setMatrixAt(nIdx++, dummy.matrix);
+        railsRef.current.setMatrixAt(railIdx++, dummy.matrix);
       }
       if (neighbors?.s) {
         dummy.scale.set(0.15, 0.15, railLength);
         dummy.position.set(f.position[0], f.position[1] + 1.0, f.position[2] + sPosZ);
         dummy.updateMatrix();
-        railSRef.current.setMatrixAt(sIdx++, dummy.matrix);
+        railsRef.current.setMatrixAt(railIdx++, dummy.matrix);
         dummy.position.set(f.position[0], f.position[1] + 0.5, f.position[2] + sPosZ);
         dummy.updateMatrix();
-        railSRef.current.setMatrixAt(sIdx++, dummy.matrix);
+        railsRef.current.setMatrixAt(railIdx++, dummy.matrix);
       }
       if (neighbors?.e) {
         dummy.scale.set(railLength, 0.15, 0.15);
         dummy.position.set(f.position[0] + ePosX, f.position[1] + 1.0, f.position[2]);
         dummy.updateMatrix();
-        railERef.current.setMatrixAt(eIdx++, dummy.matrix);
+        railsRef.current.setMatrixAt(railIdx++, dummy.matrix);
         dummy.position.set(f.position[0] + ePosX, f.position[1] + 0.5, f.position[2]);
         dummy.updateMatrix();
-        railERef.current.setMatrixAt(eIdx++, dummy.matrix);
+        railsRef.current.setMatrixAt(railIdx++, dummy.matrix);
       }
       if (neighbors?.w) {
         dummy.scale.set(railLength, 0.15, 0.15);
         dummy.position.set(f.position[0] + wPosX, f.position[1] + 1.0, f.position[2]);
         dummy.updateMatrix();
-        railWRef.current.setMatrixAt(wIdx++, dummy.matrix);
+        railsRef.current.setMatrixAt(railIdx++, dummy.matrix);
         dummy.position.set(f.position[0] + wPosX, f.position[1] + 0.5, f.position[2]);
         dummy.updateMatrix();
-        railWRef.current.setMatrixAt(wIdx++, dummy.matrix);
+        railsRef.current.setMatrixAt(railIdx++, dummy.matrix);
       }
-    });
+    }
 
     postRef.current.count = postIdx;
-    railNRef.current.count = nIdx;
-    railSRef.current.count = sIdx;
-    railERef.current.count = eIdx;
-    railWRef.current.count = wIdx;
-
+    railsRef.current.count = railIdx;
     postRef.current.instanceMatrix.needsUpdate = true;
-    railNRef.current.instanceMatrix.needsUpdate = true;
-    railSRef.current.instanceMatrix.needsUpdate = true;
-    railERef.current.instanceMatrix.needsUpdate = true;
-    railWRef.current.instanceMatrix.needsUpdate = true;
+    railsRef.current.instanceMatrix.needsUpdate = true;
   }, [fences]);
 
   if (fences.length === 0) return null;
@@ -200,38 +174,8 @@ export const VoxelFences: React.FC<{ fences: VoxelObject[] }> = React.memo(({ fe
         <meshStandardMaterial color={postColor} />
       </instancedMesh>
       <instancedMesh
-        ref={railNRef}
-        args={[undefined, undefined, fences.length * 2]}
-        castShadow
-        receiveShadow
-        frustumCulled={false}
-      >
-        <boxGeometry args={[1, 1, 1]} />
-        <meshStandardMaterial color={railColor} />
-      </instancedMesh>
-      <instancedMesh
-        ref={railSRef}
-        args={[undefined, undefined, fences.length * 2]}
-        castShadow
-        receiveShadow
-        frustumCulled={false}
-      >
-        <boxGeometry args={[1, 1, 1]} />
-        <meshStandardMaterial color={railColor} />
-      </instancedMesh>
-      <instancedMesh
-        ref={railERef}
-        args={[undefined, undefined, fences.length * 2]}
-        castShadow
-        receiveShadow
-        frustumCulled={false}
-      >
-        <boxGeometry args={[1, 1, 1]} />
-        <meshStandardMaterial color={railColor} />
-      </instancedMesh>
-      <instancedMesh
-        ref={railWRef}
-        args={[undefined, undefined, fences.length * 2]}
+        ref={railsRef}
+        args={[undefined, undefined, fences.length * 8]}
         castShadow
         receiveShadow
         frustumCulled={false}
@@ -247,6 +191,20 @@ export const VoxelFoliage: React.FC<{ objects: VoxelObject[] }> = React.memo(({ 
   const grassRef = useRef<THREE.InstancedMesh>(null!);
   const flowersRef = useRef<THREE.InstancedMesh>(null!);
 
+  const { maxGrass, maxFlowers } = useMemo(() => {
+    let g = 0;
+    let fl = 0;
+    for (let i = 0; i < objects.length; i++) {
+      const [sW, , sD] = objects[i].scale;
+      const area = Math.max(1, sW * sD);
+      const bladesMax = Math.ceil(8 * area + 4);
+      const flowersMax = Math.ceil(1 + area * 0.5 + 2);
+      g += bladesMax + flowersMax;
+      fl += flowersMax;
+    }
+    return { maxGrass: Math.max(1, g), maxFlowers: Math.max(1, fl) };
+  }, [objects]);
+
   useEffect(() => {
     if (!grassRef.current || !flowersRef.current || objects.length === 0) return;
 
@@ -255,10 +213,14 @@ export const VoxelFoliage: React.FC<{ objects: VoxelObject[] }> = React.memo(({ 
     let flowerIdx = 0;
     let grassIdx = 0;
 
-    objects.forEach((obj) => {
+    for (let i = 0; i < objects.length; i++) {
+      const obj = objects[i];
       const [x, y, z] = obj.position;
       const [sW, sH, sD] = obj.scale;
-      const seed = obj.id.split('').reduce((acc, char) => acc + char.charCodeAt(0), 0);
+      let seed = 0;
+      for (let c = 0; c < obj.id.length; c++) {
+        seed += obj.id.charCodeAt(c);
+      }
       const pseudoRandom = (offset: number) => {
         const s = Math.sin(seed + offset) * 10000;
         return s - Math.floor(s);
@@ -267,7 +229,7 @@ export const VoxelFoliage: React.FC<{ objects: VoxelObject[] }> = React.memo(({ 
       const area = sW * sD;
       const blades = Math.floor(8 * area + pseudoRandom(1) * 4);
 
-      for (let b = 0; b < blades; b++) {
+      for (let b = 0; b < blades && grassIdx < maxGrass; b++) {
         const offX = (pseudoRandom(b * 3) - 0.5) * sW;
         const offZ = (pseudoRandom(b * 3 + 1) - 0.5) * sD;
         const bladeH = (0.3 + pseudoRandom(b + 5) * 0.7) * sH;
@@ -280,32 +242,35 @@ export const VoxelFoliage: React.FC<{ objects: VoxelObject[] }> = React.memo(({ 
       }
 
       const numFlowers = Math.floor(1 + area * 0.5 + pseudoRandom(20) * 2);
-      for (let f = 0; f < numFlowers; f++) {
+      for (let f = 0; f < numFlowers && flowerIdx < maxFlowers; f++) {
         const offX = (pseudoRandom(f * 4 + 40) - 0.5) * sW * 0.8;
         const offZ = (pseudoRandom(f * 4 + 41) - 0.5) * sD * 0.8;
         const fH = (0.5 + pseudoRandom(f + 42) * 0.5) * sH;
 
-        dummy.position.set(x + offX, y + fH / 2, z + offZ);
-        dummy.scale.set(0.12, fH, 0.12);
-        dummy.rotation.set(0, 0, 0);
-        dummy.updateMatrix();
-        grassRef.current.setMatrixAt(grassIdx++, dummy.matrix);
+        if (grassIdx < maxGrass) {
+          dummy.position.set(x + offX, y + fH / 2, z + offZ);
+          dummy.scale.set(0.12, fH, 0.12);
+          dummy.rotation.set(0, 0, 0);
+          dummy.updateMatrix();
+          grassRef.current.setMatrixAt(grassIdx++, dummy.matrix);
+        }
 
         dummy.position.set(x + offX, y + fH + 0.115, z + offZ);
         dummy.scale.set(0.25, 0.25, 0.25);
+        dummy.rotation.set(0, 0, 0);
         dummy.updateMatrix();
         flowersRef.current.setMatrixAt(flowerIdx, dummy.matrix);
         flowersRef.current.setColorAt(flowerIdx, color.set(obj.color));
         flowerIdx++;
       }
-    });
+    }
 
     grassRef.current.count = grassIdx;
     flowersRef.current.count = flowerIdx;
     grassRef.current.instanceMatrix.needsUpdate = true;
     flowersRef.current.instanceMatrix.needsUpdate = true;
     if (flowersRef.current.instanceColor) flowersRef.current.instanceColor.needsUpdate = true;
-  }, [objects]);
+  }, [objects, maxGrass, maxFlowers]);
 
   if (objects.length === 0) return null;
 
@@ -313,7 +278,7 @@ export const VoxelFoliage: React.FC<{ objects: VoxelObject[] }> = React.memo(({ 
     <group>
       <instancedMesh
         ref={grassRef}
-        args={[undefined, undefined, objects.length * 60]}
+        args={[undefined, undefined, maxGrass]}
         castShadow
         receiveShadow
         frustumCulled={false}
@@ -323,7 +288,7 @@ export const VoxelFoliage: React.FC<{ objects: VoxelObject[] }> = React.memo(({ 
       </instancedMesh>
       <instancedMesh
         ref={flowersRef}
-        args={[undefined, undefined, objects.length * 10]}
+        args={[undefined, undefined, maxFlowers]}
         castShadow
         receiveShadow
         frustumCulled={false}

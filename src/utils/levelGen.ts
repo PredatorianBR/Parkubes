@@ -1,6 +1,11 @@
 import * as THREE from 'three';
 import { VoxelObject, GameSettings, Position } from '../types';
 import { worldToIndex, GRID_SCALE, PLAYER_HEIGHT, SpatialHashGrid } from './physics';
+import {
+  computeNormalizedBiomeShares,
+  STRUCTURAL_BIOME_KEYS,
+  StructuralBiomeKey,
+} from './mapPresets';
 
 function simplifyPolygonPoints(pts: [number, number][]): [number, number][] {
   if (pts.length <= 2) return pts;
@@ -23,12 +28,19 @@ function simplifyPolygonPoints(pts: [number, number][]): [number, number][] {
   return result;
 }
 
+export const getSpawnQuadrant = (x: number, z: number): 1 | 2 | 3 | 4 => {
+  if (x >= 0 && z < 0) return 1;
+  if (x < 0 && z < 0) return 2;
+  if (x < 0 && z >= 0) return 3;
+  return 4;
+};
+
 export const findSpawnPos = (
   size: number,
   halfSize: number,
   tGrid: number[][],
   collisionGrid: SpatialHashGrid,
-  wGrid: number[][],
+  _wGrid: number[][],
   isWaterLogic: (lx: number, lz: number) => boolean,
   quadrant?: 1 | 2 | 3 | 4,
 ) => {
@@ -36,70 +48,121 @@ export const findSpawnPos = (
   let bestScore = -1;
   let foundAny = false;
 
-  // Helper to evaluate distance to nearest object (non-0 in tGrid, water, or map edge)
-  const getClearanceScore = (rx: number, rz: number): number => {
-    let radius = 1;
-    while (radius < 25) {
-      for (let dx = -radius; dx <= radius; dx++) {
-        for (let dz = -radius; dz <= radius; dz++) {
-          if (Math.abs(dx) === radius || Math.abs(dz) === radius) {
-            const cx = rx + dx;
-            const cz = rz + dz;
-            // Map edges
-            if (cx < 0 || cx >= size || cz < 0 || cz >= size) return radius;
-            // Obstacles (Buildings, Ruins, etc.)
-            if (tGrid[cx][cz] !== 0) return radius;
-          }
+  // Precompute exact Chebyshev distance to nearest obstacle or map edge in O(size^2)
+  const MAX_CLEARANCE = 25;
+  const clearance = new Uint8Array(size * size);
+  for (let x = 0; x < size; x++) {
+    const rowOff = x * size;
+    const edgeX = Math.min(x + 1, size - x);
+    for (let z = 0; z < size; z++) {
+      if (tGrid[x][z] !== 0) {
+        clearance[rowOff + z] = 0;
+      } else {
+        const edgeDist = Math.min(edgeX, z + 1, size - z);
+        clearance[rowOff + z] = edgeDist < MAX_CLEARANCE ? edgeDist : MAX_CLEARANCE;
+      }
+    }
+  }
+  // Forward pass (top-left -> bottom-right)
+  for (let x = 0; x < size; x++) {
+    const rowOff = x * size;
+    const prevRowOff = (x - 1) * size;
+    for (let z = 0; z < size; z++) {
+      let cur = clearance[rowOff + z];
+      if (cur === 0) continue;
+      if (x > 0) {
+        const v = clearance[prevRowOff + z] + 1;
+        if (v < cur) cur = v;
+        if (z > 0) {
+          const vd = clearance[prevRowOff + z - 1] + 1;
+          if (vd < cur) cur = vd;
+        }
+        if (z + 1 < size) {
+          const vd2 = clearance[prevRowOff + z + 1] + 1;
+          if (vd2 < cur) cur = vd2;
         }
       }
-      radius++;
+      if (z > 0) {
+        const vl = clearance[rowOff + z - 1] + 1;
+        if (vl < cur) cur = vl;
+      }
+      clearance[rowOff + z] = cur;
     }
-    return radius;
-  };
+  }
+  // Backward pass (bottom-right -> top-left)
+  for (let x = size - 1; x >= 0; x--) {
+    const rowOff = x * size;
+    const nextRowOff = (x + 1) * size;
+    for (let z = size - 1; z >= 0; z--) {
+      let cur = clearance[rowOff + z];
+      if (cur === 0) continue;
+      if (x + 1 < size) {
+        const v = clearance[nextRowOff + z] + 1;
+        if (v < cur) cur = v;
+        if (z + 1 < size) {
+          const vd = clearance[nextRowOff + z + 1] + 1;
+          if (vd < cur) cur = vd;
+        }
+        if (z > 0) {
+          const vd2 = clearance[nextRowOff + z - 1] + 1;
+          if (vd2 < cur) cur = vd2;
+        }
+      }
+      if (z + 1 < size) {
+        const vr = clearance[rowOff + z + 1] + 1;
+        if (vr < cur) cur = vr;
+      }
+      clearance[rowOff + z] = cur;
+    }
+  }
+
+  // Scale padding proportionally so small maps (e.g. size=20 or 30) never produce inverted ranges
+  const safePadding = Math.min(10, Math.max(2, Math.floor(size * 0.15)));
+  const centerMargin = Math.min(8, Math.max(1, Math.floor(size * 0.12)));
+  let minX = safePadding;
+  let maxX = size - safePadding;
+  let minZ = safePadding;
+  let maxZ = size - safePadding;
+
+  if (quadrant === 1) {
+    minX = halfSize + centerMargin;
+    maxZ = halfSize - centerMargin;
+  } else if (quadrant === 2) {
+    maxX = halfSize - centerMargin;
+    maxZ = halfSize - centerMargin;
+  } else if (quadrant === 3) {
+    maxX = halfSize - centerMargin;
+    minZ = halfSize + centerMargin;
+  } else if (quadrant === 4) {
+    minX = halfSize + centerMargin;
+    minZ = halfSize + centerMargin;
+  }
+
+  minX = Math.max(1, Math.min(size - 2, minX));
+  maxX = Math.max(minX + 1, Math.min(size - 1, maxX));
+  minZ = Math.max(1, Math.min(size - 2, minZ));
+  maxZ = Math.max(minZ + 1, Math.min(size - 1, maxZ));
+
+  const spanX = maxX - minX;
+  const spanZ = maxZ - minZ;
 
   for (let k = 0; k < 1000; k++) {
-    // Try random positions within a safer inner bound (avoiding map edges completely)
-    const safePadding = 10;
-    const centerMargin = 8; // Assure they don't spawn in the middle
-    let minX = safePadding,
-      maxX = size - safePadding;
-    let minZ = safePadding,
-      maxZ = size - safePadding;
-
-    if (quadrant === 1) {
-      minX = halfSize + centerMargin;
-      maxZ = halfSize - centerMargin;
-    } else if (quadrant === 2) {
-      maxX = halfSize - centerMargin;
-      maxZ = halfSize - centerMargin;
-    } else if (quadrant === 3) {
-      maxX = halfSize - centerMargin;
-      minZ = halfSize + centerMargin;
-    } else if (quadrant === 4) {
-      minX = halfSize + centerMargin;
-      minZ = halfSize + centerMargin;
-    }
-
-    const rx = Math.floor(Math.random() * (maxX - minX)) + minX;
-    const rz = Math.floor(Math.random() * (maxZ - minZ)) + minZ;
+    const rx = Math.floor(Math.random() * spanX) + minX;
+    const rz = Math.floor(Math.random() * spanZ) + minZ;
 
     // Check if it's street (0) and not water
     const logicX = rx - halfSize;
     const logicZ = rz - halfSize;
+    if (quadrant && getSpawnQuadrant(logicX, logicZ) !== quadrant) continue;
 
     if (tGrid[rx][rz] === 0 && !isWaterLogic(logicX, logicZ)) {
-      // Query collision boxes at this position to get ground height
-      const nearby = collisionGrid.query(logicX, logicZ, 0.5);
-      let maxH = 0;
-      for (const box of nearby) {
-        if (logicX >= box.minX && logicX <= box.maxX && logicZ >= box.minZ && logicZ <= box.maxZ) {
-          if (box.maxY > maxH) maxH = box.maxY;
-        }
-      }
+      // Zero-allocation query for highest collision top at this position
+      const highestTop = collisionGrid.getHighestTopBelow(logicX, logicZ, Infinity);
+      const maxH = highestTop === -Infinity ? 0 : Math.max(0, highestTop);
       if (maxH < 2.0) {
-        const distFromCenter = Math.sqrt(logicX * logicX + logicZ * logicZ);
+        const distFromCenter = Math.hypot(logicX, logicZ);
         const distBonus = (distFromCenter / halfSize) * 15.0; // Stronger bonus for being far from center
-        const score = getClearanceScore(rx, rz) + distBonus;
+        const score = clearance[rx * size + rz] + distBonus;
         if (score > bestScore) {
           bestScore = score;
           // Ao nível do chão
@@ -112,41 +175,53 @@ export const findSpawnPos = (
 
   if (foundAny) return bestPos;
 
-  // If no safe spot found on street, try any spot in the requested quadrant without water
-  // Restrict to the outer 60% of the quadrant to ensure they look distinct from center
+  // Deterministic exhaustive scan strictly within the requested quadrant:
+  // first prefer any street cell without water, then any non-water cell in that quadrant.
   if (quadrant) {
-    let minX = 10,
-      maxX = size - 10;
-    let minZ = 10,
-      maxZ = size - 10;
-    const outerMargin = Math.floor(size * 0.2); // Avoid the inner 20%
+    const qMinX = quadrant === 1 || quadrant === 4 ? halfSize : 1;
+    const qMaxX = quadrant === 1 || quadrant === 4 ? size - 1 : halfSize;
+    const qMinZ = quadrant === 3 || quadrant === 4 ? halfSize : 1;
+    const qMaxZ = quadrant === 3 || quadrant === 4 ? size - 1 : halfSize;
 
-    if (quadrant === 1) {
-      minX = halfSize + outerMargin;
-      maxZ = halfSize - outerMargin;
-    } else if (quadrant === 2) {
-      maxX = halfSize - outerMargin;
-      maxZ = halfSize - outerMargin;
-    } else if (quadrant === 3) {
-      maxX = halfSize - outerMargin;
-      minZ = halfSize + outerMargin;
-    } else if (quadrant === 4) {
-      minX = halfSize + outerMargin;
-      minZ = halfSize + outerMargin;
-    }
+    let bestFallbackStreet: THREE.Vector3 | null = null;
+    let bestFallbackStreetScore = -1;
+    let bestFallbackAny: THREE.Vector3 | null = null;
+    let bestFallbackAnyDist = -1;
 
-    for (let k = 0; k < 100; k++) {
-      const rx = Math.floor(Math.random() * (maxX - minX)) + minX;
-      const rz = Math.floor(Math.random() * (maxZ - minZ)) + minZ;
+    for (let rx = qMinX; rx < qMaxX; rx++) {
       const logicX = rx - halfSize;
-      const logicZ = rz - halfSize;
-      if (!isWaterLogic(logicX, logicZ)) {
-        return new THREE.Vector3(logicX, 0, logicZ);
+      for (let rz = qMinZ; rz < qMaxZ; rz++) {
+        const logicZ = rz - halfSize;
+        if (getSpawnQuadrant(logicX, logicZ) !== quadrant) continue;
+        if (isWaterLogic(logicX, logicZ)) continue;
+
+        const dist = Math.hypot(logicX, logicZ);
+        if (tGrid[rx][rz] === 0) {
+          const score = clearance[rx * size + rz] + (dist / Math.max(1, halfSize)) * 10.0;
+          if (score > bestFallbackStreetScore) {
+            bestFallbackStreetScore = score;
+            const highestTop = collisionGrid.getHighestTopBelow(logicX, logicZ, Infinity);
+            const maxH = highestTop === -Infinity ? 0 : Math.max(0, highestTop);
+            bestFallbackStreet = new THREE.Vector3(logicX, maxH, logicZ);
+          }
+        } else if (dist > bestFallbackAnyDist) {
+          bestFallbackAnyDist = dist;
+          bestFallbackAny = new THREE.Vector3(logicX, 0, logicZ);
+        }
       }
     }
+
+    if (bestFallbackStreet) return bestFallbackStreet;
+    if (bestFallbackAny) return bestFallbackAny;
+
+    // Last-resort guaranteed point inside the requested quadrant
+    const qOffset = Math.max(2, Math.floor(halfSize * 0.5));
+    const qx = quadrant === 1 || quadrant === 4 ? qOffset : -qOffset;
+    const qz = quadrant === 3 || quadrant === 4 ? qOffset : -qOffset;
+    return new THREE.Vector3(qx, 0, qz);
   }
 
-  // Ultimate fallback if map is completely filled (unlikely)
+  // Ultimate fallback if no quadrant was requested and map is completely filled
   bestPos.set(0, 0, 0);
   return bestPos;
 };
@@ -199,10 +274,10 @@ export const generateCityLevel = (
   const uid = (prefix: string) => `${prefix}_m${mapId}`;
 
   const colors = {
-    house: ['#f8fafc', '#f1f5f9', '#e2e8f0', '#fefce8', '#f0fdf4', '#eff6ff', '#fff1f2'],
+    house: ['#f8fafc', '#fef3c7', '#ffedd5', '#fee2e2', '#e0f2fe', '#dcfce7', '#f3e8ff'],
     brick: '#7f1d1d',
-    highrise: ['#cbd5e1', '#94a3b8', '#64748b', '#f8fafc', '#e2e8f0'],
-    factory: ['#1e293b', '#0f172a', '#334155', '#3f3f46', '#27272a'],
+    highrise: ['#cbd5e1', '#94a3b8', '#64748b', '#e2e8f0', '#b8c7d9'],
+    factory: ['#334155', '#1e293b', '#3f3f46', '#27272a', '#44403c'],
     ruin: '#78716c',
     acIndustrial: '#475569',
     acResidential: '#e2e8f0',
@@ -213,6 +288,7 @@ export const generateCityLevel = (
 
   // Helper to check water presence at logic coordinate
   const isWaterLogic = (lx: number, lz: number) => {
+    if (lx < -halfSize || lx >= halfSize || lz < -halfSize || lz >= halfSize) return false;
     const startX = worldToIndex(lx, halfSize, size);
     const startZ = worldToIndex(lz, halfSize, size);
     if (startX >= 0 && startX < gridSize && startZ >= 0 && startZ < gridSize) {
@@ -334,34 +410,98 @@ export const generateCityLevel = (
     }
   }
 
+  // --- NORMALIZED TARGET AREAS & SOFT DISTRICT ANCHORS ---
+  const { shares, effectiveCoveragePct } = computeNormalizedBiomeShares(settings.ratios);
+  const maxBuildableArea = (effectiveCoveragePct / 100) * totalValidArea;
+  const targetAreas: Record<StructuralBiomeKey, number> = {
+    farm: (shares.farm / 100) * maxBuildableArea,
+    ruins: (shares.ruins / 100) * maxBuildableArea,
+    house: (shares.house / 100) * maxBuildableArea,
+    factory: (shares.factory / 100) * maxBuildableArea,
+    highrise: (shares.highrise / 100) * maxBuildableArea,
+  };
+
+  // Pick subtle spatial focal points so neighborhoods feel organic without clumping into one corner
+  const anchorRadius = Math.max(4, halfSize * 0.45);
+  const baseAngle = Math.random() * Math.PI * 2;
+  const districtAnchors: Record<StructuralBiomeKey, { x: number; z: number }> = {
+    highrise: {
+      x: Math.cos(baseAngle) * anchorRadius * 0.45,
+      z: Math.sin(baseAngle) * anchorRadius * 0.45,
+    },
+    house: {
+      x: Math.cos(baseAngle + 1.1) * anchorRadius * 0.7,
+      z: Math.sin(baseAngle + 1.1) * anchorRadius * 0.7,
+    },
+    factory: {
+      x: Math.cos(baseAngle + Math.PI) * anchorRadius * 0.85,
+      z: Math.sin(baseAngle + Math.PI) * anchorRadius * 0.85,
+    },
+    farm: {
+      x: Math.cos(baseAngle - 1.4) * anchorRadius * 1.05,
+      z: Math.sin(baseAngle - 1.4) * anchorRadius * 1.05,
+    },
+    ruins: {
+      x: Math.cos(baseAngle + 2.3) * anchorRadius * 0.95,
+      z: Math.sin(baseAngle + 2.3) * anchorRadius * 0.95,
+    },
+  };
+
+  // Helper: score how well a plot size & location matches a biome type
+  const computePlotAffinity = (
+    t: StructuralBiomeKey,
+    bx: number,
+    bz: number,
+    bw: number,
+    bd: number,
+  ): number => {
+    const area = bw * bd;
+    const minDim = Math.min(bw, bd);
+    let sizeFit = 1.0;
+
+    if (t === 'highrise') {
+      sizeFit = minDim >= 8 ? 1.45 : minDim >= 6 ? 0.85 : 0.3;
+    } else if (t === 'factory') {
+      sizeFit = area >= 72 && minDim >= 8 ? 1.45 : minDim >= 6 ? 0.95 : 0.35;
+    } else if (t === 'house') {
+      sizeFit = area <= 130 ? 1.35 : 0.85;
+    } else if (t === 'farm') {
+      // Farms shine on >= 6x6 plots where wheat interiors are generous and playable
+      sizeFit = minDim >= 6 && area >= 48 ? 1.55 : minDim >= 5 ? 1.0 : 0.45;
+    } else if (t === 'ruins') {
+      sizeFit = area <= 120 ? 1.35 : 0.75;
+    }
+
+    const plotCx = bx + bw * 0.5;
+    const plotCz = bz + bd * 0.5;
+    const anchor = districtAnchors[t];
+    const dist = Math.hypot(plotCx - anchor.x, plotCz - anchor.z);
+    const normDist = Math.min(1.5, dist / Math.max(8, size * 0.65));
+    // Soft zoning bonus: 1.45x near district center, 0.75x far away (never excludes distant plots)
+    const districtFit = 1.45 - normDist * 0.45;
+
+    return sizeFit * districtFit;
+  };
+
   // --- PLACE BUILDING ---
   const placeBuilding = (
     bx: number,
     bz: number,
     bw: number,
     bd: number,
-    forcedType?: 'farm' | 'ruins' | 'house' | 'factory' | 'highrise',
+    forcedType?: StructuralBiomeKey,
     categoryFilter?: 'farm' | 'building' | 'ruins',
   ): (() => void) | null => {
-    let selectedType: 'farm' | 'ruins' | 'house' | 'factory' | 'highrise' = 'house';
+    let candidateTypes: StructuralBiomeKey[];
 
     if (forcedType) {
-      selectedType = forcedType;
+      candidateTypes = [forcedType];
     } else {
-      const targetAreas = {
-        farm: (settings.ratios.farm / 100) * totalValidArea,
-        ruins: (settings.ratios.ruins / 100) * totalValidArea,
-        house: (settings.ratios.house / 100) * totalValidArea,
-        factory: (settings.ratios.factory / 100) * totalValidArea,
-        highrise: (settings.ratios.highrise / 100) * totalValidArea,
-      };
-
-      const eligibleTargets = (['farm', 'ruins', 'house', 'factory', 'highrise'] as const).filter(
-        (t) => currentArea[t] < targetAreas[t],
+      const eligibleTargets = STRUCTURAL_BIOME_KEYS.filter(
+        (t) => targetAreas[t] > 0 && currentArea[t] < targetAreas[t],
       );
 
-      // Filter based on requested category
-      let eligibleTypes: ('farm' | 'ruins' | 'house' | 'factory' | 'highrise')[] = [];
+      let eligibleTypes: StructuralBiomeKey[];
       if (categoryFilter === 'farm') {
         eligibleTypes = eligibleTargets.filter((t) => t === 'farm');
       } else if (categoryFilter === 'building') {
@@ -376,162 +516,167 @@ export const generateCityLevel = (
 
       if (eligibleTypes.length === 0) return null;
 
-      // Pick amongst eligible using ratios as weights
-      let totalWeight = 0;
-      eligibleTypes.forEach((t) => (totalWeight += settings.ratios[t]));
-
-      if (totalWeight <= 0) return null;
-
-      const rand = Math.random() * totalWeight;
-      let acc = 0;
-      for (const t of eligibleTypes) {
-        acc += settings.ratios[t];
-        if (rand <= acc) {
-          selectedType = t;
-          break;
-        }
-      }
+      // Rank eligible types by remaining quota deficit * plot/district affinity * organic jitter
+      const scored = eligibleTypes.map((t) => {
+        const deficitRatio = Math.max(0.05, (targetAreas[t] - currentArea[t]) / Math.max(1, targetAreas[t]));
+        const affinity = computePlotAffinity(t, bx, bz, bw, bd);
+        const jitter = 0.78 + Math.random() * 0.44;
+        return { t, score: deficitRatio * affinity * jitter };
+      });
+      scored.sort((a, b) => b.score - a.score);
+      candidateTypes = scored.map((s) => s.t);
     }
 
-    const typeIdMap = { house: 1, factory: 2, highrise: 3, farm: 4, ruins: 5 };
-    const typeId = typeIdMap[selectedType];
+    const typeIdMap: Record<StructuralBiomeKey, number> = {
+      house: 1,
+      factory: 2,
+      highrise: 3,
+      farm: 4,
+      ruins: 5,
+    };
 
-    if (selectedType === 'farm') {
-      // New Requirement: Enforce minimum width/depth of 3 voxels for the farm block
-      if (bw < 3 || bd < 3) return null;
+    const tryPlaceType = (selectedType: StructuralBiomeKey): (() => void) | null => {
+      const typeId = typeIdMap[selectedType];
 
-      // Check gap rule for farm (treated as construction)
-      for (let i = -2; i < bw + 2; i++) {
-        for (let j = -2; j < bd + 2; j++) {
-          const tx = bx + i + halfSize;
-          const tz = bz + j + halfSize;
+      if (selectedType === 'farm') {
+        // Enforce minimum width/depth of 4 voxels when possible (3 absolute minimum) for playable wheat interiors
+        if (bw < 3 || bd < 3) return null;
 
-          if (isWaterLogic(bx + i, bz + j)) return null; // USER REQUEST: 2 voxels de distancia do rio
+        // Check gap rule for farm (treated as construction)
+        for (let i = -2; i < bw + 2; i++) {
+          for (let j = -2; j < bd + 2; j++) {
+            const tx = bx + i + halfSize;
+            const tz = bz + j + halfSize;
 
-          if (tx >= 0 && tx < size && tz >= 0 && tz < size) {
-            const nType = tGrid[tx][tz];
-            if (nType !== 0 && nType !== 4) {
-              // 4 is farm
-              const nearX = i < 0 ? -i : i >= bw ? i - bw + 1 : 0;
-              const nearZ = j < 0 ? -j : j >= bd ? j - bd + 1 : 0;
-              if (nearX < baseStreetWidth && nearZ < baseStreetWidth) return null;
-            }
-          }
-        }
-      }
+            if (isWaterLogic(bx + i, bz + j)) return null; // 2 voxels distance from river
 
-      // Enforce that the resulting terrestrial area (after river cutting) also respects the minimum width/depth of 3
-      let minLX = bw,
-        maxLX = -1,
-        minLZ = bd,
-        maxLZ = -1;
-      let possibleCount = 0;
-      for (let i = 0; i < bw; i++) {
-        for (let j = 0; j < bd; j++) {
-          if (!isWaterLogic(bx + i, bz + j)) {
-            possibleCount++;
-            if (i < minLX) minLX = i;
-            if (i > maxLX) maxLX = i;
-            if (j < minLZ) minLZ = j;
-            if (j > maxLZ) maxLZ = j;
-          }
-        }
-      }
-
-      const landW = maxLX - minLX + 1;
-      const landD = maxLZ - minLZ + 1;
-      if (landW < 3 || landD < 3 || possibleCount < 9) return null; // USER REQUEST: minimum 3x3 (9 voxels)
-      let placedCount = 0;
-      for (let i = 0; i < bw; i++) {
-        for (let j = 0; j < bd; j++) {
-          const logicX = bx + i;
-          const logicZ = bz + j;
-          const tx = logicX + halfSize;
-          const tz = logicZ + halfSize;
-          if (tx >= 0 && tx < size && tz >= 0 && tz < size) {
-            if (!isWaterLogic(logicX, logicZ)) {
-              tGrid[tx][tz] = 4; // Mark as Farm
-              placedCount++;
-            }
-          }
-        }
-      }
-      currentArea.farm += placedCount;
-      return () => {};
-    }
-
-    if (selectedType === 'ruins') {
-      const numRuins = Math.max(1, Math.floor((bw * bd) / 4));
-      const ruinItems: { rx: number; rz: number; h: number }[] = [];
-
-      for (let i = 0; i < numRuins; i++) {
-        const rx = bx + Math.floor(Math.random() * bw);
-        const rz = bz + Math.floor(Math.random() * bd);
-
-        let canPlace = true;
-        const ruinGap = 4; // Minimum distance from buildings/houses/factories
-        for (let dx = -ruinGap; dx < 2 + ruinGap; dx++) {
-          for (let dz = -ruinGap; dz < 2 + ruinGap; dz++) {
-            const checkX = rx + dx;
-            const checkZ = rz + dz;
-
-            // Check water gap (min 2 voxels)
-            const isWaterGap = dx >= -2 && dx < 4 && dz >= -2 && dz < 4;
-            if (isWaterGap && isWaterLogic(checkX, checkZ)) {
-              canPlace = false;
-            }
-
-            const tx = checkX + halfSize;
-            const tz = checkZ + halfSize;
-            if (tx < 0 || tx >= size || tz < 0 || tz >= size) {
-              if (dx >= 0 && dx < 2 && dz >= 0 && dz < 2) canPlace = false;
-            } else {
+            if (tx >= 0 && tx < size && tz >= 0 && tz < size) {
               const nType = tGrid[tx][tz];
-              if (nType !== 0 && nType !== 5) {
-                const nearX = dx < 0 ? -dx : dx >= 2 ? dx - 2 + 1 : 0;
-                const nearZ = dz < 0 ? -dz : dz >= 2 ? dz - 2 + 1 : 0;
-                if (nearX < ruinGap && nearZ < ruinGap) canPlace = false;
-              } else if (nType === 5 && dx >= 0 && dx < 2 && dz >= 0 && dz < 2) {
-                canPlace = false;
+              if (nType !== 0 && nType !== 4) {
+                const nearX = i < 0 ? -i : i >= bw ? i - bw + 1 : 0;
+                const nearZ = j < 0 ? -j : j >= bd ? j - bd + 1 : 0;
+                if (nearX < baseStreetWidth && nearZ < baseStreetWidth) return null;
               }
             }
           }
         }
 
-        if (canPlace && !isWaterLogic(rx, rz) && !isWaterLogic(rx + 1, rz + 1)) {
-          for (let dx = 0; dx < 2; dx++) {
-            for (let dz = 0; dz < 2; dz++) {
-              const tx = rx + dx + halfSize;
-              const tz = rz + dz + halfSize;
-              tGrid[tx][tz] = 5; // Mark as ruin
-              currentArea.ruins++;
+        let minLX = bw,
+          maxLX = -1,
+          minLZ = bd,
+          maxLZ = -1;
+        let possibleCount = 0;
+        for (let i = 0; i < bw; i++) {
+          for (let j = 0; j < bd; j++) {
+            if (!isWaterLogic(bx + i, bz + j)) {
+              possibleCount++;
+              if (i < minLX) minLX = i;
+              if (i > maxLX) maxLX = i;
+              if (j < minLZ) minLZ = j;
+              if (j > maxLZ) maxLZ = j;
             }
           }
-          const h = 1.0 + Math.random() * 2.8;
-          ruinItems.push({ rx, rz, h });
         }
-      }
-      return () => {
-        ruinItems.forEach((item) => {
-          objects.push({
-            id: uid(`ruin-${item.rx}-${item.rz}`),
-            position: [item.rx + 1, item.h / 2, item.rz + 1],
-            scale: [2, item.h, 2],
-            color: colors.ruin,
-            type: 'ruin',
-          });
-        });
-      };
-    }
 
-    let type: 'house' | 'highrise' | 'factory' = 'house';
-    if (selectedType === 'factory') {
-      type = 'factory';
-    } else if (selectedType === 'house') {
-      type = 'house';
-    } else if (selectedType === 'highrise') {
-      type = 'highrise';
-    }
+        const landW = maxLX - minLX + 1;
+        const landD = maxLZ - minLZ + 1;
+        if (landW < 3 || landD < 3 || possibleCount < 9) return null;
+        let placedCount = 0;
+        for (let i = 0; i < bw; i++) {
+          for (let j = 0; j < bd; j++) {
+            const logicX = bx + i;
+            const logicZ = bz + j;
+            const tx = logicX + halfSize;
+            const tz = logicZ + halfSize;
+            if (tx >= 0 && tx < size && tz >= 0 && tz < size) {
+              if (!isWaterLogic(logicX, logicZ)) {
+                tGrid[tx][tz] = 4; // Mark as Farm
+                placedCount++;
+              }
+            }
+          }
+        }
+        currentArea.farm += placedCount;
+        return () => {};
+      }
+
+      if (selectedType === 'ruins') {
+        const numRuins = Math.max(2, Math.min(8, Math.floor((bw * bd) / 8)));
+        const ruinItems: { rx: number; rz: number; h: number }[] = [];
+
+        for (let i = 0; i < numRuins * 2 && ruinItems.length < numRuins; i++) {
+          const rx = bx + Math.floor(Math.random() * Math.max(1, bw - 1));
+          const rz = bz + Math.floor(Math.random() * Math.max(1, bd - 1));
+
+          let canPlace = true;
+          const ruinGap = 2; // Clean 2-tile walkway from buildings/water
+          for (let dx = -ruinGap; dx < 2 + ruinGap; dx++) {
+            for (let dz = -ruinGap; dz < 2 + ruinGap; dz++) {
+              const checkX = rx + dx;
+              const checkZ = rz + dz;
+
+              if (isWaterLogic(checkX, checkZ)) {
+                canPlace = false;
+                break;
+              }
+
+              const tx = checkX + halfSize;
+              const tz = checkZ + halfSize;
+              if (tx < 0 || tx >= size || tz < 0 || tz >= size) {
+                if (dx >= 0 && dx < 2 && dz >= 0 && dz < 2) {
+                  canPlace = false;
+                  break;
+                }
+              } else {
+                const nType = tGrid[tx][tz];
+                if (nType !== 0 && nType !== 5) {
+                  canPlace = false;
+                  break;
+                } else if (nType === 5 && dx >= -1 && dx < 3 && dz >= -1 && dz < 3) {
+                  // Keep at least 1-tile walkable gap between individual ruin pillars
+                  canPlace = false;
+                  break;
+                }
+              }
+            }
+            if (!canPlace) break;
+          }
+
+          if (canPlace && !isWaterLogic(rx, rz) && !isWaterLogic(rx + 1, rz + 1)) {
+            for (let dx = 0; dx < 2; dx++) {
+              for (let dz = 0; dz < 2; dz++) {
+                const tx = rx + dx + halfSize;
+                const tz = rz + dz + halfSize;
+                tGrid[tx][tz] = 5; // Mark as ruin
+                currentArea.ruins++;
+              }
+            }
+            const h = 1.2 + Math.random() * 2.6;
+            ruinItems.push({ rx, rz, h });
+          }
+        }
+        if (ruinItems.length === 0) return null;
+        return () => {
+          ruinItems.forEach((item) => {
+            objects.push({
+              id: uid(`ruin-${item.rx}-${item.rz}`),
+              position: [item.rx + 1, item.h / 2, item.rz + 1],
+              scale: [2, item.h, 2],
+              color: colors.ruin,
+              type: 'ruin',
+            });
+          });
+        };
+      }
+
+      let type: 'house' | 'highrise' | 'factory' = 'house';
+      if (selectedType === 'factory') {
+        type = 'factory';
+      } else if (selectedType === 'house') {
+        type = 'house';
+      } else if (selectedType === 'highrise') {
+        type = 'highrise';
+      }
 
     const availW = bw;
     const availD = bd;
@@ -1495,8 +1640,12 @@ export const generateCityLevel = (
       let ladderPlaced = false;
 
       if (facades.length > 0 && numFloors > 1) {
-        // Shuffle facades for random selection
-        const shuffledFacades = [...facades].sort(() => Math.random() - 0.5);
+        // Shuffle facades for random selection (Fisher-Yates)
+        const shuffledFacades = [...facades];
+        for (let i = shuffledFacades.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          [shuffledFacades[i], shuffledFacades[j]] = [shuffledFacades[j], shuffledFacades[i]];
+        }
 
         // Priority 1: Empty walls (no door, no window)
         for (const f of shuffledFacades) {
@@ -1564,8 +1713,9 @@ export const generateCityLevel = (
           }
         }
 
-        // Priority 2: Fallback to existing logic for multi-story/factories (if no ladder placed yet)
-        if (!ladderPlaced && (numFloors >= 2 || type === 'factory') && Math.random() < 0.6) {
+        // Priority 2: Fallback to existing logic for multi-story/factories (ensure strong rooftop parkour access)
+        const ladderChance = numFloors >= 3 ? 1.0 : numFloors >= 2 || type === 'factory' ? 0.9 : 0.2;
+        if (!ladderPlaced && Math.random() < ladderChance) {
           for (const f of shuffledFacades) {
             if (ladderPlaced) break;
             if (f.hasDoor) continue; // Still respect no ladders on doors
@@ -1784,25 +1934,41 @@ export const generateCityLevel = (
         ladders: assignedLadders,
       };
       objects.push(buildingObj);
+      };
     };
+
+    for (let c = 0; c < candidateTypes.length; c++) {
+      const dec = tryPlaceType(candidateTypes[c]);
+      if (dec) return dec;
+    }
+    return null;
   };
 
   // --- MAIN LOOP ---
   const decorators: (() => void)[] = [];
 
-  // --- CITY LAYOUT GENERATION (BSP Slicer) ---
+  // --- CITY LAYOUT GENERATION (BSP Slicer with Main Avenues + Street Corridors) ---
   interface Plot {
     x: number;
     z: number;
     w: number;
     d: number;
+    depth: number;
   }
+  interface StreetCorridor {
+    x: number;
+    z: number;
+    w: number;
+    d: number;
+  }
+  const streetCorridors: StreetCorridor[] = [];
   const plots: Plot[] = [
     {
       x: -halfSize + 2,
       z: -halfSize + 2,
       w: size - 4,
       d: size - 4,
+      depth: 0,
     },
   ];
 
@@ -1810,11 +1976,13 @@ export const generateCityLevel = (
 
   while (plots.length > 0) {
     const p = plots.shift()!;
+    // Use wider 4m main avenues on top-level splits of medium/large maps for clearer sightlines
+    const streetW = p.depth <= 1 && size >= 40 && Math.max(p.w, p.d) >= 24 ? 4 : baseStreetWidth;
 
     if (p.w <= maxBlockSize && p.d <= maxBlockSize) {
       // Plot is small enough, but check if we want to randomly slice it anyway for variation
-      if (p.w >= minBlockSize * 2 + baseStreetWidth || p.d >= minBlockSize * 2 + baseStreetWidth) {
-        if (Math.random() > 0.15) {
+      if (p.w >= minBlockSize * 2 + streetW || p.d >= minBlockSize * 2 + streetW) {
+        if (Math.random() > 0.22) {
           // Force continue to slice
         } else {
           finalPlots.push(p);
@@ -1827,13 +1995,13 @@ export const generateCityLevel = (
     }
 
     let splitHoriz = p.d > p.w;
-    if (p.d >= minBlockSize * 2 + baseStreetWidth && p.w >= minBlockSize * 2 + baseStreetWidth) {
+    if (p.d >= minBlockSize * 2 + streetW && p.w >= minBlockSize * 2 + streetW) {
       splitHoriz = p.d > p.w ? Math.random() > 0.2 : Math.random() > 0.8;
     }
 
     if (splitHoriz) {
-      if (p.d < minBlockSize * 2 + baseStreetWidth) {
-        if (p.w >= minBlockSize * 2 + baseStreetWidth)
+      if (p.d < minBlockSize * 2 + streetW) {
+        if (p.w >= minBlockSize * 2 + streetW)
           splitHoriz = false; // Fallback to vertical
         else {
           if (p.w >= minBlockSize && p.d >= minBlockSize) finalPlots.push(p);
@@ -1843,8 +2011,8 @@ export const generateCityLevel = (
     }
 
     if (!splitHoriz) {
-      if (p.w < minBlockSize * 2 + baseStreetWidth) {
-        if (p.d >= minBlockSize * 2 + baseStreetWidth)
+      if (p.w < minBlockSize * 2 + streetW) {
+        if (p.d >= minBlockSize * 2 + streetW)
           splitHoriz = true; // Fallback to horizontal
         else {
           if (p.w >= minBlockSize && p.d >= minBlockSize) finalPlots.push(p);
@@ -1854,30 +2022,33 @@ export const generateCityLevel = (
     }
 
     if (splitHoriz) {
-      // The split point must leave at least minBlockSize space on both sides
       const splitZ =
-        minBlockSize + Math.floor(Math.random() * (p.d - baseStreetWidth - minBlockSize * 2 + 1));
-      plots.push({ x: p.x, z: p.z, w: p.w, d: splitZ });
+        minBlockSize + Math.floor(Math.random() * (p.d - streetW - minBlockSize * 2 + 1));
+      streetCorridors.push({ x: p.x, z: p.z + splitZ, w: p.w, d: streetW });
+      plots.push({ x: p.x, z: p.z, w: p.w, d: splitZ, depth: p.depth + 1 });
       plots.push({
         x: p.x,
-        z: p.z + splitZ + baseStreetWidth,
+        z: p.z + splitZ + streetW,
         w: p.w,
-        d: p.d - splitZ - baseStreetWidth,
+        d: p.d - splitZ - streetW,
+        depth: p.depth + 1,
       });
     } else {
       const splitX =
-        minBlockSize + Math.floor(Math.random() * (p.w - baseStreetWidth - minBlockSize * 2 + 1));
-      plots.push({ x: p.x, z: p.z, w: splitX, d: p.d });
+        minBlockSize + Math.floor(Math.random() * (p.w - streetW - minBlockSize * 2 + 1));
+      streetCorridors.push({ x: p.x + splitX, z: p.z, w: streetW, d: p.d });
+      plots.push({ x: p.x, z: p.z, w: splitX, d: p.d, depth: p.depth + 1 });
       plots.push({
-        x: p.x + splitX + baseStreetWidth,
+        x: p.x + splitX + streetW,
         z: p.z,
-        w: p.w - splitX - baseStreetWidth,
+        w: p.w - splitX - streetW,
         d: p.d,
+        depth: p.depth + 1,
       });
     }
   }
 
-  // Shuffle finalPlots to balance type generation
+  // Shuffle finalPlots to balance spatial coverage
   for (let i = finalPlots.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
     [finalPlots[i], finalPlots[j]] = [finalPlots[j], finalPlots[i]];
@@ -1891,25 +2062,41 @@ export const generateCityLevel = (
     if (dec) {
       decorators.push(dec);
     } else {
-      // Subdivide if it failed (e.g. hit water or small fit rules)
+      // Subdivide if it failed (e.g. river cuts across plot)
       const splitHoriz = plot.d > plot.w;
       if (splitHoriz && plot.d >= minBlockSize * 2 + baseStreetWidth) {
         const splitZ = Math.floor((plot.d - baseStreetWidth) / 2);
-        finalPlots.push({ x: plot.x, z: plot.z, w: plot.w, d: Math.max(minBlockSize, splitZ) });
+        streetCorridors.push({ x: plot.x, z: plot.z + splitZ, w: plot.w, d: baseStreetWidth });
+        finalPlots.push({
+          x: plot.x,
+          z: plot.z,
+          w: plot.w,
+          d: Math.max(minBlockSize, splitZ),
+          depth: plot.depth + 1,
+        });
         finalPlots.push({
           x: plot.x,
           z: plot.z + splitZ + baseStreetWidth,
           w: plot.w,
           d: Math.max(minBlockSize, plot.d - splitZ - baseStreetWidth),
+          depth: plot.depth + 1,
         });
       } else if (!splitHoriz && plot.w >= minBlockSize * 2 + baseStreetWidth) {
         const splitX = Math.floor((plot.w - baseStreetWidth) / 2);
-        finalPlots.push({ x: plot.x, z: plot.z, w: Math.max(minBlockSize, splitX), d: plot.d });
+        streetCorridors.push({ x: plot.x + splitX, z: plot.z, w: baseStreetWidth, d: plot.d });
+        finalPlots.push({
+          x: plot.x,
+          z: plot.z,
+          w: Math.max(minBlockSize, splitX),
+          d: plot.d,
+          depth: plot.depth + 1,
+        });
         finalPlots.push({
           x: plot.x + splitX + baseStreetWidth,
           z: plot.z,
           w: Math.max(minBlockSize, plot.w - splitX - baseStreetWidth),
           d: plot.d,
+          depth: plot.depth + 1,
         });
       }
     }
@@ -1919,14 +2106,14 @@ export const generateCityLevel = (
   // Execute building decorators
   decorators.forEach((d) => d());
 
-  // Fences
+  // Fences (with natural 2-voxel gate openings on 1-2 sides of each farm)
   const visitedForFences = new Set<string>();
+  const farmPerimeterLocations = new Set<string>();
   for (let x = 0; x < size; x++) {
     for (let z = 0; z < size; z++) {
       const type = tGrid[x][z];
       const key = `${x},${z}`;
       if (type === 4 && !visitedForFences.has(key)) {
-        // Determine cluster for this type
         let clusterMinX = x,
           clusterMaxX = x,
           clusterMinZ = z,
@@ -1971,6 +2158,45 @@ export const generateCityLevel = (
 
         // Minimum 3x3 cluster to warrant a fence for Farms
         if (clusterW >= 3 && clusterD >= 3) {
+          const midX = Math.floor((clusterMinX + clusterMaxX) / 2);
+          const midZ = Math.floor((clusterMinZ + clusterMaxZ) / 2);
+          const gateSideA = Math.floor(Math.random() * 4); // 0: N, 1: S, 2: W, 3: E
+          const gateSideB = (gateSideA + 2) % 4; // Opposite side gate on larger farms
+          const hasSecondGate = clusterW >= 6 || clusterD >= 6;
+
+          const isGateTile = (tx: number, tz: number, side: number) => {
+            if (side === 0) {
+              return (
+                tz === clusterMinZ &&
+                tx > clusterMinX &&
+                tx < clusterMaxX &&
+                (tx === midX || (clusterW >= 4 && tx === midX + 1))
+              );
+            }
+            if (side === 1) {
+              return (
+                tz === clusterMaxZ &&
+                tx > clusterMinX &&
+                tx < clusterMaxX &&
+                (tx === midX || (clusterW >= 4 && tx === midX + 1))
+              );
+            }
+            if (side === 2) {
+              return (
+                tx === clusterMinX &&
+                tz > clusterMinZ &&
+                tz < clusterMaxZ &&
+                (tz === midZ || (clusterD >= 4 && tz === midZ + 1))
+              );
+            }
+            return (
+              tx === clusterMaxX &&
+              tz > clusterMinZ &&
+              tz < clusterMaxZ &&
+              (tz === midZ || (clusterD >= 4 && tz === midZ + 1))
+            );
+          };
+
           for (const [tx, tz] of clusterTiles) {
             let isEdge = false;
             let touchesWater = false;
@@ -1990,7 +2216,12 @@ export const generateCityLevel = (
                 }
               }
             }
-            if (isEdge && !touchesWater && Math.random() > 0.02) {
+            if (isEdge) {
+              farmPerimeterLocations.add(`${tx},${tz}`);
+            }
+            const inGate =
+              isGateTile(tx, tz, gateSideA) || (hasSecondGate && isGateTile(tx, tz, gateSideB));
+            if (isEdge && !touchesWater && !inGate) {
               fenceLocations.add(`${tx},${tz}`);
             }
           }
@@ -2036,12 +2267,12 @@ export const generateCityLevel = (
     });
   });
 
-  // Wheat (Decoration for Farms)
+  // Wheat (Decoration for Farms — strictly inside the fenced perimeter, never spilling into gate openings)
   for (let x = 0; x < size; x++) {
     for (let z = 0; z < size; z++) {
       if (tGrid[x][z] === 4) {
-        // Skip planting on the exact edge where a fence is located
-        if (fenceLocations.has(`${x},${z}`)) continue;
+        const key = `${x},${z}`;
+        if (fenceLocations.has(key) || farmPerimeterLocations.has(key)) continue;
 
         const logicX = x - halfSize + 0.5; // Center of the tile
         const logicZ = z - halfSize + 0.5;
@@ -2060,7 +2291,74 @@ export const generateCityLevel = (
     }
   }
 
-  // Foliage (Flowers and Grass clumps) - Updated to be larger clusters
+  // --- SURFACE PAINTING (Streets = 2, Concrete Yards/Plazas = 3, Grass = 0, Water = 1) ---
+  const paintSurfaceLogicTile = (tx: number, tz: number, surfaceVal: number) => {
+    if (tx < 0 || tx >= size || tz < 0 || tz >= size) return;
+    const startX = tx * GRID_SCALE;
+    const startZ = tz * GRID_SCALE;
+    for (let sx = 0; sx < GRID_SCALE; sx++) {
+      for (let sz = 0; sz < GRID_SCALE; sz++) {
+        const hx = startX + sx;
+        const hz = startZ + sz;
+        if (hx >= 0 && hx < gridSize && hz >= 0 && hz < gridSize && wGrid[hx][hz] === 0) {
+          sGrid[hx][hz] = surfaceVal;
+        }
+      }
+    }
+  };
+
+  const hasNearbyUrbanBuilding = (tx: number, tz: number, radius: number) => {
+    const minX = Math.max(0, tx - radius);
+    const maxX = Math.min(size - 1, tx + radius);
+    const minZ = Math.max(0, tz - radius);
+    const maxZ = Math.min(size - 1, tz + radius);
+    for (let nx = minX; nx <= maxX; nx++) {
+      for (let nz = minZ; nz <= maxZ; nz++) {
+        const v = tGrid[nx][nz];
+        if (v === 1 || v === 2 || v === 3) return true;
+      }
+    }
+    return false;
+  };
+
+  // 1. Paint asphalt streets (2) along BSP corridors near urban buildings
+  for (let c = 0; c < streetCorridors.length; c++) {
+    const cor = streetCorridors[c];
+    for (let dx = 0; dx < cor.w; dx++) {
+      for (let dz = 0; dz < cor.d; dz++) {
+        const tx = cor.x + dx + halfSize;
+        const tz = cor.z + dz + halfSize;
+        if (tx < 1 || tx >= size - 1 || tz < 1 || tz >= size - 1) continue;
+        if (tGrid[tx][tz] !== 0) continue;
+        if (hasNearbyUrbanBuilding(tx, tz, 3)) {
+          paintSurfaceLogicTile(tx, tz, 2);
+        }
+      }
+    }
+  }
+
+  // 2. Paint concrete sidewalks & yards (3) around factories, highrises, and ruins (where not already street)
+  for (let tx = 1; tx < size - 1; tx++) {
+    for (let tz = 1; tz < size - 1; tz++) {
+      if (tGrid[tx][tz] !== 0) continue;
+      if (sGrid[tx * GRID_SCALE][tz * GRID_SCALE] !== 0) continue;
+      let nearHard = false;
+      for (let dx = -1; dx <= 1 && !nearHard; dx++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          const v = tGrid[tx + dx]?.[tz + dz];
+          if (v === 2 || v === 3 || v === 5) {
+            nearHard = true;
+            break;
+          }
+        }
+      }
+      if (nearHard) {
+        paintSurfaceLogicTile(tx, tz, 3);
+      }
+    }
+  }
+
+  // Foliage (Flowers and Grass clumps) — spawn naturally on open grass tiles only
   const foliageClusterCount = Math.floor(size * (settings.ratios.foliage / 20) * 1.5);
   const flowerColors = [
     '#f43f5e',
@@ -2081,7 +2379,7 @@ export const generateCityLevel = (
       const x = Math.floor(Math.random() * (size - 6)) + 3;
       const z = Math.floor(Math.random() * (size - 6)) + 3;
 
-      // Check for a small clear area (2x2)
+      // Check for a small clear grass area (2x2)
       let clusterClear = true;
       for (let dx = 0; dx < 2; dx++) {
         for (let dz = 0; dz < 2; dz++) {
@@ -2089,6 +2387,7 @@ export const generateCityLevel = (
             x + dx >= size ||
             z + dz >= size ||
             tGrid[x + dx][z + dz] !== 0 ||
+            sGrid[(x + dx) * GRID_SCALE][(z + dz) * GRID_SCALE] !== 0 ||
             isWaterLogic(x + dx - halfSize, z + dz - halfSize)
           ) {
             clusterClear = false;
@@ -2307,7 +2606,7 @@ export const generateCityLevel = (
       const absX = obj.position[0] + ladder.pos[0];
       const absZ = obj.position[2] + ladder.pos[2];
       const buildingBottom = obj.position[1] - obj.scale[1] / 2;
-      const buildingTop = obj.position[1] + obj.scale[1] / 2;
+      const buildingTop = obj.position[1] + obj.scale[1] / 2 + (obj.type !== 'ruin' ? 0.3 : 0);
 
       // Ladder rotation rotY is the facade outward normal angle.
       // Player should face INTO the wall = opposite of outward normal = rotY + PI

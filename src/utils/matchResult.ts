@@ -1,0 +1,116 @@
+import { GameMode, GameStatus, MatchState } from '../types';
+
+export const BASE_MAX_ROUNDS = 4;
+export const OVERTIME_ROUNDS_STEP = 2;
+
+export type MatchWinner = 'player' | 'ai' | 'tie';
+
+export function determineMatchWinner(
+  scorePlayer: number,
+  scoreAI: number,
+  mode: GameMode,
+): MatchWinner {
+  if (mode === GameMode.FREE) return 'player';
+  if (scorePlayer > scoreAI) return 'player';
+  if (scoreAI > scorePlayer) return 'ai';
+  return 'tie';
+}
+
+export interface RoundResolution {
+  nextStatus: GameStatus.ROUND_OVER | GameStatus.GAME_OVER;
+  scorePlayer: number;
+  scoreAI: number;
+  maxRounds: number;
+  roundWinners: ('player' | 'ai')[];
+  enteredOvertime: boolean;
+  isOvertime: boolean;
+}
+
+/**
+ * Resolves a completed round and extends the match by +2 overtime rounds
+ * whenever a Hide & Seek match finishes its scheduled rounds in a tie.
+ */
+export function resolveRoundOutcome(
+  match: MatchState,
+  mode: GameMode,
+  playerWon: boolean,
+): RoundResolution {
+  const scorePlayer = playerWon ? match.scorePlayer + 1 : match.scorePlayer;
+  const scoreAI = !playerWon ? match.scoreAI + 1 : match.scoreAI;
+  const roundWinners: ('player' | 'ai')[] = [
+    ...(match.roundWinners ?? []),
+    playerWon ? 'player' : 'ai',
+  ];
+
+  const reachedScheduledEnd = match.currentRound >= match.maxRounds;
+  const shouldExtendForTie =
+    mode === GameMode.HIDE_AND_SEEK && reachedScheduledEnd && scorePlayer === scoreAI;
+
+  const maxRounds = shouldExtendForTie
+    ? match.maxRounds + OVERTIME_ROUNDS_STEP
+    : match.maxRounds;
+
+  const nextStatus =
+    reachedScheduledEnd && !shouldExtendForTie
+      ? GameStatus.GAME_OVER
+      : GameStatus.ROUND_OVER;
+
+  return {
+    nextStatus,
+    scorePlayer,
+    scoreAI,
+    maxRounds,
+    roundWinners,
+    enteredOvertime: shouldExtendForTie,
+    isOvertime: maxRounds > BASE_MAX_ROUNDS,
+  };
+}
+
+export interface NextRoundTransition {
+  nextStatus: GameStatus.PREP | GameStatus.GAME_OVER;
+  currentRound: number;
+  maxRounds: number;
+}
+
+/**
+ * Computes the next round transition, also honoring the +2 tiebreak rule if
+ * advancing past the scheduled final round while tied in Hide & Seek.
+ */
+export function advanceToNextRound(
+  match: MatchState,
+  mode: GameMode,
+): NextRoundTransition {
+  const nextRoundNum = match.currentRound + 1;
+  if (nextRoundNum > match.maxRounds) {
+    if (mode === GameMode.HIDE_AND_SEEK && match.scorePlayer === match.scoreAI) {
+      return {
+        nextStatus: GameStatus.PREP,
+        currentRound: nextRoundNum,
+        maxRounds: match.maxRounds + OVERTIME_ROUNDS_STEP,
+      };
+    }
+    return {
+      nextStatus: GameStatus.GAME_OVER,
+      currentRound: match.currentRound,
+      maxRounds: match.maxRounds,
+    };
+  }
+  return {
+    nextStatus: GameStatus.PREP,
+    currentRound: nextRoundNum,
+    maxRounds: match.maxRounds,
+  };
+}
+
+/**
+ * Returns true on the ROUND_OVER screen right after a tied final scheduled round
+ * triggered a +2 overtime extension.
+ */
+export function isOvertimeJustTriggered(match: MatchState, mode: GameMode): boolean {
+  return (
+    mode === GameMode.HIDE_AND_SEEK &&
+    match.maxRounds > BASE_MAX_ROUNDS &&
+    match.currentRound === match.maxRounds - OVERTIME_ROUNDS_STEP &&
+    match.scorePlayer === match.scoreAI
+  );
+}

@@ -1,0 +1,206 @@
+import { VoxelObject } from '../types';
+
+export interface BuildingDoorInfo {
+  id: string;
+  buildingId: string;
+  doorIndex: number;
+  buildingCenterX: number;
+  buildingCenterZ: number;
+  /** World X/Z of the door panel on the facade */
+  worldX: number;
+  worldZ: number;
+  /** Local Y of the door center relative to building center (for animated door overlay) */
+  worldY: number;
+  rotY: number;
+  /** Outward unit normal pointing from the building wall into the street */
+  normalX: number;
+  normalZ: number;
+  /** Safe standing position just outside the door */
+  outsideX: number;
+  outsideZ: number;
+  /** Position just inside the doorway for entry/exit animation */
+  insideX: number;
+  insideZ: number;
+  type: 'standard' | 'industrial';
+}
+
+export interface BuildingDoorsIndex {
+  allDoors: BuildingDoorInfo[];
+  doorsByBuilding: Map<string, BuildingDoorInfo[]>;
+}
+
+export function extractBuildingDoors(objects: VoxelObject[]): BuildingDoorsIndex {
+  const allDoors: BuildingDoorInfo[] = [];
+  const doorsByBuilding = new Map<string, BuildingDoorInfo[]>();
+
+  for (let i = 0; i < objects.length; i++) {
+    const obj = objects[i];
+    if (!obj.doors || obj.doors.length === 0) continue;
+
+    const list: BuildingDoorInfo[] = [];
+    const bx = obj.position[0];
+    const by = obj.position[1];
+    const bz = obj.position[2];
+
+    for (let d = 0; d < obj.doors.length; d++) {
+      const door = obj.doors[d];
+      const rotY = door.rot[1];
+      const normalX = Math.sin(rotY);
+      const normalZ = Math.cos(rotY);
+      const worldX = bx + door.pos[0];
+      const worldY = by + door.pos[1];
+      const worldZ = bz + door.pos[2];
+
+      const info: BuildingDoorInfo = {
+        id: `${obj.id}:door:${d}`,
+        buildingId: obj.id,
+        doorIndex: d,
+        buildingCenterX: bx,
+        buildingCenterZ: bz,
+        worldX,
+        worldY,
+        worldZ,
+        rotY,
+        normalX,
+        normalZ,
+        outsideX: worldX + normalX * 1.15,
+        outsideZ: worldZ + normalZ * 1.15,
+        insideX: worldX - normalX * 1.05,
+        insideZ: worldZ - normalZ * 1.05,
+        type: door.type === 'industrial' ? 'industrial' : 'standard',
+      };
+
+      allDoors.push(info);
+      list.push(info);
+    }
+
+    doorsByBuilding.set(obj.id, list);
+  }
+
+  return { allDoors, doorsByBuilding };
+}
+
+/**
+ * Finds an adjacent door the character can enter when holding the directional
+ * input toward the door and pressing Jump.
+ */
+export function findAdjacentDoorForEntry(
+  posX: number,
+  posY: number,
+  posZ: number,
+  inputDirX: number,
+  inputDirZ: number,
+  doors: BuildingDoorInfo[],
+  maxDist = 2.35,
+): BuildingDoorInfo | null {
+  if (posY > 1.5) return null;
+  const inputLen = Math.hypot(inputDirX, inputDirZ);
+  if (inputLen < 0.2) return null;
+  const ndx = inputDirX / inputLen;
+  const ndz = inputDirZ / inputLen;
+
+  let best: BuildingDoorInfo | null = null;
+  let bestScore = -Infinity;
+
+  for (let i = 0; i < doors.length; i++) {
+    const door = doors[i];
+    // Must be standing in front of the door (not behind the wall)
+    const relX = posX - door.worldX;
+    const relZ = posZ - door.worldZ;
+    const dist = Math.hypot(relX, relZ);
+    if (dist > maxDist) continue;
+
+    // Must be on the outside of the door facade
+    const frontDot = relX * door.normalX + relZ * door.normalZ;
+    if (frontDot < -0.25) continue;
+
+    // Directional input must point INTO the door (-normal)
+    const pushDot = ndx * -door.normalX + ndz * -door.normalZ;
+    if (pushDot < 0.42) continue;
+
+    // Lateral offset along the wall should be within the doorway width
+    const lateral = Math.abs(relX * door.normalZ - relZ * door.normalX);
+    const maxLateral = door.type === 'industrial' ? 2.1 : 1.45;
+    if (lateral > maxLateral) continue;
+
+    const score = pushDot * 2.0 - dist;
+    if (score > bestScore) {
+      bestScore = score;
+      best = door;
+    }
+  }
+
+  return best;
+}
+
+/**
+ * Selects which door of a building to exit through based on the held directional input.
+ * If no direction is held, falls back to the door index the character entered through.
+ */
+export function selectExitDoor(
+  doors: BuildingDoorInfo[],
+  inputDirX: number,
+  inputDirZ: number,
+  fallbackDoorIndex = 0,
+): BuildingDoorInfo | null {
+  if (doors.length === 0) return null;
+  if (doors.length === 1) return doors[0];
+
+  const inputLen = Math.hypot(inputDirX, inputDirZ);
+  if (inputLen < 0.2) {
+    return doors[Math.max(0, Math.min(doors.length - 1, fallbackDoorIndex))];
+  }
+
+  const ndx = inputDirX / inputLen;
+  const ndz = inputDirZ / inputLen;
+
+  let best = doors[0];
+  let bestScore = -Infinity;
+
+  for (let i = 0; i < doors.length; i++) {
+    const door = doors[i];
+    const normalDot = ndx * door.normalX + ndz * door.normalZ;
+
+    // Also factor in direction from building center to door in case two doors share a facade
+    const fromCx = door.worldX - door.buildingCenterX;
+    const fromCz = door.worldZ - door.buildingCenterZ;
+    const fromCLen = Math.hypot(fromCx, fromCz) || 1;
+    const posDot = ndx * (fromCx / fromCLen) + ndz * (fromCz / fromCLen);
+
+    const score = normalDot * 0.7 + posDot * 0.3;
+    if (score > bestScore) {
+      bestScore = score;
+      best = door;
+    }
+  }
+
+  return best;
+}
+
+/**
+ * Picks the exit door of a building farthest from a known threat/avoid door
+ * (used when the AI sees which door the Seeker exited and flees via another door).
+ */
+export function pickFarthestExitDoor(
+  doors: BuildingDoorInfo[],
+  avoidDoor: BuildingDoorInfo,
+): BuildingDoorInfo {
+  if (doors.length <= 1) return doors[0] ?? avoidDoor;
+
+  let best = avoidDoor;
+  let bestDistSq = -1;
+
+  for (let i = 0; i < doors.length; i++) {
+    const cand = doors[i];
+    if (cand.doorIndex === avoidDoor.doorIndex) continue;
+    const dx = cand.outsideX - avoidDoor.outsideX;
+    const dz = cand.outsideZ - avoidDoor.outsideZ;
+    const distSq = dx * dx + dz * dz;
+    if (distSq > bestDistSq) {
+      bestDistSq = distSq;
+      best = cand;
+    }
+  }
+
+  return best;
+}

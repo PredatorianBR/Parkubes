@@ -4,6 +4,10 @@ import * as THREE from 'three';
 import { GRID_SCALE, SpatialHashGrid } from '../../utils/physics';
 import { AIWaypoint, WhiskerHit } from '../../utils/aiController';
 
+const VISION_DISTANCES = [4.0, 8.0, 12.0, 16.0];
+const WHISKER_HIT_COLOR = new THREE.Color('#ef4444');
+const WHISKER_CLEAR_COLOR = new THREE.Color('#22c55e');
+
 export const CollisionDebug: React.FC<{
   collisionGrid: SpatialHashGrid;
   bGrid: number[][];
@@ -15,9 +19,13 @@ export const CollisionDebug: React.FC<{
   const halfSize = Math.floor(size / 2);
   const gridSize = size * GRID_SCALE;
 
-  const allBoxes = useMemo(() => collisionGrid.getAllBoxes(), [collisionGrid]);
+  const allBoxes = useMemo(
+    () => (visible ? collisionGrid.getAllBoxes() : []),
+    [collisionGrid, visible],
+  );
 
   const bridgeCellCount = useMemo(() => {
+    if (!visible) return 1;
     let count = 0;
     for (let x = 0; x < gridSize; x++) {
       for (let z = 0; z < gridSize; z++) {
@@ -25,15 +33,16 @@ export const CollisionDebug: React.FC<{
       }
     }
     return Math.max(1, count);
-  }, [bGrid, gridSize]);
+  }, [bGrid, gridSize, visible]);
 
   useEffect(() => {
-    if (!boxRef.current || !bRef.current) return;
+    if (!visible || !boxRef.current || !bRef.current) return;
 
     const dummy = new THREE.Object3D();
     let idxBox = 0;
 
-    for (const box of allBoxes) {
+    for (let i = 0; i < allBoxes.length; i++) {
+      const box = allBoxes[i];
       const w = box.maxX - box.minX;
       const h = box.maxY - box.minY;
       const d = box.maxZ - box.minZ;
@@ -70,10 +79,12 @@ export const CollisionDebug: React.FC<{
     }
     bRef.current.count = idxB;
     bRef.current.instanceMatrix.needsUpdate = true;
-  }, [allBoxes, bGrid, size, halfSize, gridSize]);
+  }, [visible, allBoxes, bGrid, size, halfSize, gridSize]);
+
+  if (!visible) return null;
 
   return (
-    <group visible={visible}>
+    <group>
       <instancedMesh
         ref={boxRef}
         args={[undefined, undefined, Math.max(1, allBoxes.length)]}
@@ -117,10 +128,8 @@ export const VisionPointsDebug: React.FC<{
     const dirX = playerLastDir.current.x;
     const dirZ = playerLastDir.current.y;
 
-    const distances = [4.0, 8.0, 12.0, 16.0];
-
-    for (let i = 0; i < distances.length; i++) {
-      const dist = distances[i];
+    for (let i = 0; i < VISION_DISTANCES.length; i++) {
+      const dist = VISION_DISTANCES[i];
       dummy.position.set(px + dirX * dist, py + 0.5, pz + dirZ * dist);
       dummy.updateMatrix();
       meshRef.current.setMatrixAt(i, dummy.matrix);
@@ -128,8 +137,10 @@ export const VisionPointsDebug: React.FC<{
     meshRef.current.instanceMatrix.needsUpdate = true;
   });
 
+  if (!visible) return null;
+
   return (
-    <group visible={visible}>
+    <group>
       <instancedMesh ref={meshRef} args={[undefined, undefined, 4]} frustumCulled={false}>
         <sphereGeometry args={[0.3, 8, 8]} />
         <meshBasicMaterial color="#eab308" transparent opacity={0.8} depthTest={false} />
@@ -202,6 +213,11 @@ export const AIDebugVisualizer: React.FC<{
     const whiskerCenterRef = useRef<THREE.Line>(null);
     const whiskerLeftRef = useRef<THREE.Line>(null);
     const whiskerRightRef = useRef<THREE.Line>(null);
+    const whiskerHitStateRef = useRef<[boolean | null, boolean | null, boolean | null]>([
+      null,
+      null,
+      null,
+    ]);
 
     const dummy = useMemo(() => new THREE.Object3D(), []);
     const pathPositions = useMemo(() => new Float32Array(MAX_LINE_POINTS * 3), []);
@@ -221,6 +237,7 @@ export const AIDebugVisualizer: React.FC<{
       for (const line of lines) {
         if (line) line.frustumCulled = false;
       }
+      whiskerHitStateRef.current = [null, null, null];
     }, [visible]);
 
     useFrame(() => {
@@ -311,6 +328,7 @@ export const AIDebugVisualizer: React.FC<{
       }
 
       const updateWhisker = (
+        slot: 0 | 1 | 2,
         line: THREE.Line | null,
         hit: WhiskerHit | null,
         dir: THREE.Vector3,
@@ -322,23 +340,30 @@ export const AIDebugVisualizer: React.FC<{
         const ez = hit ? hit.hitPoint.z : curPos.z + dir.z * len;
         updateTwoPointLine(line, curPos.x, curPos.y + 0.25, curPos.z, ex, ey, ez);
         line.visible = true;
-        const mat = line.material as THREE.LineBasicMaterial;
-        if (mat) mat.color.set(hit ? '#ef4444' : '#22c55e');
+        const isHit = Boolean(hit);
+        if (whiskerHitStateRef.current[slot] !== isHit) {
+          whiskerHitStateRef.current[slot] = isHit;
+          const mat = line.material as THREE.LineBasicMaterial;
+          if (mat) mat.color.copy(isHit ? WHISKER_HIT_COLOR : WHISKER_CLEAR_COLOR);
+        }
       };
 
       updateWhisker(
+        0,
         whiskerCenterRef.current,
         aiWhiskerCenterHit.current,
         aiWhiskerCenterDir.current,
         aiWhiskerCenterLen.current,
       );
       updateWhisker(
+        1,
         whiskerLeftRef.current,
         aiWhiskerLeftHit.current,
         aiWhiskerLeftDir.current,
         aiWhiskerSideLen.current,
       );
       updateWhisker(
+        2,
         whiskerRightRef.current,
         aiWhiskerRightHit.current,
         aiWhiskerRightDir.current,

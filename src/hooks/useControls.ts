@@ -1,5 +1,24 @@
 import { useEffect, useRef } from 'react';
 
+const PREVENT_DEFAULT_KEYS = new Set([
+  ' ',
+  'arrowup',
+  'arrowdown',
+  'arrowleft',
+  'arrowright',
+]);
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) return true;
+  if (tag === 'INPUT') {
+    const type = (target as HTMLInputElement).type;
+    return type !== 'button' && type !== 'submit' && type !== 'reset';
+  }
+  return false;
+}
+
 export const useControls = () => {
   const keys = useRef<{
     [key: string]: boolean | { x: number; y: number } | undefined;
@@ -7,11 +26,31 @@ export const useControls = () => {
   }>({});
 
   useEffect(() => {
+    const resetAllControls = () => {
+      const state = keys.current;
+      for (const k of Object.keys(state)) {
+        if (k === 'analog') {
+          state.analog = { x: 0, y: 0 };
+        } else {
+          state[k] = false;
+        }
+      }
+    };
+
     const down = (e: KeyboardEvent) => {
-      keys.current[e.key.toLowerCase()] = true;
+      if (isEditableTarget(e.target)) return;
+      const key = e.key.toLowerCase();
+      if (PREVENT_DEFAULT_KEYS.has(key)) {
+        e.preventDefault();
+      }
+      keys.current[key] = true;
     };
     const up = (e: KeyboardEvent) => {
       keys.current[e.key.toLowerCase()] = false;
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.hidden) resetAllControls();
     };
 
     // Custom events for touch/click controls
@@ -36,6 +75,8 @@ export const useControls = () => {
 
     window.addEventListener('keydown', down);
     window.addEventListener('keyup', up);
+    window.addEventListener('blur', resetAllControls);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('game-control-down', virtualDown);
     window.addEventListener('game-control-up', virtualUp);
     window.addEventListener('game-joystick-move', joystickMove);
@@ -44,6 +85,8 @@ export const useControls = () => {
     return () => {
       window.removeEventListener('keydown', down);
       window.removeEventListener('keyup', up);
+      window.removeEventListener('blur', resetAllControls);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('game-control-down', virtualDown);
       window.removeEventListener('game-control-up', virtualUp);
       window.removeEventListener('game-joystick-move', joystickMove);

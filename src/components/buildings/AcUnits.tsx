@@ -4,12 +4,12 @@ import { GridMaterial } from '../GridMaterial';
 import { FLOOR_HEIGHT } from '../../utils/physics';
 
 export const WallAC: React.FC<{
-  position: THREE.Vector3;
+  position: THREE.Vector3 | [number, number, number];
   scale: [number, number, number];
   color: string;
   rotation?: number;
   showGrid?: boolean;
-}> = ({ position, scale, color, rotation = 0, showGrid = false }) => {
+}> = React.memo(({ position, scale, color, rotation = 0, showGrid = false }) => {
   // scale[0] = width, scale[1] = height, scale[2] = depth
   return (
     <group position={position} rotation={[0, rotation, 0]}>
@@ -39,15 +39,15 @@ export const WallAC: React.FC<{
       </group>
     </group>
   );
-};
+});
 
 export const RoofAC: React.FC<{
-  position: THREE.Vector3;
+  position: THREE.Vector3 | [number, number, number];
   scale: [number, number, number];
   color: string;
   rotation?: number;
   showGrid?: boolean;
-}> = ({ position, scale, color, rotation = 0, showGrid = false }) => {
+}> = React.memo(({ position, scale, color, rotation = 0, showGrid = false }) => {
   // scale[0] = width, scale[1] = height, scale[2] = depth
   const w = scale[0];
   const h = scale[1];
@@ -76,27 +76,31 @@ export const RoofAC: React.FC<{
 
       {useDoubleFan ? (
         <group position={[0, h / 2 + 0.01, 0]} rotation={[-Math.PI / 2, 0, 0]}>
-          <mesh position={[-w * 0.25, 0, 0]}>
+          <mesh position={[-w * 0.25, 0, 0]} userData={{ type: 'detail-fade' }}>
             <circleGeometry args={[fanRadius, 16]} />
             <meshStandardMaterial color="#0f172a" />
           </mesh>
-          <mesh position={[w * 0.25, 0, 0]}>
+          <mesh position={[w * 0.25, 0, 0]} userData={{ type: 'detail-fade' }}>
             <circleGeometry args={[fanRadius, 16]} />
             <meshStandardMaterial color="#0f172a" />
           </mesh>
         </group>
       ) : (
-        <mesh position={[0, h / 2 + 0.01, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+        <mesh
+          position={[0, h / 2 + 0.01, 0]}
+          rotation={[-Math.PI / 2, 0, 0]}
+          userData={{ type: 'detail-fade' }}
+        >
           <circleGeometry args={[fanRadius, 16]} />
           <meshStandardMaterial color="#0f172a" />
         </mesh>
       )}
 
       {/* Side Vents */}
-      <mesh position={[0, 0, d / 2 + 0.01]}>
+      <mesh position={[0, 0, d / 2 + 0.01]} userData={{ type: 'detail-fade' }}>
         <boxGeometry args={[w * 0.8, h * 0.6, 0.05]} />
         <meshStandardMaterial color="#1e293b" />
       </mesh>
     </group>
   );
-};
+});

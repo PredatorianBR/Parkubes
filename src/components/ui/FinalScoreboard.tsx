@@ -1,0 +1,942 @@
+import React, { useEffect, useMemo, useRef } from 'react';
+import { Canvas, useFrame, useThree } from '@react-three/fiber';
+import * as THREE from 'three';
+import { GameMode, MatchState } from '../../types';
+import { BASE_MAX_ROUNDS, MatchWinner, determineMatchWinner } from '../../utils/matchResult';
+import { soundEffects } from '../../utils/soundEffects';
+
+interface FinalScoreboardProps {
+  mode: GameMode;
+  match: MatchState;
+  lastRoundResult?: string;
+  playAgain: () => void;
+  resetToMenu: () => void;
+  onOpenFullReplay?: (roundNumber?: number) => void;
+}
+
+const CONFETTI_COLORS = [
+  '#fbbf24', // gold
+  '#38bdf8', // sky blue
+  '#f43f5e', // rose red
+  '#4ade80', // emerald green
+  '#c084fc', // violet
+  '#fb923c', // orange
+  '#facc15', // bright yellow
+  '#ffffff', // sparkle white
+];
+
+const PLAYER_COLOR = '#3b82f6';
+const AI_COLOR = '#ef4444';
+
+/**
+ * Responsive perspective camera framing the celebrating voxel character(s)
+ * big and centered across both portrait mobile and widescreen desktop.
+ */
+const ResponsiveVictoryCamera: React.FC<{ isTie: boolean }> = ({ isTie }) => {
+  const { camera, size } = useThree();
+
+  useFrame((state) => {
+    const aspect = size.width / Math.max(1, size.height);
+    const t = state.clock.elapsedTime;
+
+    // Fit character height (0 -> ~6.3 with jump & crown) and width cleanly in any viewport
+    const baseDist = isTie ? 11.4 : 9.2;
+    const portraitBoost = aspect < 0.85 ? (0.85 - aspect) * (isTie ? 9.5 : 5.2) : 0;
+    const wideAdjust = aspect > 1.5 ? -0.5 : 0;
+    const targetZ = baseDist + portraitBoost + wideAdjust;
+
+    camera.position.x = Math.sin(t * 0.65) * 0.35;
+    camera.position.y = 3.05 + Math.sin(t * 0.9) * 0.12;
+    camera.position.z = targetZ;
+    camera.lookAt(0, 2.55, 0);
+  });
+
+  return null;
+};
+
+/**
+ * Authentic Parkubes voxel character performing an energetic jumping,
+ * spinning, squash-and-stretch victory celebration with a golden voxel crown.
+ */
+const CelebratingVoxelCharacter: React.FC<{
+  color: string;
+  positionX?: number;
+  phaseOffset?: number;
+  showCrown?: boolean;
+  facingAngle?: number;
+}> = ({ color, positionX = 0, phaseOffset = 0, showCrown = true, facingAngle = 0 }) => {
+  const rootRef = useRef<THREE.Group>(null!);
+  const headRef = useRef<THREE.Mesh>(null!);
+  const bodyRef = useRef<THREE.Mesh>(null!);
+  const eyesRef = useRef<THREE.Group>(null!);
+  const crownRef = useRef<THREE.Group>(null!);
+  const shadowRef = useRef<THREE.Mesh>(null!);
+  const shockRingRef = useRef<THREE.Mesh>(null!);
+
+  const bodyColor = useMemo(
+    () => new THREE.Color(color).multiplyScalar(0.8).getStyle(),
+    [color],
+  );
+  const gemColor = color === PLAYER_COLOR ? '#38bdf8' : '#fb7185';
+  const prevCycleRef = useRef(-1);
+  const landRingTimerRef = useRef(1);
+
+  useFrame((state, rawDelta) => {
+    const dt = Math.min(rawDelta, 0.05);
+    const t = state.clock.elapsedTime + phaseOffset;
+
+    // 0.96s joyful celebration jump cycle with 3 alternating tricks
+    const CYCLE_DUR = 0.96;
+    const cycleIdx = Math.floor(t / CYCLE_DUR);
+    const p = (t % CYCLE_DUR) / CYCLE_DUR;
+    const trick = ((cycleIdx % 3) + 3) % 3;
+
+    if (prevCycleRef.current !== -1 && prevCycleRef.current !== cycleIdx) {
+      landRingTimerRef.current = 0;
+    }
+    prevCycleRef.current = cycleIdx;
+    landRingTimerRef.current = Math.min(1, landRingTimerRef.current + dt * 2.4);
+
+    let jumpY = 0;
+    let scaleY = 1;
+    let scaleXZ = 1;
+    let spinY = 0;
+    let tiltZ = 0;
+    let tiltX = 0;
+    let headBob = 0;
+    let crownLag = 0;
+
+    if (trick === 2) {
+      // Trick 2: Double rapid hype hops with happy side shimmy
+      const subP = (p * 2) % 1;
+      const hopSign = p < 0.5 ? 1 : -1;
+      if (subP < 0.16) {
+        const c = subP / 0.16;
+        scaleY = 1 - Math.sin(c * Math.PI) * 0.22;
+        scaleXZ = 1 + Math.sin(c * Math.PI) * 0.18;
+      } else if (subP < 0.86) {
+        const air = (subP - 0.16) / 0.7;
+        const arc = Math.sin(air * Math.PI);
+        jumpY = arc * 1.45;
+        scaleY = 1 + Math.sin(air * Math.PI * 2) * 0.12;
+        scaleXZ = 1 / Math.sqrt(Math.max(0.65, scaleY));
+        tiltZ = hopSign * arc * 0.22;
+        spinY = hopSign * arc * 0.4;
+        headBob = arc * 0.18;
+        crownLag = Math.max(0, (air - 0.35) * 0.45);
+      } else {
+        const l = (subP - 0.86) / 0.14;
+        scaleY = 1 - Math.sin(l * Math.PI) * 0.2;
+        scaleXZ = 1 + Math.sin(l * Math.PI) * 0.16;
+      }
+    } else {
+      // Trick 0 (360° victory spin jump) & Trick 1 (big joyful leap with celebratory wobble)
+      if (p < 0.16) {
+        // Elastic crouch anticipation
+        const c = p / 0.16;
+        const ease = Math.sin(c * Math.PI);
+        scaleY = 1 - ease * 0.28;
+        scaleXZ = 1 + ease * 0.22;
+        tiltX = ease * 0.12;
+      } else if (p < 0.84) {
+        // High elastic celebratory leap
+        const air = (p - 0.16) / 0.68;
+        const arc = Math.sin(air * Math.PI);
+        jumpY = arc * (trick === 0 ? 2.15 : 1.95);
+        // Stretch at takeoff & landing, plump slightly at apex
+        const stretch = Math.cos(air * Math.PI * 2) * 0.18;
+        scaleY = 1 + stretch;
+        scaleXZ = 1 / Math.sqrt(Math.max(0.7, scaleY));
+
+        if (trick === 0) {
+          // Smooth eased 360° celebratory spin in mid-air
+          const smoothAir = air * air * (3 - 2 * air);
+          spinY = smoothAir * Math.PI * 2;
+          tiltX = -arc * 0.14;
+        } else {
+          // Proud side-to-side joy wiggle
+          tiltZ = Math.sin(air * Math.PI * 3) * 0.22 * arc;
+          spinY = Math.sin(air * Math.PI * 2) * 0.35;
+          tiltX = -arc * 0.1;
+        }
+        headBob = arc * 0.22;
+        crownLag = Math.sin(Math.max(0, air - 0.15) * Math.PI) * 0.38;
+      } else {
+        // Juicy cushion landing squash
+        const l = (p - 0.84) / 0.16;
+        const ease = Math.sin(l * Math.PI);
+        scaleY = 1 - ease * 0.26;
+        scaleXZ = 1 + ease * 0.22;
+        tiltX = ease * 0.08;
+      }
+    }
+
+    if (rootRef.current) {
+      rootRef.current.position.set(positionX, jumpY, 0);
+      rootRef.current.scale.set(scaleXZ, scaleY, scaleXZ);
+      rootRef.current.rotation.set(tiltX, facingAngle + spinY, tiltZ);
+    }
+
+    const happyNod = Math.sin(t * 7.5) * 0.07;
+    if (headRef.current) {
+      headRef.current.position.y = 3.2 + headBob * 0.35;
+      headRef.current.rotation.x = -0.06 + happyNod;
+      headRef.current.rotation.z = Math.sin(t * 5.2) * 0.08;
+    }
+
+    if (eyesRef.current) {
+      eyesRef.current.position.y = 3.2 + headBob * 0.35;
+      eyesRef.current.rotation.x = -0.06 + happyNod;
+      eyesRef.current.rotation.z = Math.sin(t * 5.2) * 0.08;
+      // Happy periodic blink + excited eye widen near jump apex
+      const blinkCycle = t % 3.1;
+      const isBlinking = blinkCycle > 2.95;
+      const eyeYScale = isBlinking ? 0.15 : 1.0 + Math.min(0.18, jumpY * 0.09);
+      eyesRef.current.scale.set(1, eyeYScale, 1);
+    }
+
+    if (bodyRef.current) {
+      bodyRef.current.position.y = 1.2;
+    }
+
+    if (crownRef.current) {
+      crownRef.current.position.y = 4.28 + headBob * 0.45 + crownLag;
+      crownRef.current.rotation.y = Math.sin(t * 2.4) * 0.22;
+      crownRef.current.rotation.z = Math.sin(t * 5.2) * 0.12;
+    }
+
+    if (shadowRef.current) {
+      const s = Math.max(0.42, 1.05 - jumpY * 0.24);
+      shadowRef.current.scale.set(s, s, 1);
+      const mat = shadowRef.current.material as THREE.MeshBasicMaterial;
+      mat.opacity = Math.max(0.14, 0.52 - jumpY * 0.15);
+    }
+
+    if (shockRingRef.current) {
+      const rp = landRingTimerRef.current;
+      const ringScale = 0.7 + rp * 1.9;
+      shockRingRef.current.scale.set(ringScale, ringScale, 1);
+      const mat = shockRingRef.current.material as THREE.MeshBasicMaterial;
+      mat.opacity = rp < 1 ? (1 - rp) * (1 - rp) * 0.65 : 0;
+    }
+  });
+
+  return (
+    <group>
+      {/* Dynamic ground shadow disc */}
+      <mesh ref={shadowRef} position={[positionX, 0.02, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+        <circleGeometry args={[1.15, 28]} />
+        <meshBasicMaterial color="#000000" transparent opacity={0.5} depthWrite={false} />
+      </mesh>
+
+      {/* Joyful golden landing sparkle ring */}
+      <mesh ref={shockRingRef} position={[positionX, 0.04, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+        <ringGeometry args={[0.85, 1.08, 32]} />
+        <meshBasicMaterial color="#fde047" transparent opacity={0} depthWrite={false} />
+      </mesh>
+
+      <group ref={rootRef} position={[positionX, 0, 0]}>
+        {/* Golden Voxel Crown */}
+        {showCrown && (
+          <group ref={crownRef} position={[0, 4.28, 0]}>
+            {/* Crown Base Band */}
+            <mesh position={[0, 0, 0]} castShadow>
+              <boxGeometry args={[1.02, 0.24, 1.02]} />
+              <meshStandardMaterial color="#f59e0b" roughness={0.22} metalness={0.78} />
+            </mesh>
+            {/* 4 Corner Crown Spikes */}
+            <mesh position={[-0.36, 0.24, 0.36]} castShadow>
+              <boxGeometry args={[0.24, 0.28, 0.24]} />
+              <meshStandardMaterial color="#fbbf24" roughness={0.2} metalness={0.82} />
+            </mesh>
+            <mesh position={[0.36, 0.24, 0.36]} castShadow>
+              <boxGeometry args={[0.24, 0.28, 0.24]} />
+              <meshStandardMaterial color="#fbbf24" roughness={0.2} metalness={0.82} />
+            </mesh>
+            <mesh position={[-0.36, 0.24, -0.36]} castShadow>
+              <boxGeometry args={[0.24, 0.28, 0.24]} />
+              <meshStandardMaterial color="#fbbf24" roughness={0.2} metalness={0.82} />
+            </mesh>
+            <mesh position={[0.36, 0.24, -0.36]} castShadow>
+              <boxGeometry args={[0.24, 0.28, 0.24]} />
+              <meshStandardMaterial color="#fbbf24" roughness={0.2} metalness={0.82} />
+            </mesh>
+            {/* Tall Front Center Crown Peak */}
+            <mesh position={[0, 0.3, 0.38]} castShadow>
+              <boxGeometry args={[0.26, 0.38, 0.24]} />
+              <meshStandardMaterial color="#fde047" roughness={0.18} metalness={0.85} />
+            </mesh>
+            {/* Front Center Gem */}
+            <mesh position={[0, 0.05, 0.53]}>
+              <boxGeometry args={[0.22, 0.22, 0.06]} />
+              <meshStandardMaterial
+                color={gemColor}
+                emissive={gemColor}
+                emissiveIntensity={0.45}
+                roughness={0.15}
+                metalness={0.3}
+              />
+            </mesh>
+          </group>
+        )}
+
+        {/* Canonical Parkubes Head */}
+        <mesh ref={headRef} position={[0, 3.2, 0]} castShadow receiveShadow>
+          <boxGeometry args={[1.4, 1.6, 1.4]} />
+          <meshStandardMaterial color={color} roughness={0.38} metalness={0.08} />
+        </mesh>
+
+        {/* Canonical Parkubes Body + Vest + Chevron + Belt + Buckle */}
+        <mesh ref={bodyRef} position={[0, 1.2, 0]} castShadow receiveShadow>
+          <boxGeometry args={[1.4, 2.4, 1.4]} />
+          <meshStandardMaterial color={bodyColor} roughness={0.45} metalness={0.05} />
+
+          {/* Front Chest Plate / Vest Detail */}
+          <mesh position={[0, 0.48, 0.71]} castShadow>
+            <boxGeometry args={[0.85, 0.9, 0.06]} />
+            <meshStandardMaterial color={color} roughness={0.35} metalness={0.12} />
+          </mesh>
+
+          {/* Front Forward Chevron / Directional Badge */}
+          <mesh position={[0, 0.58, 0.75]} rotation={[0, 0, Math.PI / 4]}>
+            <boxGeometry args={[0.3, 0.3, 0.05]} />
+            <meshStandardMaterial color="#ffffff" roughness={0.2} metalness={0.35} />
+          </mesh>
+
+          {/* Full Perimeter Waist Belt */}
+          <mesh position={[0, -0.15, 0]} castShadow>
+            <boxGeometry args={[1.44, 0.3, 1.44]} />
+            <meshStandardMaterial color="#1e293b" roughness={0.5} />
+          </mesh>
+
+          {/* Front Belt Buckle Plate */}
+          <mesh position={[0, -0.15, 0.73]}>
+            <boxGeometry args={[0.48, 0.36, 0.05]} />
+            <meshStandardMaterial color="#f59e0b" roughness={0.22} metalness={0.75} />
+          </mesh>
+
+          {/* Front Belt Buckle Core */}
+          <mesh position={[0, -0.15, 0.76]}>
+            <boxGeometry args={[0.22, 0.18, 0.04]} />
+            <meshStandardMaterial color="#0f172a" />
+          </mesh>
+        </mesh>
+
+        {/* Canonical Parkubes Eyes & Pupils with Joyful Sparkle */}
+        <group ref={eyesRef} position={[0, 3.2, 0]}>
+          {/* Right Eye */}
+          <mesh position={[0.36, 0, 0.72]}>
+            <boxGeometry args={[0.32, 0.32, 0.06]} />
+            <meshStandardMaterial color="#ffffff" roughness={0.15} />
+            <mesh position={[0, 0.02, 0.04]}>
+              <boxGeometry args={[0.15, 0.15, 0.02]} />
+              <meshStandardMaterial color="#090d16" roughness={0.2} />
+            </mesh>
+            {/* Tiny eye shine */}
+            <mesh position={[0.05, 0.07, 0.055]}>
+              <boxGeometry args={[0.055, 0.055, 0.015]} />
+              <meshBasicMaterial color="#ffffff" />
+            </mesh>
+          </mesh>
+
+          {/* Left Eye */}
+          <mesh position={[-0.36, 0, 0.72]}>
+            <boxGeometry args={[0.32, 0.32, 0.06]} />
+            <meshStandardMaterial color="#ffffff" roughness={0.15} />
+            <mesh position={[0, 0.02, 0.04]}>
+              <boxGeometry args={[0.15, 0.15, 0.02]} />
+              <meshStandardMaterial color="#090d16" roughness={0.2} />
+            </mesh>
+            {/* Tiny eye shine */}
+            <mesh position={[0.05, 0.07, 0.055]}>
+              <boxGeometry args={[0.055, 0.055, 0.015]} />
+              <meshBasicMaterial color="#ffffff" />
+            </mesh>
+          </mesh>
+        </group>
+      </group>
+    </group>
+  );
+};
+
+/**
+ * Festive voxel podium with glowing accent ring beneath the celebrating character(s).
+ */
+const CelebrationPedestal: React.FC<{ winner: MatchWinner }> = ({ winner }) => {
+  const glowRingRef = useRef<THREE.Mesh>(null!);
+  const isTie = winner === 'tie';
+  const radius = isTie ? 3.5 : 2.35;
+  const accentColor =
+    winner === 'player' ? '#38bdf8' : winner === 'ai' ? '#fb7185' : '#fbbf24';
+
+  useFrame((state) => {
+    if (glowRingRef.current) {
+      const mat = glowRingRef.current.material as THREE.MeshStandardMaterial;
+      mat.emissiveIntensity = 0.75 + Math.sin(state.clock.elapsedTime * 3.5) * 0.25;
+    }
+  });
+
+  return (
+    <group position={[0, -0.32, 0]}>
+      {/* Main Tier */}
+      <mesh position={[0, 0, 0]} receiveShadow>
+        <cylinderGeometry args={[radius, radius + 0.32, 0.64, 8]} />
+        <meshStandardMaterial color="#1e293b" roughness={0.55} metalness={0.35} />
+      </mesh>
+      {/* Top Rim Plate */}
+      <mesh position={[0, 0.31, 0]} receiveShadow>
+        <cylinderGeometry args={[radius - 0.1, radius, 0.06, 8]} />
+        <meshStandardMaterial color="#334155" roughness={0.4} metalness={0.45} />
+      </mesh>
+      {/* Glowing Neon Ring */}
+      <mesh ref={glowRingRef} position={[0, 0.29, 0]} rotation={[Math.PI / 2, 0, 0]}>
+        <torusGeometry args={[radius - 0.04, 0.065, 10, 8]} />
+        <meshStandardMaterial
+          color={accentColor}
+          emissive={accentColor}
+          emissiveIntensity={0.85}
+          roughness={0.2}
+        />
+      </mesh>
+    </group>
+  );
+};
+
+/**
+ * 140 zero-GC instanced 3D voxel confetti ribbons bursting upward and fluttering around the character.
+ */
+const Confetti3D: React.FC = () => {
+  const COUNT = 140;
+  const meshRef = useRef<THREE.InstancedMesh>(null!);
+  const dummy = useMemo(() => new THREE.Object3D(), []);
+
+  const particles = useMemo(() => {
+    const px = new Float32Array(COUNT);
+    const py = new Float32Array(COUNT);
+    const pz = new Float32Array(COUNT);
+    const vx = new Float32Array(COUNT);
+    const vy = new Float32Array(COUNT);
+    const vz = new Float32Array(COUNT);
+    const rx = new Float32Array(COUNT);
+    const ry = new Float32Array(COUNT);
+    const rz = new Float32Array(COUNT);
+    const vrx = new Float32Array(COUNT);
+    const vry = new Float32Array(COUNT);
+    const vrz = new Float32Array(COUNT);
+    const flutterPhase = new Float32Array(COUNT);
+    const scale = new Float32Array(COUNT);
+
+    for (let i = 0; i < COUNT; i++) {
+      // Half burst upward from podium sides at t=0, half rain gently from above
+      const isBurst = i < COUNT * 0.6;
+      if (isBurst) {
+        const side = i % 2 === 0 ? -1 : 1;
+        px[i] = side * (1.2 + Math.random() * 1.4);
+        py[i] = 0.2 + Math.random() * 1.2;
+        pz[i] = (Math.random() - 0.5) * 2.2;
+        vx[i] = side * (0.8 + Math.random() * 3.4) + (Math.random() - 0.5) * 1.8;
+        vy[i] = 5.5 + Math.random() * 6.5;
+        vz[i] = (Math.random() - 0.5) * 4.0;
+      } else {
+        px[i] = (Math.random() - 0.5) * 11.5;
+        py[i] = 2.5 + Math.random() * 7.5;
+        pz[i] = (Math.random() - 0.5) * 5.0;
+        vx[i] = (Math.random() - 0.5) * 0.8;
+        vy[i] = -0.6 - Math.random() * 1.4;
+        vz[i] = (Math.random() - 0.5) * 0.6;
+      }
+      rx[i] = Math.random() * Math.PI * 2;
+      ry[i] = Math.random() * Math.PI * 2;
+      rz[i] = Math.random() * Math.PI * 2;
+      vrx[i] = (Math.random() - 0.5) * 9.0;
+      vry[i] = (Math.random() - 0.5) * 9.0;
+      vrz[i] = (Math.random() - 0.5) * 7.0;
+      flutterPhase[i] = Math.random() * Math.PI * 2;
+      scale[i] = 0.75 + Math.random() * 0.75;
+    }
+
+    return { px, py, pz, vx, vy, vz, rx, ry, rz, vrx, vry, vrz, flutterPhase, scale };
+  }, []);
+
+  useEffect(() => {
+    const mesh = meshRef.current;
+    if (!mesh) return;
+    const c = new THREE.Color();
+    for (let i = 0; i < COUNT; i++) {
+      c.set(CONFETTI_COLORS[i % CONFETTI_COLORS.length]);
+      mesh.setColorAt(i, c);
+    }
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+  }, []);
+
+  useFrame((state, rawDelta) => {
+    const mesh = meshRef.current;
+    if (!mesh) return;
+    const dt = Math.min(rawDelta, 0.05);
+    const t = state.clock.elapsedTime;
+    const { px, py, pz, vx, vy, vz, rx, ry, rz, vrx, vry, vrz, flutterPhase, scale } = particles;
+
+    for (let i = 0; i < COUNT; i++) {
+      // Gravity with gentle terminal flutter drag
+      vy[i] -= 7.2 * dt;
+      if (vy[i] < -2.2) vy[i] = -2.2;
+      vx[i] *= Math.max(0, 1 - dt * 1.35);
+      vz[i] *= Math.max(0, 1 - dt * 1.35);
+
+      const flutterX = Math.sin(t * 3.4 + flutterPhase[i]) * 1.15;
+      const flutterZ = Math.cos(t * 2.7 + flutterPhase[i]) * 0.75;
+
+      px[i] += (vx[i] + flutterX) * dt;
+      py[i] += vy[i] * dt;
+      pz[i] += (vz[i] + flutterZ) * dt;
+
+      rx[i] += vrx[i] * dt;
+      ry[i] += vry[i] * dt;
+      rz[i] += vrz[i] * dt;
+
+      // Recycle smoothly at top once below stage
+      if (py[i] < -1.4) {
+        if (i % 5 === 0) {
+          // Periodic side popper re-burst
+          const side = i % 2 === 0 ? -1 : 1;
+          px[i] = side * (1.8 + Math.random() * 1.2);
+          py[i] = 0.0;
+          pz[i] = (Math.random() - 0.5) * 2.2;
+          vx[i] = side * (0.6 + Math.random() * 2.4);
+          vy[i] = 6.2 + Math.random() * 4.5;
+          vz[i] = (Math.random() - 0.5) * 2.5;
+        } else {
+          px[i] = (Math.random() - 0.5) * 11.5;
+          py[i] = 7.8 + Math.random() * 2.2;
+          pz[i] = (Math.random() - 0.5) * 4.8;
+          vx[i] = (Math.random() - 0.5) * 0.6;
+          vy[i] = -0.4 - Math.random() * 1.2;
+          vz[i] = (Math.random() - 0.5) * 0.5;
+        }
+      }
+
+      dummy.position.set(px[i], py[i], pz[i]);
+      dummy.rotation.set(rx[i], ry[i], rz[i]);
+      dummy.scale.set(scale[i], scale[i], scale[i]);
+      dummy.updateMatrix();
+      mesh.setMatrixAt(i, dummy.matrix);
+    }
+
+    mesh.instanceMatrix.needsUpdate = true;
+  });
+
+  return (
+    <instancedMesh ref={meshRef} args={[undefined, undefined, COUNT]} frustumCulled={false}>
+      <boxGeometry args={[0.26, 0.035, 0.15]} />
+      <meshStandardMaterial roughness={0.35} metalness={0.2} />
+    </instancedMesh>
+  );
+};
+
+/**
+ * Full-screen crisp 2D confetti cannon & festive rain overlay across the entire viewport.
+ */
+const ForegroundConfettiCanvas: React.FC = () => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    let width = window.innerWidth;
+    let height = window.innerHeight;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+    const resize = () => {
+      width = window.innerWidth;
+      height = window.innerHeight;
+      canvas.width = Math.floor(width * dpr);
+      canvas.height = Math.floor(height * dpr);
+      canvas.style.width = `${width}px`;
+      canvas.style.height = `${height}px`;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    };
+    resize();
+    window.addEventListener('resize', resize);
+
+    interface ConfettiPiece {
+      x: number;
+      y: number;
+      vx: number;
+      vy: number;
+      w: number;
+      h: number;
+      rot: number;
+      vRot: number;
+      tiltPhase: number;
+      tiltSpeed: number;
+      color: string;
+      isCircle: boolean;
+    }
+
+    const pieces: ConfettiPiece[] = [];
+    const spawnCannonBurst = (count: number) => {
+      for (let i = 0; i < count; i++) {
+        const fromLeft = i % 2 === 0;
+        const speed = 380 + Math.random() * 520;
+        const spread = fromLeft
+          ? -Math.PI * (0.2 + Math.random() * 0.28)
+          : -Math.PI * (0.52 + Math.random() * 0.28);
+        pieces.push({
+          x: fromLeft ? width * (0.04 + Math.random() * 0.14) : width * (0.82 + Math.random() * 0.14),
+          y: height * (0.85 + Math.random() * 0.14),
+          vx: Math.cos(spread) * speed,
+          vy: Math.sin(spread) * speed,
+          w: 7 + Math.random() * 7,
+          h: 4 + Math.random() * 5,
+          rot: Math.random() * Math.PI * 2,
+          vRot: (Math.random() - 0.5) * 9,
+          tiltPhase: Math.random() * Math.PI * 2,
+          tiltSpeed: 4 + Math.random() * 6,
+          color: CONFETTI_COLORS[i % CONFETTI_COLORS.length],
+          isCircle: i % 7 === 0,
+        });
+      }
+    };
+
+    // Immediate opening twin-cannon blast + gentle ambient pieces
+    spawnCannonBurst(84);
+    for (let i = 0; i < 36; i++) {
+      pieces.push({
+        x: Math.random() * width,
+        y: -Math.random() * height * 0.6,
+        vx: (Math.random() - 0.5) * 40,
+        vy: 55 + Math.random() * 95,
+        w: 7 + Math.random() * 6,
+        h: 4 + Math.random() * 5,
+        rot: Math.random() * Math.PI * 2,
+        vRot: (Math.random() - 0.5) * 6,
+        tiltPhase: Math.random() * Math.PI * 2,
+        tiltSpeed: 3 + Math.random() * 5,
+        color: CONFETTI_COLORS[i % CONFETTI_COLORS.length],
+        isCircle: i % 6 === 0,
+      });
+    }
+
+    let rafId = 0;
+    let lastTime = performance.now();
+    let burstTimer = 0;
+
+    const tick = (now: number) => {
+      const dt = Math.min((now - lastTime) / 1000, 0.05);
+      lastTime = now;
+      burstTimer += dt;
+
+      if (burstTimer >= 3.4) {
+        burstTimer = 0;
+        // Re-launch a festive burst by recycling oldest off-top/bottom pieces or keeping capped count
+        if (pieces.length < 150) {
+          spawnCannonBurst(34);
+        } else {
+          for (let i = 0; i < 34; i++) {
+            const p = pieces[i];
+            const fromLeft = i % 2 === 0;
+            const speed = 360 + Math.random() * 480;
+            const spread = fromLeft
+              ? -Math.PI * (0.2 + Math.random() * 0.28)
+              : -Math.PI * (0.52 + Math.random() * 0.28);
+            p.x = fromLeft ? width * 0.08 : width * 0.92;
+            p.y = height * 0.94;
+            p.vx = Math.cos(spread) * speed;
+            p.vy = Math.sin(spread) * speed;
+          }
+        }
+      }
+
+      ctx.clearRect(0, 0, width, height);
+
+      for (let i = 0; i < pieces.length; i++) {
+        const p = pieces[i];
+        p.vy += 520 * dt;
+        if (p.vy > 195) p.vy = 195;
+        p.vx *= Math.max(0, 1 - dt * 1.4);
+
+        p.tiltPhase += p.tiltSpeed * dt;
+        p.rot += p.vRot * dt;
+        p.x += (p.vx + Math.sin(p.tiltPhase) * 42) * dt;
+        p.y += p.vy * dt;
+
+        if (p.y > height + 24) {
+          p.x = Math.random() * width;
+          p.y = -18 - Math.random() * 60;
+          p.vx = (Math.random() - 0.5) * 45;
+          p.vy = 60 + Math.random() * 90;
+        }
+
+        ctx.save();
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.rot);
+        ctx.scale(1, Math.max(0.22, Math.abs(Math.cos(p.tiltPhase))));
+        ctx.fillStyle = p.color;
+        if (p.isCircle) {
+          ctx.beginPath();
+          ctx.arc(0, 0, p.w * 0.42, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          ctx.fillRect(-p.w * 0.5, -p.h * 0.5, p.w, p.h);
+        }
+        ctx.restore();
+      }
+
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', resize);
+    };
+  }, []);
+
+  return (
+    <canvas
+      ref={canvasRef}
+      className="fixed inset-0 pointer-events-none z-30"
+      aria-hidden="true"
+    />
+  );
+};
+
+export const FinalScoreboard: React.FC<FinalScoreboardProps> = React.memo(
+  ({ mode, match, playAgain, resetToMenu, onOpenFullReplay }) => {
+    const winner = determineMatchWinner(match.scorePlayer, match.scoreAI, mode);
+    const isHideAndSeek = mode === GameMode.HIDE_AND_SEEK;
+    const roundWinners = match.roundWinners ?? [];
+
+    useEffect(() => {
+      soundEffects.playVictoryFanfare({ winner });
+    }, [winner]);
+
+    const theme = useMemo(() => {
+      if (winner === 'player') {
+        return {
+          badge: isHideAndSeek ? '🏆 CAMPEÃO DA PARTIDA' : '🏆 PARKOUR COMPLETADO',
+          badgeClass: 'bg-blue-500/25 border-blue-400/60 text-blue-200',
+          title: 'VOCÊ VENCEU!',
+          titleClass: 'text-yellow-300',
+          bgStyle:
+            'radial-gradient(circle at 50% 48%, rgba(59, 130, 246, 0.34) 0%, rgba(15, 23, 42, 0.92) 55%, rgba(2, 6, 23, 0.97) 100%)',
+          haloColor: 'rgba(250, 204, 21, 0.24)',
+          rimLight: '#38bdf8',
+        };
+      }
+      if (winner === 'ai') {
+        return {
+          badge: '🤖 VITÓRIA DA IA',
+          badgeClass: 'bg-red-500/25 border-red-400/60 text-red-200',
+          title: 'A IA VENCEU!',
+          titleClass: 'text-red-400',
+          bgStyle:
+            'radial-gradient(circle at 50% 48%, rgba(239, 68, 68, 0.34) 0%, rgba(24, 10, 16, 0.92) 55%, rgba(9, 4, 8, 0.97) 100%)',
+          haloColor: 'rgba(248, 113, 113, 0.24)',
+          rimLight: '#fb7185',
+        };
+      }
+      return {
+        badge: '🤝 EMPATE ÉPICO',
+        badgeClass: 'bg-amber-500/25 border-amber-400/60 text-amber-200',
+        title: 'EMPATE!',
+        titleClass: 'text-amber-300',
+        bgStyle:
+          'radial-gradient(circle at 50% 48%, rgba(245, 158, 11, 0.3) 0%, rgba(17, 24, 39, 0.92) 55%, rgba(3, 7, 18, 0.97) 100%)',
+        haloColor: 'rgba(251, 191, 36, 0.24)',
+        rimLight: '#fbbf24',
+      };
+    }, [winner, isHideAndSeek]);
+
+    return (
+      <div
+        className="fixed inset-0 z-50 flex flex-col items-center justify-between text-white overflow-hidden select-none"
+        style={{ background: theme.bgStyle }}
+      >
+        {/* Full-screen foreground 2D confetti cannons */}
+        <ForegroundConfettiCanvas />
+
+        {/* Subtle golden celebratory spotlight behind the 3D character */}
+        <div
+          className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[340px] h-[340px] sm:w-[480px] sm:h-[480px] rounded-full blur-3xl z-0"
+          style={{ background: theme.haloColor }}
+        />
+
+        {/* TOP: Winner Headline + Compact Scoreboard Card */}
+        <div className="relative z-20 w-full max-w-lg px-3 pt-5 sm:pt-7 flex flex-col items-center text-center shrink-0">
+          <h2
+            className={`pixel-font text-3xl sm:text-5xl font-black tracking-wider uppercase leading-none mb-2.5 sm:mb-3.5 ${theme.titleClass}`}
+            style={{ textShadow: '0 4px 20px rgba(0, 0, 0, 0.75)' }}
+          >
+            {theme.title}
+          </h2>
+
+          {/* Scoreboard Pill */}
+          {isHideAndSeek ? (
+            <div className="w-full max-w-sm bg-black/55 backdrop-blur-md border border-white/15 rounded-2xl px-4 py-2.5 sm:px-5 sm:py-3 shadow-2xl">
+              <div className="flex items-center justify-between gap-3">
+                {/* Player Score */}
+                <div
+                  className={`flex-1 flex flex-col items-center rounded-xl py-1.5 px-2 border transition-all ${
+                    winner === 'player'
+                      ? 'bg-blue-500/25 border-yellow-400/70 shadow-lg'
+                      : 'bg-white/5 border-white/10'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 mb-0.5">
+                    <span className="w-2.5 h-2.5 rounded-sm bg-blue-500 inline-block shadow" />
+                    <span className="pixel-font text-[10px] sm:text-xs text-blue-300">VOCÊ</span>
+                    {winner === 'player' && <span className="text-xs">👑</span>}
+                  </div>
+                  <span className="pixel-font text-2xl sm:text-4xl text-white leading-none">
+                    {match.scorePlayer}
+                  </span>
+                </div>
+
+                <div className="pixel-font text-lg sm:text-2xl text-gray-400 font-bold">×</div>
+
+                {/* AI Score */}
+                <div
+                  className={`flex-1 flex flex-col items-center rounded-xl py-1.5 px-2 border transition-all ${
+                    winner === 'ai'
+                      ? 'bg-red-500/25 border-yellow-400/70 shadow-lg'
+                      : 'bg-white/5 border-white/10'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 mb-0.5">
+                    {winner === 'ai' && <span className="text-xs">👑</span>}
+                    <span className="pixel-font text-[10px] sm:text-xs text-red-300">IA</span>
+                    <span className="w-2.5 h-2.5 rounded-sm bg-red-500 inline-block shadow" />
+                  </div>
+                  <span className="pixel-font text-2xl sm:text-4xl text-white leading-none">
+                    {match.scoreAI}
+                  </span>
+                </div>
+              </div>
+
+              {/* Overtime callout when tiebreak rounds were played */}
+              {roundWinners.length > BASE_MAX_ROUNDS && (
+                <div className="mt-2 pixel-font text-[9px] sm:text-[10px] text-amber-300 tracking-wide">
+                  ⚡ PRORROGAÇÃO ({roundWinners.length} RODADAS)
+                </div>
+              )}
+
+              {/* Compact per-round replay buttons (color-coded by winner) */}
+              {roundWinners.length > 0 && (
+                <div className="flex flex-wrap items-center justify-center gap-1.5 mt-2.5 pt-2 border-t border-white/10 max-h-16 overflow-y-auto">
+                  {onOpenFullReplay && (
+                    <span className="pixel-font text-[9px] text-cyan-300/90 mr-0.5">🎬</span>
+                  )}
+                  {roundWinners.map((rw, idx) => {
+                    const isOtRound = idx >= BASE_MAX_ROUNDS;
+                    const roundNum = idx + 1;
+                    const badgeClasses = `pixel-font text-[10px] sm:text-[11px] px-2.5 py-1 rounded-md border transition-all ${
+                      rw === 'player'
+                        ? 'bg-blue-500/25 border-blue-400/60 text-blue-200 hover:bg-blue-500/40'
+                        : 'bg-red-500/25 border-red-400/60 text-red-200 hover:bg-red-500/40'
+                    }`;
+                    if (onOpenFullReplay) {
+                      return (
+                        <button
+                          key={idx}
+                          type="button"
+                          onClick={() => onOpenFullReplay(roundNum)}
+                          title={`Ver replay do Round ${roundNum}`}
+                          className={`${badgeClasses} active:scale-95 cursor-pointer`}
+                        >
+                          {isOtRound ? '⚡' : ''}R{roundNum}
+                        </button>
+                      );
+                    }
+                    return (
+                      <span key={idx} className={badgeClasses}>
+                        {isOtRound ? '⚡' : ''}R{roundNum}
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="bg-black/55 backdrop-blur-md border border-white/15 rounded-2xl px-6 py-2.5 shadow-2xl">
+              <div className="pixel-font text-sm sm:text-base text-yellow-300">
+                PONTUAÇÃO FINAL: {match.scorePlayer}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* CENTER: Big 3D Jumping & Celebrating Voxel Character Stage */}
+        <div className="relative z-10 flex-1 w-full min-h-[240px] flex items-center justify-center">
+          <Canvas
+            shadows
+            dpr={[1, 2]}
+            camera={{ position: [0, 3.05, 9.2], fov: 40, near: 0.1, far: 100 }}
+            gl={{ alpha: true, antialias: true, powerPreference: 'high-performance' }}
+            style={{ width: '100%', height: '100%', pointerEvents: 'none' }}
+          >
+            <ResponsiveVictoryCamera isTie={winner === 'tie'} />
+
+            {/* Festive Studio Lighting */}
+            <ambientLight intensity={0.78} />
+            <hemisphereLight args={['#e0f2fe', '#1e293b', 0.65]} />
+            <directionalLight position={[5, 11, 8]} intensity={1.45} castShadow />
+            <directionalLight position={[-6, 6, -5]} intensity={0.9} color={theme.rimLight} />
+            <pointLight position={[0, 1.8, 3.8]} intensity={0.75} color="#fde047" />
+
+            {/* Pedestal */}
+            <CelebrationPedestal winner={winner} />
+
+            {/* Big Celebrating Character(s) */}
+            {winner === 'player' && (
+              <CelebratingVoxelCharacter color={PLAYER_COLOR} showCrown />
+            )}
+            {winner === 'ai' && (
+              <CelebratingVoxelCharacter color={AI_COLOR} showCrown />
+            )}
+            {winner === 'tie' && (
+              <>
+                <CelebratingVoxelCharacter
+                  color={PLAYER_COLOR}
+                  positionX={-1.65}
+                  phaseOffset={0}
+                  facingAngle={0.22}
+                  showCrown
+                />
+                <CelebratingVoxelCharacter
+                  color={AI_COLOR}
+                  positionX={1.65}
+                  phaseOffset={0.48}
+                  facingAngle={-0.22}
+                  showCrown
+                />
+              </>
+            )}
+
+            {/* 3D Tumbling Voxel Confetti */}
+            <Confetti3D />
+          </Canvas>
+        </div>
+
+        {/* BOTTOM: Action Buttons */}
+        <div className="relative z-20 w-full max-w-md px-4 pb-5 sm:pb-7 flex flex-col items-center gap-2.5 shrink-0">
+          <button
+            onClick={playAgain}
+            className="pixel-font text-xs sm:text-base bg-yellow-500 hover:bg-yellow-400 active:scale-95 text-black px-8 py-3 sm:px-10 sm:py-3.5 rounded-xl border-b-4 border-yellow-700 shadow-xl transition-all"
+          >
+            JOGAR NOVAMENTE
+          </button>
+          <button
+            onClick={resetToMenu}
+            className="pixel-font text-[10px] sm:text-xs text-gray-300 hover:text-white transition-colors py-1"
+          >
+            VOLTAR AO MENU
+          </button>
+        </div>
+      </div>
+    );
+  },
+);

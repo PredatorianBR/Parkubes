@@ -3,6 +3,7 @@ import { create } from 'zustand';
 const DEV_SETTINGS_STORAGE_KEY = 'parkubes_devtools_settings';
 
 export interface DevSettings {
+  showDevTools: boolean;
   showPerf: boolean;
   perfPosition: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
   ambientIntensity: number;
@@ -14,6 +15,7 @@ export interface DevSettings {
   showPerfMonitor: boolean;
   cameraZoom: number;
   cameraFollow: boolean;
+  freeCamera: boolean;
   showGrid: boolean;
   showCollision: boolean;
   showOcclusion: boolean;
@@ -28,7 +30,8 @@ export interface DevSettings {
 }
 
 export const DEFAULT_DEV_SETTINGS: DevSettings = {
-  showPerf: true,
+  showDevTools: false,
+  showPerf: false,
   perfPosition: 'bottom-left',
   ambientIntensity: 0.4,
   sunIntensity: 2.0,
@@ -36,36 +39,42 @@ export const DEFAULT_DEV_SETTINGS: DevSettings = {
   sunElevation: 55,
   shadowsEnabled: true,
   fogDensity: 0.005,
-  showPerfMonitor: true,
+  showPerfMonitor: false,
   cameraZoom: 15,
-  cameraFollow: false,
-  showGrid: true,
+  cameraFollow: true,
+  freeCamera: false,
+  showGrid: false,
   showCollision: false,
   showOcclusion: false,
-  showAIPath: true,
+  showAIPath: false,
   alwaysShowAI: false,
   showWireframe: true,
   addDestinationMode: false,
-  godMode: true,
-  freezeTimer: true,
+  godMode: false,
+  freezeTimer: false,
   devToolsWidth: 380,
   devToolsOpacity: 1.0,
 };
 
+function getInitialDefaultDevSettings(): DevSettings {
+  return { ...DEFAULT_DEV_SETTINGS };
+}
+
 function loadDevSettings(): DevSettings {
+  const defaults = getInitialDefaultDevSettings();
   try {
     if (typeof window === 'undefined' || !window.localStorage) {
-      return { ...DEFAULT_DEV_SETTINGS };
+      return defaults;
     }
     const raw = window.localStorage.getItem(DEV_SETTINGS_STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_DEV_SETTINGS };
+    if (!raw) return defaults;
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') {
-      return { ...DEFAULT_DEV_SETTINGS };
+      return defaults;
     }
 
     const record = parsed as Record<string, unknown>;
-    const merged: DevSettings = { ...DEFAULT_DEV_SETTINGS };
+    const merged: DevSettings = { ...defaults };
     for (const key of Object.keys(DEFAULT_DEV_SETTINGS) as (keyof DevSettings)[]) {
       const value = record[key];
       const defaultValue = DEFAULT_DEV_SETTINGS[key];
@@ -75,7 +84,7 @@ function loadDevSettings(): DevSettings {
     }
     return merged;
   } catch {
-    return { ...DEFAULT_DEV_SETTINGS };
+    return defaults;
   }
 }
 
@@ -93,6 +102,7 @@ interface GameStoreState {
   devSettings: DevSettings;
   setDevSettings: (settings: Partial<DevSettings>) => void;
   togglePerf: () => void;
+  toggleDevTools: () => void;
 
   // Sound / Audio settings
   soundEnabled: boolean;
@@ -124,6 +134,15 @@ export const useGameStore = create<GameStoreState>((set) => ({
       const nextDevSettings = {
         ...state.devSettings,
         showPerf: !state.devSettings.showPerf,
+      };
+      saveDevSettings(nextDevSettings);
+      return { devSettings: nextDevSettings };
+    }),
+  toggleDevTools: () =>
+    set((state) => {
+      const nextDevSettings = {
+        ...state.devSettings,
+        showDevTools: !state.devSettings.showDevTools,
       };
       saveDevSettings(nextDevSettings);
       return { devSettings: nextDevSettings };

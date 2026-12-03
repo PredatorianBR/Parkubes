@@ -9,6 +9,7 @@ export default defineConfig(({ mode }) => {
     server: {
       port: 3000,
       host: '0.0.0.0',
+      allowedHosts: true,
     },
     plugins: [
       react(),
@@ -46,7 +47,39 @@ export default defineConfig(({ mode }) => {
     resolve: {
       alias: {
         '@': path.resolve(__dirname, './src'),
-      }
-    }
+      },
+    },
+    build: {
+      chunkSizeWarningLimit: 750,
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (!id.includes('node_modules')) return undefined;
+            if (id.includes('/three/')) return 'vendor-three';
+            if (
+              id.includes('@react-three/') ||
+              id.includes('three-stdlib') ||
+              id.includes('troika-') ||
+              id.includes('maath') ||
+              id.includes('camera-controls')
+            ) {
+              return 'vendor-r3f';
+            }
+            if (id.includes('/leva/') || id.includes('r3f-perf')) {
+              return 'vendor-devtools';
+            }
+            if (
+              id.includes('/react/') ||
+              id.includes('/react-dom/') ||
+              id.includes('/scheduler/') ||
+              id.includes('/zustand/')
+            ) {
+              return 'vendor-react';
+            }
+            return undefined;
+          },
+        },
+      },
+    },
   };
 });

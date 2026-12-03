@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useEffect, useMemo } from 'react';
 import * as THREE from 'three';
+import { buildMergedBoxesGeometry, TransformedBoxSpec } from '../../utils/geometryBatch';
 
 /**
  * Vertical Ladder component for building walls.
@@ -10,39 +11,55 @@ export const Ladder: React.FC<{
   position: [number, number, number];
   rotation: [number, number, number];
   height: number;
-}> = ({ position, rotation, height }) => {
+}> = React.memo(({ position, rotation, height }) => {
   const railColor = '#5a3d1e'; // Dark wood brown
   const rungColor = '#8b6a3e'; // Lighter wood brown
 
-  // Dimensions (in half-scale since parent group has scale=[2,2,2])
-  const railWidth = 0.08; // Thicker rails
-  const railDepth = 0.08; // Deeper rails
-  const rungWidth = 0.5; // horizontal span between rails
-  const rungHeight = 0.06; // Thicker rungs
-  const rungDepth = 0.09; // Deeper rungs
-  const rungSpacing = 0.28; // vertical distance between rungs
-  const halfHeight = height / 2 / 2; // divide by 2 for parent scale
+  const { railsGeometry, rungsGeometry } = useMemo(() => {
+    // Dimensions (in half-scale since parent group has scale=[2,2,2])
+    const railWidth = 0.08;
+    const railDepth = 0.08;
+    const rungWidth = 0.5;
+    const rungHeight = 0.06;
+    const rungDepth = 0.09;
+    const rungSpacing = 0.28;
+    const halfHeight = height / 2 / 2; // divide by 2 for parent scale
 
-  const numRungs = Math.max(2, Math.floor(height / (rungSpacing * 2)));
+    const numRungs = Math.max(2, Math.floor(height / (rungSpacing * 2)));
 
-  const rungs: number[] = [];
-  for (let i = 0; i < numRungs; i++) {
-    // Evenly distribute rungs from bottom to top
-    const t = (i + 0.5) / numRungs;
-    const y = -halfHeight + t * (halfHeight * 2);
-    rungs.push(y);
-  }
+    const railsGeom = buildMergedBoxesGeometry([
+      { lx: -rungWidth / 2, ly: 0, lz: 0, sx: railWidth, sy: halfHeight * 2, sz: railDepth },
+      { lx: rungWidth / 2, ly: 0, lz: 0, sx: railWidth, sy: halfHeight * 2, sz: railDepth },
+    ]);
 
-  const railMaterial = React.useMemo(
+    const rungSpecs: TransformedBoxSpec[] = [];
+    for (let i = 0; i < numRungs; i++) {
+      const t = (i + 0.5) / numRungs;
+      const y = -halfHeight + t * (halfHeight * 2);
+      rungSpecs.push({ lx: 0, ly: y, lz: 0, sx: rungWidth, sy: rungHeight, sz: rungDepth });
+    }
+    const rungsGeom = buildMergedBoxesGeometry(rungSpecs);
+
+    return { railsGeometry: railsGeom, rungsGeometry: rungsGeom };
+  }, [height]);
+
+  const railMaterial = useMemo(
     () => new THREE.MeshStandardMaterial({ color: railColor, roughness: 0.9 }),
     [railColor],
   );
-  const rungMaterial = React.useMemo(
+  const rungMaterial = useMemo(
     () => new THREE.MeshStandardMaterial({ color: rungColor, roughness: 0.85 }),
     [rungColor],
   );
 
-  React.useEffect(() => {
+  useEffect(() => {
+    return () => {
+      railsGeometry.dispose();
+      rungsGeometry.dispose();
+    };
+  }, [railsGeometry, rungsGeometry]);
+
+  useEffect(() => {
     return () => {
       railMaterial.dispose();
       rungMaterial.dispose();
@@ -56,30 +73,20 @@ export const Ladder: React.FC<{
       scale={[2, 2, 2]}
       userData={{ ignoreRaycast: true, type: 'ladder' }}
     >
-      {/* Left Rail */}
       <mesh
-        position={[-rungWidth / 2, 0, 0]}
+        geometry={railsGeometry}
+        material={railMaterial}
         castShadow
         receiveShadow
         userData={{ type: 'ladder' }}
-      >
-        <boxGeometry args={[railWidth, halfHeight * 2, railDepth]} />
-        <primitive object={railMaterial} attach="material" />
-      </mesh>
-
-      {/* Right Rail */}
-      <mesh position={[rungWidth / 2, 0, 0]} castShadow receiveShadow userData={{ type: 'ladder' }}>
-        <boxGeometry args={[railWidth, halfHeight * 2, railDepth]} />
-        <primitive object={railMaterial} attach="material" />
-      </mesh>
-
-      {/* Rungs */}
-      {rungs.map((y, i) => (
-        <mesh key={i} position={[0, y, 0]} castShadow receiveShadow userData={{ type: 'ladder' }}>
-          <boxGeometry args={[rungWidth, rungHeight, rungDepth]} />
-          <primitive object={rungMaterial} attach="material" />
-        </mesh>
-      ))}
+      />
+      <mesh
+        geometry={rungsGeometry}
+        material={rungMaterial}
+        castShadow
+        receiveShadow
+        userData={{ type: 'ladder' }}
+      />
     </group>
   );
-};
+});

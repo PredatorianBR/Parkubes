@@ -8,7 +8,7 @@ export const JUMP_FORCE = 18.0;
 export const CLIMB_SPEED = 10.0;
 export const MOVE_SPEED_BASE = 10.0;
 export const ROLL_SPEED_MULT = 1.3;
-export const CLIMB_THRESHOLD = 0.6;
+export const CLIMB_THRESHOLD = 1.85;
 export const MAX_CLIMB_HEIGHT = 1000.0;
 export const LADDER_CLIMB_SPEED = 8.0;
 export const PLAYER_HEIGHT = 4.0;
@@ -82,7 +82,7 @@ export interface CollisionBox {
 
 // --- SPATIAL HASH GRID ---
 const CELL_SIZE = 4; // Each spatial cell covers 4x4 world units (XZ)
-const staticQuerySet = new Set<CollisionBox>();
+const HALF_CELL_SIZE = CELL_SIZE * 0.5;
 const scratchMoveDir = new THREE.Vector3();
 
 const WATER_CHECK_POINTS: readonly [number, number][] = [
@@ -103,24 +103,45 @@ const EDGE_CHECK_DIRS: readonly [number, number][] = Array.from({ length: 8 }, (
 });
 
 export class SpatialHashGrid {
-  private cells: Map<number, CollisionBox[]> = new Map();
+  private cells: Map<number, number[]> = new Map();
+  private boxes: CollisionBox[] = [];
+  private stamps: Int32Array = new Int32Array(256);
+  private currentStamp = 0;
   private worldHalf: number;
-  private gridW: number;
 
   constructor(worldSize: number) {
     this.worldHalf = Math.floor(worldSize / 2);
-    this.gridW = Math.ceil(worldSize / CELL_SIZE) + 1;
   }
 
   private key(cx: number, cz: number): number {
-    return cx * 10000 + cz; // fast key for reasonable world sizes
+    return ((cx + 32768) << 16) | ((cz + 32768) & 0xffff);
+  }
+
+  private nextStamp(): number {
+    this.currentStamp++;
+    if (this.currentStamp >= 0x7fffffff) {
+      this.stamps.fill(0);
+      this.currentStamp = 1;
+    }
+    return this.currentStamp;
   }
 
   clear() {
     this.cells.clear();
+    this.boxes.length = 0;
+    this.currentStamp = 0;
+    this.stamps.fill(0);
   }
 
   insert(box: CollisionBox) {
+    const idx = this.boxes.length;
+    this.boxes.push(box);
+    if (idx >= this.stamps.length) {
+      const next = new Int32Array(this.stamps.length * 2);
+      next.set(this.stamps);
+      this.stamps = next;
+    }
+
     const x0 = Math.floor((box.minX + this.worldHalf) / CELL_SIZE);
     const x1 = Math.floor((box.maxX + this.worldHalf) / CELL_SIZE);
     const z0 = Math.floor((box.minZ + this.worldHalf) / CELL_SIZE);
@@ -133,52 +154,49 @@ export class SpatialHashGrid {
           list = [];
           this.cells.set(k, list);
         }
-        list.push(box);
+        list.push(idx);
       }
     }
   }
 
-  /** Return all boxes that could overlap with a sphere of given radius around (x,z) */
-  query(x: number, z: number, radius: number): CollisionBox[] {
+  /** Zero-allocation query writing overlapping boxes into caller-supplied `out` array */
+  queryInto(x: number, z: number, radius: number, out: CollisionBox[]): number {
+    out.length = 0;
     const r = radius + 0.5; // small margin
     const x0 = Math.floor((x - r + this.worldHalf) / CELL_SIZE);
     const x1 = Math.floor((x + r + this.worldHalf) / CELL_SIZE);
     const z0 = Math.floor((z - r + this.worldHalf) / CELL_SIZE);
     const z1 = Math.floor((z + r + this.worldHalf) / CELL_SIZE);
-    staticQuerySet.clear();
-    const result: CollisionBox[] = [];
+    const stamp = this.nextStamp();
+    const stamps = this.stamps;
+    const boxes = this.boxes;
+
     for (let cx = x0; cx <= x1; cx++) {
       for (let cz = z0; cz <= z1; cz++) {
         const list = this.cells.get(this.key(cx, cz));
         if (!list) continue;
         for (let i = 0; i < list.length; i++) {
-          const box = list[i];
-          if (!staticQuerySet.has(box)) {
-            staticQuerySet.add(box);
-            result.push(box);
+          const idx = list[i];
+          if (stamps[idx] !== stamp) {
+            stamps[idx] = stamp;
+            out.push(boxes[idx]);
           }
         }
       }
     }
-    staticQuerySet.clear();
+    return out.length;
+  }
+
+  /** Return all boxes that could overlap with a sphere of given radius around (x,z) */
+  query(x: number, z: number, radius: number): CollisionBox[] {
+    const result: CollisionBox[] = [];
+    this.queryInto(x, z, radius, result);
     return result;
   }
 
   /** Return all boxes stored in the grid (for debug visualization) */
   getAllBoxes(): CollisionBox[] {
-    staticQuerySet.clear();
-    const result: CollisionBox[] = [];
-    this.cells.forEach((list) => {
-      for (let i = 0; i < list.length; i++) {
-        const box = list[i];
-        if (!staticQuerySet.has(box)) {
-          staticQuerySet.add(box);
-          result.push(box);
-        }
-      }
-    });
-    staticQuerySet.clear();
-    return result;
+    return this.boxes.slice();
   }
 
   /** Zero-allocation lookup for the highest box top at (x, z) with top <= maxTopY */
@@ -188,9 +206,10 @@ export class SpatialHashGrid {
     const list = this.cells.get(this.key(cx, cz));
     if (!list) return -Infinity;
 
+    const boxes = this.boxes;
     let bestGround = -Infinity;
     for (let i = 0; i < list.length; i++) {
-      const box = list[i];
+      const box = boxes[list[i]];
       if (x < box.minX || x > box.maxX || z < box.minZ || z > box.maxZ) continue;
       if (box.maxY <= maxTopY && box.maxY > bestGround) {
         bestGround = box.maxY;
@@ -206,9 +225,10 @@ export class SpatialHashGrid {
     const list = this.cells.get(this.key(cx, cz));
     if (!list) return Infinity;
 
+    const boxes = this.boxes;
     let ceiling = Infinity;
     for (let i = 0; i < list.length; i++) {
-      const box = list[i];
+      const box = boxes[list[i]];
       if (x < box.minX || x > box.maxX || z < box.minZ || z > box.maxZ) continue;
       if (box.minY > minBottomY && box.minY < ceiling) {
         ceiling = box.minY;
@@ -217,7 +237,7 @@ export class SpatialHashGrid {
     return ceiling;
   }
 
-  /** Zero-allocation 3D line-of-sight check across spatial cells overlapped by segment AABB */
+  /** Zero-allocation 3D line-of-sight check across spatial cells along the segment corridor */
   hasLineOfSight3D(
     x1: number,
     y1: number,
@@ -227,22 +247,47 @@ export class SpatialHashGrid {
     z2: number,
     margin: number = 0.05,
   ): boolean {
-    const segMinX = Math.min(x1, x2) - margin;
-    const segMaxX = Math.max(x1, x2) + margin;
-    const segMinZ = Math.min(z1, z2) - margin;
-    const segMaxZ = Math.max(z1, z2) + margin;
+    const segMinX = (x1 < x2 ? x1 : x2) - margin;
+    const segMaxX = (x1 > x2 ? x1 : x2) + margin;
+    const segMinY = y1 < y2 ? y1 : y2;
+    const segMaxY = y1 > y2 ? y1 : y2;
+    const segMinZ = (z1 < z2 ? z1 : z2) - margin;
+    const segMaxZ = (z1 > z2 ? z1 : z2) + margin;
 
     const x0 = Math.floor((segMinX + this.worldHalf) / CELL_SIZE);
     const x1c = Math.floor((segMaxX + this.worldHalf) / CELL_SIZE);
     const z0 = Math.floor((segMinZ + this.worldHalf) / CELL_SIZE);
     const z1c = Math.floor((segMaxZ + this.worldHalf) / CELL_SIZE);
 
+    const dx = x2 - x1;
+    const dz = z2 - z1;
+    const useCorridorFilter = x1c - x0 > 1 && z1c - z0 > 1;
+    const lineBound = (HALF_CELL_SIZE + margin) * (Math.abs(dx) + Math.abs(dz)) + 1e-5;
+    const worldHalf = this.worldHalf;
+
+    const stamp = this.nextStamp();
+    const stamps = this.stamps;
+    const boxes = this.boxes;
+
     for (let cx = x0; cx <= x1c; cx++) {
+      const ccx = (cx + 0.5) * CELL_SIZE - worldHalf;
+      const dxTerm = (ccx - x1) * dz;
       for (let cz = z0; cz <= z1c; cz++) {
+        if (useCorridorFilter) {
+          const ccz = (cz + 0.5) * CELL_SIZE - worldHalf;
+          if (Math.abs(dxTerm - (ccz - z1) * dx) > lineBound) continue;
+        }
+
         const list = this.cells.get(this.key(cx, cz));
         if (!list) continue;
         for (let i = 0; i < list.length; i++) {
-          if (segmentIntersectsAABB3D(x1, y1, z1, x2, y2, z2, list[i], margin)) {
+          const idx = list[i];
+          if (stamps[idx] === stamp) continue;
+          stamps[idx] = stamp;
+
+          const box = boxes[idx];
+          if (box.maxY < segMinY || box.minY > segMaxY) continue;
+          if (segmentIntersectsAABB3D(x1, y1, z1, x2, y2, z2, box, margin)) {
             return false;
           }
         }
@@ -265,6 +310,9 @@ export class SpatialHashGrid {
     const z0 = Math.floor((targetZ - r + this.worldHalf) / CELL_SIZE);
     const z1 = Math.floor((targetZ + r + this.worldHalf) / CELL_SIZE);
     const radSq = radius * radius;
+    const stamp = this.nextStamp();
+    const stamps = this.stamps;
+    const boxes = this.boxes;
 
     let wallTopHeight = -Infinity;
     for (let cx = x0; cx <= x1; cx++) {
@@ -272,7 +320,11 @@ export class SpatialHashGrid {
         const list = this.cells.get(this.key(cx, cz));
         if (!list) continue;
         for (let i = 0; i < list.length; i++) {
-          const box = list[i];
+          const idx = list[i];
+          if (stamps[idx] === stamp) continue;
+          stamps[idx] = stamp;
+
+          const box = boxes[idx];
           if (feetY + CLIMB_THRESHOLD >= box.maxY || feetY + PLAYER_HEIGHT <= box.minY) continue;
           const cX = Math.max(box.minX, Math.min(targetX, box.maxX));
           const cZ = Math.max(box.minZ, Math.min(targetZ, box.maxZ));
@@ -300,13 +352,20 @@ export class SpatialHashGrid {
     const z0 = Math.floor((z - r + this.worldHalf) / CELL_SIZE);
     const z1 = Math.floor((z + r + this.worldHalf) / CELL_SIZE);
     const radSq = checkRadius * checkRadius;
+    const stamp = this.nextStamp();
+    const stamps = this.stamps;
+    const boxes = this.boxes;
 
     for (let cx = x0; cx <= x1; cx++) {
       for (let cz = z0; cz <= z1; cz++) {
         const list = this.cells.get(this.key(cx, cz));
         if (!list) continue;
         for (let i = 0; i < list.length; i++) {
-          const box = list[i];
+          const idx = list[i];
+          if (stamps[idx] === stamp) continue;
+          stamps[idx] = stamp;
+
+          const box = boxes[idx];
           if (y + 0.1 < box.maxY && y + PLAYER_HEIGHT > box.minY) {
             const closeX = Math.max(box.minX, Math.min(x, box.maxX));
             const closeZ = Math.max(box.minZ, Math.min(z, box.maxZ));
@@ -332,6 +391,9 @@ export class SpatialHashGrid {
     const radSq = radius * radius;
     const feetY = pos.y;
     const headY = pos.y + PLAYER_HEIGHT;
+    const stamp = this.nextStamp();
+    const stamps = this.stamps;
+    const boxes = this.boxes;
     let pushed = false;
 
     for (let cx = x0; cx <= x1; cx++) {
@@ -339,7 +401,11 @@ export class SpatialHashGrid {
         const list = this.cells.get(this.key(cx, cz));
         if (!list) continue;
         for (let i = 0; i < list.length; i++) {
-          const box = list[i];
+          const idx = list[i];
+          if (stamps[idx] === stamp) continue;
+          stamps[idx] = stamp;
+
+          const box = boxes[idx];
           if (feetY >= box.maxY - 2.0 || headY <= box.minY) continue;
 
           const closeX = Math.max(box.minX, Math.min(pos.x, box.maxX));
@@ -663,7 +729,7 @@ const resolveWallCollisions = (
 
 // --- PHYSICS ENGINE ---
 
-interface PhysicsState {
+export interface EntityPhysicsState {
   pos: THREE.Vector3;
   vel: THREE.Vector3;
   isGrounded: boolean;
@@ -674,6 +740,7 @@ interface PhysicsState {
   stumbleTimer: number;
   stumbleVel: THREE.Vector3;
   airTimeHigh: number;
+  lastFallDistance?: number;
   lastDir: THREE.Vector2;
   noiseLevel: number;
   isClimbing: boolean;
@@ -689,7 +756,7 @@ interface PhysicsState {
   isInWater?: boolean;
 }
 
-interface PhysicsInput {
+export interface PhysicsInput {
   dt: number;
   moveDir: THREE.Vector3;
   actions: {
@@ -725,9 +792,15 @@ interface PhysicsInput {
   };
 }
 
-export const updateEntityPhysics = (current: PhysicsState, input: PhysicsInput): PhysicsState => {
+export const updateEntityPhysics = (
+  current: EntityPhysicsState,
+  input: PhysicsInput,
+): EntityPhysicsState => {
   const next = current; // Mutate current state directly to avoid GC allocations
+  const startPosX = current.pos.x;
+  const startPosZ = current.pos.z;
   next.noiseLevel = NOISE_IDLE;
+  next.lastFallDistance = 0;
   const wasWallClimbing = current.isWallClimbing;
   // Reset wall climbing state each frame; it will be re-set if a ledge is actively being scaled
   next.isWallClimbing = false;
@@ -849,7 +922,7 @@ export const updateEntityPhysics = (current: PhysicsState, input: PhysicsInput):
       next.airTimeHigh = next.pos.y;
     } else {
       // Variable jump height: if moving upwards and jump key is released, apply increased gravity multiplier
-      const gravityMultiplier = (next.vel.y > 0 && !actions.jump) ? 3.0 : 1.0;
+      const gravityMultiplier = next.vel.y > 0 && !actions.jump ? 3.0 : 1.0;
       next.vel.y -= GRAVITY * gravityMultiplier * dt;
       next.airTimeHigh = Math.max(next.airTimeHigh, next.pos.y);
     }
@@ -874,10 +947,11 @@ export const updateEntityPhysics = (current: PhysicsState, input: PhysicsInput):
     const py = next.pos.y;
     const pz = next.pos.z;
 
-    for (const zone of world.ladderZones) {
+    for (let i = 0; i < world.ladderZones.length; i++) {
+      const zone = world.ladderZones[i];
       // XZ containment check
       if (px < zone.minX || px > zone.maxX || pz < zone.minZ || pz > zone.maxZ) continue;
-      
+
       // Do not attach to ladder if entity is grounded on top of the roof (unless pressing ladderDown)
       const isGroundedOnRoof = next.isGrounded && py >= zone.maxY - 0.2 && !actions.ladderDown;
       if (!isGroundedOnRoof && py >= zone.minY - 1.0 && py <= zone.maxY + 2.0) {
@@ -894,14 +968,13 @@ export const updateEntityPhysics = (current: PhysicsState, input: PhysicsInput):
 
   const alreadyOnLadder = current.isClimbing || current.isLadderHanging || current.isLadderSliding;
 
-  // Jump — suppress if player is grabbing a ladder (SPACE to grab instead of jump)
+  // Jump — suppress if player is grabbing a ladder (SPACE to grab instead of jump) or inside water
   const suppressJumpForLadder = onLadder && actions.grabLadder && !alreadyOnLadder;
   const canJumpSurface = next.isGrounded || (!!actions.allowCoyoteJump && next.vel.y <= 0.5);
-  if (actions.jump && canJumpSurface && !next.isRolling && !suppressJumpForLadder) {
+  if (actions.jump && canJumpSurface && !next.isRolling && !suppressJumpForLadder && !isInWater) {
     if (next.pos.y + PLAYER_HEIGHT + 0.5 < ceilingH) {
       if (next.stamina >= STAMINA_JUMP_COST) {
-        // Dampened jump in water
-        const jumpForce = isInWater ? JUMP_FORCE * WATER_JUMP_DAMPING : JUMP_FORCE;
+        const jumpForce = JUMP_FORCE;
 
         // Align jump trajectory immediately with input direction (or clear lastDir if stationary)
         if (moveDir.lengthSq() >= 0.01) {
@@ -928,8 +1001,6 @@ export const updateEntityPhysics = (current: PhysicsState, input: PhysicsInput):
     next.isNearLadder = true;
     next.ladderFaceAngle = matchedLadderAngle;
 
-    const alreadyOnLadder = current.isClimbing || current.isLadderHanging || current.isLadderSliding;
-
     // Release / Jump off climbable surface
     if (alreadyOnLadder && !actions.grabLadder) {
       if (actions.jump) {
@@ -950,32 +1021,39 @@ export const updateEntityPhysics = (current: PhysicsState, input: PhysicsInput):
     } else {
       // Climbable surface movement intent: To mount a ladder when not on it, explicit grab (actions.grabLadder) via JUMP is strictly required
       const canMount = alreadyOnLadder || actions.grabLadder;
-      const isMovingUp = canMount && next.stamina > 0 && (actions.grabLadder || (alreadyOnLadder && (actions.ladderUp || moveDir.lengthSq() > 0.1))) && !actions.ladderDown;
+      const isMovingUp =
+        canMount &&
+        next.stamina > 0 &&
+        (actions.grabLadder || (alreadyOnLadder && (actions.ladderUp || moveDir.lengthSq() > 0.1))) &&
+        !actions.ladderDown;
       const isMovingDown = canMount && actions.ladderDown && next.pos.y > ladderMinY + 0.1;
 
-      // TOP DISMOUNT: entity reaches top ledge of climbable surface
-      // Automatically step onto roof if near top (>= ladderMaxY - 0.6) to prevent getting stuck
-      if (next.pos.y >= ladderMaxY - 0.6) {
-        next.pos.y = Math.min(ladderMaxY + 0.15, next.pos.y + 8.0 * dt);
+      // TOP DISMOUNT: entity reaches top ledge while climbing up (must NOT trigger when descending from roof)
+      if (
+        canMount &&
+        !isMovingDown &&
+        (isMovingUp || alreadyOnLadder) &&
+        next.pos.y >= ladderMaxY - 0.6
+      ) {
+        next.pos.y = Math.min(ladderMaxY + 0.35, next.pos.y + 8.0 * dt);
         const dirX = Math.sin(matchedLadderAngle);
         const dirZ = Math.cos(matchedLadderAngle);
         next.pos.x += dirX * 5.0 * dt;
         next.pos.z += dirZ * 5.0 * dt;
+        next.vel.y = 0;
 
-        if (next.pos.y >= ladderMaxY - 0.15) {
-          const roofH = getTerrainHeight(
-            next.pos.x,
-            next.pos.z,
-            next.pos.y,
-            cGrid,
-            world.bGrid,
-            world.wGrid,
-            world.size,
-            2.0,
-          );
-          if (roofH > ladderMinY) {
-            next.pos.y = Math.max(ladderMaxY, roofH);
-          }
+        const roofH = getTerrainHeight(
+          next.pos.x,
+          next.pos.z,
+          next.pos.y + 0.5,
+          cGrid,
+          world.bGrid,
+          world.wGrid,
+          world.size,
+          2.0,
+        );
+        if (next.pos.y >= ladderMaxY - 0.15 && roofH > ladderMinY + 0.5) {
+          next.pos.y = Math.max(ladderMaxY, roofH);
           next.isClimbing = false;
           next.isLadderHanging = false;
           next.isLadderMounting = false;
@@ -983,6 +1061,8 @@ export const updateEntityPhysics = (current: PhysicsState, input: PhysicsInput):
           next.isGrounded = true;
         } else {
           next.isClimbing = true;
+          next.isLadderHanging = false;
+          next.isLadderSliding = false;
           next.isGrounded = false;
         }
       } else if (isMovingUp && next.pos.y < ladderMaxY - 0.1) {
@@ -1000,19 +1080,23 @@ export const updateEntityPhysics = (current: PhysicsState, input: PhysicsInput):
         next.pos.x += (railX - next.pos.x) * alignSpeed;
         next.pos.z += (railZ - next.pos.z) * alignSpeed;
       } else if (isMovingDown) {
-        // Slide / climb down climbable surface smoothly
+        // Slide / climb down climbable surface smoothly (including mounting from roof edge)
+        const startingFromRoof = next.pos.y >= ladderMaxY - 0.3;
+        const alignRate = startingFromRoof ? 14.0 : 8.0;
+        const alignSpeed = Math.min(1.0, alignRate * dt);
+        next.pos.x += (railX - next.pos.x) * alignSpeed;
+        next.pos.z += (railZ - next.pos.z) * alignSpeed;
+
         next.vel.y = -10.0;
         next.isClimbing = false;
         next.isLadderSliding = true;
         next.isLadderHanging = false;
+        next.isLadderMounting = startingFromRoof;
         next.isGrounded = false;
-
-        const alignSpeed = Math.min(1.0, 8.0 * dt);
-        next.pos.x += (railX - next.pos.x) * alignSpeed;
-        next.pos.z += (railZ - next.pos.z) * alignSpeed;
 
         if (next.pos.y <= ladderMinY + 0.2) {
           next.isLadderSliding = false;
+          next.isLadderMounting = false;
           next.isGrounded = true;
         }
       } else if (alreadyOnLadder && next.pos.y < ladderMaxY - 0.6) {
@@ -1021,6 +1105,7 @@ export const updateEntityPhysics = (current: PhysicsState, input: PhysicsInput):
         next.isClimbing = true;
         next.isLadderHanging = true;
         next.isLadderSliding = false;
+        next.isLadderMounting = false;
         next.isGrounded = false;
         next.stamina = Math.min(100, next.stamina + STAMINA_RECOVERY_WALK * dt);
 
@@ -1044,8 +1129,6 @@ export const updateEntityPhysics = (current: PhysicsState, input: PhysicsInput):
   }
 
   // 3. Horizontal Movement
-  // next.isClimbing = false; // Removed with climbing logic
-
   // Apply Water Speed Penalty
   const moveSpeedMult = isInWater ? WATER_MOVE_SPEED_MULT : 1.0;
 
@@ -1055,7 +1138,13 @@ export const updateEntityPhysics = (current: PhysicsState, input: PhysicsInput):
   if (next.isRolling) {
     currentMoveDir.set(next.lastDir.x, 0, next.lastDir.y).normalize();
     speed *= ROLL_SPEED_MULT;
-  } else if (!next.isGrounded && !next.isClimbing && !next.isLadderSliding && !next.isLadderHanging && !next.isWallClimbing) {
+  } else if (
+    !next.isGrounded &&
+    !next.isClimbing &&
+    !next.isLadderSliding &&
+    !next.isLadderHanging &&
+    !next.isWallClimbing
+  ) {
     // Allow smooth directional steering/correction in air while preserving takeoff momentum
     if (moveDir.lengthSq() > 0.01) {
       const mLen = Math.hypot(moveDir.x, moveDir.z);
@@ -1082,15 +1171,15 @@ export const updateEntityPhysics = (current: PhysicsState, input: PhysicsInput):
   const isLadderState = next.isClimbing || next.isLadderSliding || next.isLadderHanging;
 
   // Running in water drains stamina but doesn't give much speed boost
-  if (!isLadderState && !current.isWallClimbing) {
+  if (!isLadderState && !wasWallClimbing) {
     if (actions.run && next.stamina > 0 && isMoving && !next.isCharging && !next.isRolling) {
+      const staminaFactor = Math.max(0, Math.min(1, next.stamina / 100.0));
       if (!next.isGrounded) {
-        // Maintain consistent sprint jump horizontal speed in air without extra stamina drain
-        speed *= 1.55;
+        // Scale air sprint speed with stamina (100% -> 1.55x, 0% -> 1.05x) without extra stamina drain
+        speed *= 1.05 + 0.5 * staminaFactor;
       } else {
-        // Scale speed boost based on stamina: 100% -> 1.5x, 0% -> 1.0x
-        const staminaFactor = next.stamina / 100.0;
-        speed *= 1.0 + 0.5 * staminaFactor;
+        // Scale ground sprint speed with stamina: 100% -> 1.65x, 50% -> 1.325x, 0% -> 1.0x (fast walk, no sprint)
+        speed *= 1.0 + 0.65 * staminaFactor;
         next.stamina -= STAMINA_RUN_COST * dt;
       }
       isRunning = true;
@@ -1119,7 +1208,6 @@ export const updateEntityPhysics = (current: PhysicsState, input: PhysicsInput):
     const moveAxisX = currentMoveDir.x;
     const moveAxisZ = currentMoveDir.z;
 
-    const halfSize = Math.floor(world.size / 2);
     const minBound = -halfSize + PLAYER_RADIUS + 0.01;
     const maxBound = halfSize - PLAYER_RADIUS - 0.01;
 
@@ -1173,18 +1261,28 @@ export const updateEntityPhysics = (current: PhysicsState, input: PhysicsInput):
         heightDiff = wallTopHeight - next.pos.y;
       }
 
-      const isNearLadderArea =
+      let isNearLadderArea =
         (onLadder && next.pos.y < ladderMaxY - 1.2) ||
-        (alreadyOnLadder && next.pos.y < ladderMaxY - 1.2) ||
-        world.ladderZones?.some(
-          (zone) =>
-            next.pos.x >= zone.minX - 1.5 &&
-            next.pos.x <= zone.maxX + 1.5 &&
-            next.pos.z >= zone.minZ - 1.5 &&
-            next.pos.z <= zone.maxZ + 1.5 &&
-            next.pos.y >= zone.minY - 1.0 &&
-            next.pos.y < zone.maxY - 1.2,
-        );
+        (alreadyOnLadder && next.pos.y < ladderMaxY - 1.2);
+      if (!isNearLadderArea && world.ladderZones && world.ladderZones.length > 0) {
+        const px = next.pos.x;
+        const py = next.pos.y;
+        const pz = next.pos.z;
+        for (let i = 0; i < world.ladderZones.length; i++) {
+          const zone = world.ladderZones[i];
+          if (
+            px >= zone.minX - 1.5 &&
+            px <= zone.maxX + 1.5 &&
+            pz >= zone.minZ - 1.5 &&
+            pz <= zone.maxZ + 1.5 &&
+            py >= zone.minY - 1.0 &&
+            py < zone.maxY - 1.2
+          ) {
+            isNearLadderArea = true;
+            break;
+          }
+        }
+      }
 
       let climbingLedge = false;
       // Se o muro for alto o suficiente para bloquear, mas o topo estiver abaixo da cabeça do jogador (pos.y + PLAYER_HEIGHT)
@@ -1215,10 +1313,10 @@ export const updateEntityPhysics = (current: PhysicsState, input: PhysicsInput):
         next.vel.y = Math.max(next.vel.y, CLIMB_SPEED);
         if (!next.isWallClimbing) {
           next.stamina = Math.max(0, next.stamina - STAMINA_CLIMB_COST * dt);
+          next.wallClimbProgress = Math.min(1.0, next.wallClimbProgress + dt * 3.0);
         }
         // Track wall climbing state for animation
         next.isWallClimbing = true;
-        next.wallClimbProgress = Math.min(1.0, next.wallClimbProgress + dt * 3.0);
         if (isXAxis) {
           next.wallClimbDir.set(Math.sign(axisVal), 0);
         } else {
@@ -1243,7 +1341,7 @@ export const updateEntityPhysics = (current: PhysicsState, input: PhysicsInput):
         ceilingAtTarget === Infinity ||
         ceilingAtTarget - Math.max(targetH, next.pos.y) >= PLAYER_HEIGHT;
 
-      const canAdvance = climbingLedge ? hasHeadroom : (!isWall && !isAbyss && hasHeadroom);
+      const canAdvance = climbingLedge ? hasHeadroom : !isWall && !isAbyss && hasHeadroom;
 
       if (canAdvance) {
         const effectiveTargetH = climbingLedge ? Math.max(targetH, wallTopHeight) : targetH;
@@ -1259,13 +1357,19 @@ export const updateEntityPhysics = (current: PhysicsState, input: PhysicsInput):
             const lerpSpeed = 6.0 * dt;
             next.pos.y = next.pos.y + (effectiveTargetH - next.pos.y) * Math.min(lerpSpeed, 1.0);
             next.vel.y = Math.max(next.vel.y, 3.0); // upward boost to help climb out
-          } else {
+          } else if (climbingLedge || next.vel.y <= 0.1) {
             next.pos.y = effectiveTargetH;
             next.vel.y = 0;
             next.isGrounded = true;
           }
         }
-        if (canStepUp && effectiveTargetH >= next.pos.y - 0.15 && effectiveTargetH > 0.5 && !isWaterExit) {
+        if (
+          canStepUp &&
+          effectiveTargetH >= next.pos.y - 0.15 &&
+          effectiveTargetH > 0.5 &&
+          !isWaterExit &&
+          (climbingLedge || next.vel.y <= 0.1)
+        ) {
           steppedUpH = Math.max(steppedUpH, effectiveTargetH);
           next.pos.y = Math.max(next.pos.y, effectiveTargetH);
           next.vel.y = Math.min(0, next.vel.y);
@@ -1349,6 +1453,11 @@ export const updateEntityPhysics = (current: PhysicsState, input: PhysicsInput):
   const safeGround = groundH === -Infinity ? 0 : groundH;
 
   if (next.pos.y <= safeGround) {
+    const fallDist = Math.max(0, next.airTimeHigh - safeGround);
+    if (!next.isGrounded) {
+      next.lastFallDistance = fallDist;
+    }
+
     // Fall damage logic
     const isClimbingState = next.isClimbing || next.isLadderSliding || next.isLadderHanging;
     if (
@@ -1357,7 +1466,6 @@ export const updateEntityPhysics = (current: PhysicsState, input: PhysicsInput):
       safeGround > WATER_DEPTH_LEVEL + 0.1 &&
       !isClimbingState
     ) {
-      const fallDist = next.airTimeHigh - safeGround;
       if (fallDist > FALL_DAMAGE_HEIGHT) {
         if (actions.attemptRoll) {
           next.isRolling = true;
@@ -1366,8 +1474,9 @@ export const updateEntityPhysics = (current: PhysicsState, input: PhysicsInput):
         } else {
           next.stunned = true;
           next.noiseLevel = Math.max(next.noiseLevel, NOISE_LAND + 5);
-          const moveX = (next.pos.x - current.pos.x) / dt;
-          const moveZ = (next.pos.z - current.pos.z) / dt;
+          const safeDt = dt > 0.0001 ? dt : 1 / 60;
+          const moveX = (next.pos.x - startPosX) / safeDt;
+          const moveZ = (next.pos.z - startPosZ) / safeDt;
           const maxVel = 20.0;
           // Push backwards upon hard landing to give room for the faceplant animation (avoids clipping into walls)
           const knockback = 15.0;
@@ -1436,23 +1545,31 @@ export const updateEntityPhysics = (current: PhysicsState, input: PhysicsInput):
 
   // --- FINAL CURRENT FLOW APPLICATION ---
   if (isInWater && world.riverOrientation !== -1) {
-    // Sync speed with floating particles in VoxelWater.tsx
-    // Particles move at: (p.speed + 1.0) * (Math.max(1.0, riverFlow) / 3.0)
-    // Average p.speed is 2.5, so average speed is 3.5 * (Math.max(1.0, riverFlow) / 3.0)
-    const flowStrength = Math.max(1.0, world.riverFlow) * (3.5 / 3.0) * waterRatio;
+    // Cap flow below swimming speed and taper to 0 near the downstream map edge so characters never get pinned at the end of the river
+    const rawFlow = Math.min(3.0, Math.max(1.0, world.riverFlow) * (2.6 / 3.0)) * waterRatio;
+    let distToDownstreamEdge = Infinity;
+    if (world.riverOrientation === 0) distToDownstreamEdge = halfSize - next.pos.z; // N->S (+Z edge)
+    else if (world.riverOrientation === 2) distToDownstreamEdge = next.pos.z + halfSize; // S->N (-Z edge)
+    else if (world.riverOrientation === 3) distToDownstreamEdge = halfSize - next.pos.x; // W->E (+X edge)
+    else if (world.riverOrientation === 1) distToDownstreamEdge = next.pos.x + halfSize; // E->W (-X edge)
 
-    if (world.riverOrientation === 0)
-      next.pos.z += flowStrength * dt; // N->S
-    else if (world.riverOrientation === 2)
-      next.pos.z -= flowStrength * dt; // S->N
-    else if (world.riverOrientation === 3)
-      next.pos.x += flowStrength * dt; // W->E
-    else if (world.riverOrientation === 1)
-      next.pos.x -= flowStrength * dt; // E->W
+    const edgeTaper = THREE.MathUtils.clamp((distToDownstreamEdge - 1.2) / 3.0, 0, 1);
+    const flowStrength = rawFlow * edgeTaper;
 
-    // Resolve multiple times to prevent corner sticking when pushed by current
-    for (let i = 0; i < 3; i++) {
-      resolveWallCollisions(next.pos, next.vel, world);
+    if (flowStrength > 0.01) {
+      if (world.riverOrientation === 0)
+        next.pos.z += flowStrength * dt; // N->S
+      else if (world.riverOrientation === 2)
+        next.pos.z -= flowStrength * dt; // S->N
+      else if (world.riverOrientation === 3)
+        next.pos.x += flowStrength * dt; // W->E
+      else if (world.riverOrientation === 1)
+        next.pos.x -= flowStrength * dt; // E->W
+
+      // Resolve multiple times to prevent corner sticking when pushed by current
+      for (let i = 0; i < 3; i++) {
+        resolveWallCollisions(next.pos, next.vel, world);
+      }
     }
   }
 

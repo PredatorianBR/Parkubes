@@ -1,0 +1,3190 @@
+import { describe, it, expect } from 'vitest';
+import * as THREE from 'three';
+import {
+  CollisionBox,
+  FALL_DAMAGE_HEIGHT,
+  NOISE_WATER_ENTER,
+  SpatialHashGrid,
+  WATER_DEPTH_LEVEL,
+} from './physics';
+import { updatePlayerPhysics } from './player';
+import { NumberMinHeap } from './heap';
+import { buildMergedBoxesGeometry, greedyMesh2D } from './geometryBatch';
+import { findSpawnPos, generateCityLevel, getSpawnQuadrant } from './levelGen';
+import {
+  extractBuildingDoors,
+  findAdjacentDoorForEntry,
+  pickFarthestExitDoor,
+  selectExitDoor,
+} from './doors';
+import { computeNormalizedBiomeShares, DEFAULT_MAP_PRESET } from './mapPresets';
+import { NavigationGraph } from './navigation';
+import {
+  AIContext,
+  AIWaypoint,
+  WhiskerHit,
+  getWheatRevealDistance,
+  resetAIStateForRound,
+  syncAIVisualsAndGaze,
+  updateAIDecisionAndInput,
+} from './aiController';
+import { GameMode, GameStatus, LadderState, MatchState, VisualState } from '../types';
+import { generateDistributedFlags } from './flags';
+import {
+  BASE_MAX_ROUNDS,
+  OVERTIME_ROUNDS_STEP,
+  advanceToNextRound,
+  determineMatchWinner,
+  isOvertimeJustTriggered,
+  resolveRoundOutcome,
+} from './matchResult';
+import {
+  advanceMovementAudioTracker,
+  createMovementAudioTracker,
+  resolveSurfaceKind,
+} from './soundEffects';
+
+function createEmptyGrid(size: number): number[][] {
+  return Array.from({ length: size }, () => new Array<number>(size).fill(0));
+}
+
+function createTestAIContext(spawn: THREE.Vector3): AIContext {
+  return {
+    pos: { current: spawn.clone() },
+    vel: { current: new THREE.Vector3(0, 0, 0) },
+    lastDir: { current: new THREE.Vector2(0, 1) },
+    isGrounded: { current: true },
+    isCharging: { current: false },
+    isRolling: { current: false },
+    stamina: { current: 100 },
+    isExhausted: { current: false },
+    stunTimer: { current: 0 },
+    jumpDelayTimer: { current: 0 },
+    airTimeHighPoint: { current: spawn.y },
+    jumpPressedPrev: { current: false },
+    rollTimer: { current: 0 },
+    jumpBufferTimer: { current: 0 },
+    stumbleTimer: { current: 0 },
+    stumbleVelocity: { current: new THREE.Vector3(0, 0, 0) },
+    landingAnimTimer: { current: 0 },
+    lastFallDist: { current: 0 },
+    prevPos: { current: spawn.clone() },
+    smoothedMoveSpeed: { current: 0 },
+    ladderState: {
+      current: {
+        isClimbing: false,
+        isLadderSliding: false,
+        isLadderHanging: false,
+        isLadderMounting: false,
+        ladderMountTimer: 0,
+        isWallClimbing: false,
+        wallClimbProgress: 0,
+        wallClimbDir: new THREE.Vector2(0, 0),
+      } as LadderState,
+    },
+    noiseLevelRef: { current: 0 },
+    path: { current: [] as AIWaypoint[] },
+    pathIndex: { current: 0 },
+    pathRecalcTimer: { current: 0 },
+    lastPathTarget: { current: new THREE.Vector3(Infinity, Infinity, Infinity) },
+    hidingSpot: { current: new THREE.Vector3(0, 0, 0) },
+    targetPosRef: { current: new THREE.Vector3(0, 0, 0) },
+    lastKnownPlayerPos: { current: new THREE.Vector3(0, 0, 0) },
+    playerLastVel: { current: new THREE.Vector3(0, 0, 0) },
+    lastKnownPlayerDir: { current: new THREE.Vector3(0, 0, 0) },
+    hasLastKnownPlayerPos: { current: false },
+    heardEmojiTimer: { current: 0 },
+    localSearchCount: { current: 0 },
+    searchedSpotIds: { current: new Set<string>() },
+    wanderTarget: { current: new THREE.Vector3(0, 0, 0) },
+    wanderTargetTimer: { current: 0 },
+    visitedQuadrants: { current: new Set<number>() },
+    searchTimer: { current: 0 },
+    fleeTimer: { current: 0 },
+    wasPursuingPlayer: { current: false },
+    isCustomDestination: { current: false },
+    stillTimer: { current: 0 },
+    searchLookTimer: { current: 0 },
+    stuckTimer: { current: 0 },
+    waypointTimer: { current: 0 },
+    lateralDetourDir: { current: new THREE.Vector3(0, 0, 0) },
+    lateralDetourTimer: { current: 0 },
+    longStuckTimer: { current: 0 },
+    longStuckPos: { current: spawn.clone() },
+    lastProgressPos: { current: spawn.clone() },
+    lastRouteSig: { current: '' },
+    routeRepeatCount: { current: 0 },
+    avoidNodeIds: { current: new Set<string>() },
+    ladderStuckTimer: { current: 0 },
+    prevLadderY: { current: spawn.y },
+    whiskerCenterHit: { current: null as WhiskerHit | null },
+    whiskerLeftHit: { current: null as WhiskerHit | null },
+    whiskerRightHit: { current: null as WhiskerHit | null },
+    whiskerCenterDir: { current: new THREE.Vector3(0, 0, 1) },
+    whiskerLeftDir: { current: new THREE.Vector3(0, 0, 1) },
+    whiskerRightDir: { current: new THREE.Vector3(0, 0, 1) },
+    whiskerCenterLen: { current: 2.5 },
+    whiskerSideLen: { current: 1.5 },
+    visualStateRef: { current: {} as Partial<VisualState> },
+    lookAtTarget: { current: null },
+    emojiRef: { current: '🤖' },
+  };
+}
+
+describe('SpatialHashGrid - Deduplication, Zero-Alloc Query, and 3D LOS Pruning', () => {
+  it('deduplicates multi-cell boxes in query() and queryInto()', () => {
+    const grid = new SpatialHashGrid(60);
+    // Large box spanning 4x4 spatial cells (CELL_SIZE = 4)
+    const bigBox: CollisionBox = {
+      minX: -6,
+      maxX: 6,
+      minY: 0,
+      maxY: 10,
+      minZ: -6,
+      maxZ: 6,
+    };
+    const smallBox: CollisionBox = {
+      minX: 1,
+      maxX: 2,
+      minY: 0,
+      maxY: 4,
+      minZ: 1,
+      maxZ: 2,
+    };
+    grid.insert(bigBox);
+    grid.insert(smallBox);
+
+    const results = grid.query(0, 0, 8);
+    expect(results).toHaveLength(2);
+    expect(results).toContain(bigBox);
+    expect(results).toContain(smallBox);
+
+    const out: CollisionBox[] = [];
+    const count = grid.queryInto(0, 0, 8, out);
+    expect(count).toBe(2);
+    expect(out.slice(0, count)).toContain(bigBox);
+    expect(out.slice(0, count)).toContain(smallBox);
+
+    // Reusing buffer returns smaller count without stale entries in [0, count)
+    const countFar = grid.queryInto(20, 20, 1, out);
+    expect(countFar).toBe(0);
+
+    expect(grid.getAllBoxes()).toHaveLength(2);
+    grid.clear();
+    expect(grid.getAllBoxes()).toHaveLength(0);
+  });
+
+  it('prunes off-corridor and out-of-Y-range obstacles accurately in hasLineOfSight3D', () => {
+    const grid = new SpatialHashGrid(80);
+    // Low obstacle directly between (-10, -10) and (10, 10)
+    grid.insert({
+      minX: -1,
+      maxX: 1,
+      minY: 0,
+      maxY: 3,
+      minZ: -1,
+      maxZ: 1,
+    });
+    // Tall obstacle off the diagonal corridor
+    grid.insert({
+      minX: -9,
+      maxX: -7,
+      minY: 0,
+      maxY: 20,
+      minZ: 7,
+      maxZ: 9,
+    });
+
+    // Ground-level diagonal ray hits the center box
+    expect(grid.hasLineOfSight3D(-10, 1.5, -10, 10, 1.5, 10)).toBe(false);
+    // Elevated ray passes cleanly above the 3m center box and ignores the off-corridor tower
+    expect(grid.hasLineOfSight3D(-10, 6.0, -10, 10, 6.0, 10)).toBe(true);
+    // Ray through the off-corridor tower is blocked
+    expect(grid.hasLineOfSight3D(-12, 5.0, 8, 0, 5.0, 8)).toBe(false);
+  });
+});
+
+describe('NumberMinHeap', () => {
+  it('maintains min-heap order across dynamic capacity growth and resets cleanly', () => {
+    const heap = new NumberMinHeap(16);
+    expect(heap.isEmpty()).toBe(true);
+    expect(heap.pop()).toBe(-1);
+
+    const n = 500;
+    const priorities = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      // Deterministic pseudo-random priorities
+      const p = ((i * 7919) % 997) + (i % 7) * 0.1;
+      priorities[i] = p;
+      heap.push(i, p);
+    }
+
+    expect(heap.size).toBe(n);
+    let prev = -Infinity;
+    let poppedCount = 0;
+    while (!heap.isEmpty()) {
+      const id = heap.pop();
+      expect(id).toBeGreaterThanOrEqual(0);
+      expect(priorities[id]).toBeGreaterThanOrEqual(prev);
+      prev = priorities[id];
+      poppedCount++;
+    }
+    expect(poppedCount).toBe(n);
+
+    heap.push(42, 3.5);
+    heap.clear();
+    expect(heap.isEmpty()).toBe(true);
+    expect(heap.size).toBe(0);
+    expect(heap.pop()).toBe(-1);
+  });
+});
+
+describe('Geometry Batching (greedyMesh2D & buildMergedBoxesGeometry)', () => {
+  it('merges maximal contiguous rectangles with exact cell coverage', () => {
+    // 6x6 grid with two separate regions (val=1 and val=2) and holes (val=0)
+    const grid = [
+      [1, 1, 1, 0, 2, 2],
+      [1, 1, 1, 0, 2, 2],
+      [1, 1, 0, 0, 0, 0],
+      [0, 0, 0, 1, 1, 1],
+      [0, 0, 0, 1, 1, 1],
+      [0, 0, 0, 1, 1, 1],
+    ];
+    const rects = greedyMesh2D(
+      6,
+      (x, z) => grid[x][z],
+      (v) => v > 0,
+    );
+
+    // 21 filled cells merged into just 4 rectangles
+    expect(rects.length).toBeLessThanOrEqual(4);
+
+    // Verify exact cell-for-cell coverage without overlap or omission
+    const rebuilt = Array.from({ length: 6 }, () => new Array<number>(6).fill(0));
+    const seen = Array.from({ length: 6 }, () => new Array<number>(6).fill(0));
+    for (const r of rects) {
+      for (let x = r.x; x < r.x + r.w; x++) {
+        for (let z = r.z; z < r.z + r.d; z++) {
+          seen[x][z]++;
+          rebuilt[x][z] = r.val;
+        }
+      }
+    }
+    for (let x = 0; x < 6; x++) {
+      for (let z = 0; z < 6; z++) {
+        expect(rebuilt[x][z]).toBe(grid[x][z]);
+        expect(seen[x][z]).toBe(grid[x][z] > 0 ? 1 : 0);
+      }
+    }
+  });
+
+  it('builds merged indexed box geometry with accurate vertex counts, transforms, and unit normals', () => {
+    const mat = new THREE.Matrix4().makeTranslation(10, 2, -4);
+    const geom = buildMergedBoxesGeometry(
+      [
+        { lx: 0, ly: 0, lz: 0, sx: 2, sy: 4, sz: 6, r: 0.2, g: 0.4, b: 0.8 },
+        { lx: 1, ly: 0, lz: 0, sx: 1, sy: 1, sz: 1, matrix: mat, r: 1, g: 0.5, b: 0 },
+      ],
+      true,
+    );
+
+    const posAttr = geom.getAttribute('position');
+    const normAttr = geom.getAttribute('normal');
+    const colorAttr = geom.getAttribute('color');
+    const indexAttr = geom.getIndex();
+
+    expect(posAttr.count).toBe(48);
+    expect(normAttr.count).toBe(48);
+    expect(colorAttr.count).toBe(48);
+    expect(indexAttr?.count).toBe(72);
+
+    // Every normal must be unit length
+    for (let i = 0; i < normAttr.count; i++) {
+      const len = Math.hypot(normAttr.getX(i), normAttr.getY(i), normAttr.getZ(i));
+      expect(len).toBeCloseTo(1.0, 5);
+    }
+
+    // Second box center (1,0,0) translated by (10,2,-4) => centered at (11, 2, -4), extent +/-0.5
+    let minX2 = Infinity;
+    let maxX2 = -Infinity;
+    for (let i = 24; i < 48; i++) {
+      const x = posAttr.getX(i);
+      if (x < minX2) minX2 = x;
+      if (x > maxX2) maxX2 = x;
+    }
+    expect(minX2).toBeCloseTo(10.5, 5);
+    expect(maxX2).toBeCloseTo(11.5, 5);
+
+    geom.dispose();
+  });
+});
+
+describe('Physics & Player - Fall Damage, Knockback, Ladder Descent, and Water Noise', () => {
+  it('records lastFallDist, scales stun duration with severity, and applies knockback on hard fall', () => {
+    const worldSize = 40;
+    const collisionGrid = new SpatialHashGrid(worldSize);
+    const bGrid = createEmptyGrid(worldSize);
+    const wGrid = createEmptyGrid(worldSize);
+    const camera = new THREE.PerspectiveCamera();
+
+    const fallHeight = 15.0; // > FALL_DAMAGE_HEIGHT (7.0)
+    const pos = new THREE.Vector3(0, fallHeight, 0);
+    const vel = new THREE.Vector3(0, -2.0, 0);
+    const isGrounded = { current: false };
+    const isCharging = { current: false };
+    const landingAnimTimer = { current: 0 };
+    const jumpDelayTimer = { current: 0 };
+    const airTimeHighPoint = { current: fallHeight };
+    const stamina = { current: 100 };
+    const stunTimer = { current: 0 };
+    const keys = { current: {} };
+    const lastDir = { current: new THREE.Vector2(1, 0) };
+    const jumpPressedPrev = { current: false };
+    const rollTimer = { current: 0 };
+    const jumpBufferTimer = { current: 0 };
+    const isRolling = { current: false };
+    const stumbleTimer = { current: 0 };
+    const stumbleVelocity = { current: new THREE.Vector3(0, 0, 0) };
+    const lastFallDist = { current: 0 };
+    const ladderState = {
+      current: {
+        isClimbing: false,
+        isLadderSliding: false,
+        isLadderHanging: false,
+        isLadderMounting: false,
+        ladderMountTimer: 0,
+        isWallClimbing: false,
+        wallClimbProgress: 0,
+        wallClimbDir: new THREE.Vector2(0, 0),
+      } as LadderState,
+    };
+
+    const dt = 1 / 60;
+    let landedResult: ReturnType<typeof updatePlayerPhysics> | null = null;
+
+    for (let f = 0; f < 180; f++) {
+      const res = updatePlayerPhysics(
+        dt,
+        pos,
+        vel,
+        isGrounded,
+        isCharging,
+        landingAnimTimer,
+        jumpDelayTimer,
+        airTimeHighPoint,
+        stamina,
+        stunTimer,
+        stunTimer.current > 0,
+        keys,
+        lastDir,
+        jumpPressedPrev,
+        1.0,
+        collisionGrid,
+        bGrid,
+        wGrid,
+        worldSize,
+        true,
+        rollTimer,
+        jumpBufferTimer,
+        isRolling,
+        stumbleTimer,
+        stumbleVelocity,
+        camera,
+        lastFallDist,
+        -1,
+        0,
+        [],
+        { moveDir: new THREE.Vector3(1, 0, 0), jump: false, run: true },
+        ladderState,
+      );
+      if (res.justLanded) {
+        landedResult = res;
+        break;
+      }
+    }
+
+    expect(landedResult).not.toBeNull();
+    expect(lastFallDist.current).toBeGreaterThan(FALL_DAMAGE_HEIGHT);
+    expect(landedResult!.fallDistance).toBeGreaterThan(FALL_DAMAGE_HEIGHT);
+    expect(landedResult!.effectiveStunned).toBe(true);
+    // Severe 15m fall scales stun smoothly within [1.0s, 5.0s] ((15 - 4.0) * 0.35 = 3.85s)
+    expect(stunTimer.current).toBeGreaterThanOrEqual(1.0);
+    expect(stunTimer.current).toBeLessThanOrEqual(5.0);
+    expect(stunTimer.current).toBeGreaterThan(3.0);
+    // Forward air sprint (+15.5) minus knockback (15.0) => ~+0.5 (previously broken at -15.0 when moveX read 0)
+    expect(stumbleVelocity.current.x).toBeCloseTo(0.5, 2);
+  });
+
+  it('avoids fall stun and triggers roll when attemptRoll is active on hard landing', () => {
+    const worldSize = 40;
+    const collisionGrid = new SpatialHashGrid(worldSize);
+    const bGrid = createEmptyGrid(worldSize);
+    const wGrid = createEmptyGrid(worldSize);
+    const camera = new THREE.PerspectiveCamera();
+
+    const fallHeight = 12.0;
+    const pos = new THREE.Vector3(0, fallHeight, 0);
+    const vel = new THREE.Vector3(0, -10.0, 0);
+    const isGrounded = { current: false };
+    const isCharging = { current: false };
+    const landingAnimTimer = { current: 0 };
+    const jumpDelayTimer = { current: 0 };
+    const airTimeHighPoint = { current: fallHeight };
+    const stamina = { current: 100 };
+    const stunTimer = { current: 0 };
+    const keys = { current: {} };
+    const lastDir = { current: new THREE.Vector2(1, 0) };
+    const jumpPressedPrev = { current: false };
+    const rollTimer = { current: 0 };
+    const jumpBufferTimer = { current: 0 };
+    const isRolling = { current: false };
+    const stumbleTimer = { current: 0 };
+    const stumbleVelocity = { current: new THREE.Vector3(0, 0, 0) };
+    const lastFallDist = { current: 0 };
+    const ladderState = {
+      current: {
+        isClimbing: false,
+        isLadderSliding: false,
+        isLadderHanging: false,
+        isLadderMounting: false,
+        ladderMountTimer: 0,
+        isWallClimbing: false,
+        wallClimbProgress: 0,
+        wallClimbDir: new THREE.Vector2(0, 0),
+      } as LadderState,
+    };
+
+    let landedResult: ReturnType<typeof updatePlayerPhysics> | null = null;
+    for (let f = 0; f < 180; f++) {
+      const res = updatePlayerPhysics(
+        1 / 60,
+        pos,
+        vel,
+        isGrounded,
+        isCharging,
+        landingAnimTimer,
+        jumpDelayTimer,
+        airTimeHighPoint,
+        stamina,
+        stunTimer,
+        false,
+        keys,
+        lastDir,
+        jumpPressedPrev,
+        1.0,
+        collisionGrid,
+        bGrid,
+        wGrid,
+        worldSize,
+        true,
+        rollTimer,
+        jumpBufferTimer,
+        isRolling,
+        stumbleTimer,
+        stumbleVelocity,
+        camera,
+        lastFallDist,
+        -1,
+        0,
+        [],
+        { moveDir: new THREE.Vector3(1, 0, 0), jump: false, run: true, attemptRoll: true },
+        ladderState,
+      );
+      if (res.justLanded) {
+        landedResult = res;
+        break;
+      }
+    }
+
+    expect(landedResult).not.toBeNull();
+    expect(landedResult!.isRolling).toBe(true);
+    expect(landedResult!.effectiveStunned).toBe(false);
+    expect(stunTimer.current).toBe(0);
+    expect(lastFallDist.current).toBeGreaterThan(FALL_DAMAGE_HEIGHT);
+  });
+
+  it('allows climbing up to a rooftop and descending smoothly from the rooftop via ladder', () => {
+    const worldSize = 40;
+    const collisionGrid = new SpatialHashGrid(worldSize);
+    const roofHeight = 6.3;
+
+    collisionGrid.insert({
+      minX: -4,
+      maxX: 4,
+      minY: 0,
+      maxY: roofHeight,
+      minZ: -4,
+      maxZ: 4,
+    });
+
+    const bGrid = createEmptyGrid(worldSize);
+    const wGrid = createEmptyGrid(worldSize);
+    const camera = new THREE.PerspectiveCamera();
+
+    // Ladder on South face (z = -4) facing North (+Z, faceAngle = 0)
+    const ladderZones = [
+      {
+        minX: -1.5,
+        maxX: 1.5,
+        minY: 0,
+        maxY: roofHeight,
+        minZ: -5.5,
+        maxZ: -2.5,
+        faceAngle: 0,
+        railX: 0,
+        railZ: -4.4,
+      },
+    ];
+
+    const pos = new THREE.Vector3(0, 0, -4.4);
+    const vel = new THREE.Vector3(0, 0, 0);
+    const isGrounded = { current: true };
+    const isCharging = { current: false };
+    const landingAnimTimer = { current: 0 };
+    const jumpDelayTimer = { current: 0 };
+    const airTimeHighPoint = { current: 0 };
+    const stamina = { current: 100 };
+    const stunTimer = { current: 0 };
+    const keys = { current: {} };
+    const lastDir = { current: new THREE.Vector2(0, 1) };
+    const jumpPressedPrev = { current: false };
+    const rollTimer = { current: 0 };
+    const jumpBufferTimer = { current: 0 };
+    const isRolling = { current: false };
+    const stumbleTimer = { current: 0 };
+    const stumbleVelocity = { current: new THREE.Vector3(0, 0, 0) };
+    const lastFallDist = { current: 0 };
+    const ladderState = {
+      current: {
+        isClimbing: false,
+        isLadderSliding: false,
+        isLadderHanging: false,
+        isLadderMounting: false,
+        ladderMountTimer: 0,
+        isWallClimbing: false,
+        wallClimbProgress: 0,
+        wallClimbDir: new THREE.Vector2(0, 0),
+      } as LadderState,
+    };
+
+    const dt = 1 / 60;
+
+    // Phase 1: Climb UP from ground to roof
+    let reachedRoof = false;
+    for (let f = 0; f < 180; f++) {
+      updatePlayerPhysics(
+        dt,
+        pos,
+        vel,
+        isGrounded,
+        isCharging,
+        landingAnimTimer,
+        jumpDelayTimer,
+        airTimeHighPoint,
+        stamina,
+        stunTimer,
+        false,
+        keys,
+        lastDir,
+        jumpPressedPrev,
+        1.0,
+        collisionGrid,
+        bGrid,
+        wGrid,
+        worldSize,
+        true,
+        rollTimer,
+        jumpBufferTimer,
+        isRolling,
+        stumbleTimer,
+        stumbleVelocity,
+        camera,
+        lastFallDist,
+        -1,
+        0,
+        ladderZones,
+        {
+          moveDir: new THREE.Vector3(0, 0, 1),
+          jump: false,
+          run: false,
+          ladderUp: true,
+          ladderDown: false,
+          grabLadder: true,
+        },
+        ladderState,
+      );
+      if (isGrounded.current && pos.y >= roofHeight - 0.1 && !ladderState.current.isClimbing) {
+        reachedRoof = true;
+        break;
+      }
+    }
+    expect(reachedRoof).toBe(true);
+    expect(pos.y).toBeGreaterThanOrEqual(roofHeight - 0.1);
+
+    // Phase 2: Stand near rooftop ladder edge and climb DOWN to ground
+    pos.set(0, roofHeight, -3.5);
+    isGrounded.current = true;
+    vel.set(0, 0, 0);
+
+    let reachedGround = false;
+    let sawSliding = false;
+    for (let f = 0; f < 180; f++) {
+      updatePlayerPhysics(
+        dt,
+        pos,
+        vel,
+        isGrounded,
+        isCharging,
+        landingAnimTimer,
+        jumpDelayTimer,
+        airTimeHighPoint,
+        stamina,
+        stunTimer,
+        false,
+        keys,
+        lastDir,
+        jumpPressedPrev,
+        1.0,
+        collisionGrid,
+        bGrid,
+        wGrid,
+        worldSize,
+        true,
+        rollTimer,
+        jumpBufferTimer,
+        isRolling,
+        stumbleTimer,
+        stumbleVelocity,
+        camera,
+        lastFallDist,
+        -1,
+        0,
+        ladderZones,
+        {
+          moveDir: new THREE.Vector3(0, 0, 0),
+          jump: false,
+          run: false,
+          ladderUp: false,
+          ladderDown: true,
+          grabLadder: true,
+        },
+        ladderState,
+      );
+      if (ladderState.current.isLadderSliding) sawSliding = true;
+      if (isGrounded.current && pos.y <= 0.3) {
+        reachedGround = true;
+        break;
+      }
+    }
+
+    expect(sawSliding).toBe(true);
+    expect(reachedGround).toBe(true);
+    expect(pos.y).toBeLessThanOrEqual(0.3);
+  });
+
+  it('emits water entry splash noise once on transition instead of every idle frame in water', () => {
+    const worldSize = 40;
+    const collisionGrid = new SpatialHashGrid(worldSize);
+    const bGrid = createEmptyGrid(worldSize);
+    const wGrid = createEmptyGrid(worldSize);
+    // Fill entire map with water
+    for (let x = 0; x < worldSize; x++) {
+      for (let z = 0; z < worldSize; z++) {
+        wGrid[x][z] = 1;
+      }
+    }
+    const camera = new THREE.PerspectiveCamera();
+
+    const pos = new THREE.Vector3(0, WATER_DEPTH_LEVEL, 0);
+    const vel = new THREE.Vector3(0, 0, 0);
+    const isGrounded = { current: true };
+    const isCharging = { current: false };
+    const landingAnimTimer = { current: 0 };
+    const jumpDelayTimer = { current: 0 };
+    const airTimeHighPoint = { current: WATER_DEPTH_LEVEL };
+    const stamina = { current: 100 };
+    const stunTimer = { current: 0 };
+    const keys = { current: {} };
+    const lastDir = { current: new THREE.Vector2(0, 1) };
+    const jumpPressedPrev = { current: false };
+    const rollTimer = { current: 0 };
+    const jumpBufferTimer = { current: 0 };
+    const isRolling = { current: false };
+    const stumbleTimer = { current: 0 };
+    const stumbleVelocity = { current: new THREE.Vector3(0, 0, 0) };
+    const lastFallDist = { current: 0 };
+    const ladderState = {
+      current: {
+        isClimbing: false,
+        isLadderSliding: false,
+        isLadderHanging: false,
+        isLadderMounting: false,
+        ladderMountTimer: 0,
+        isWallClimbing: false,
+        wallClimbProgress: 0,
+        wallClimbDir: new THREE.Vector2(0, 0),
+      } as LadderState,
+    };
+
+    const runIdleFrame = () =>
+      updatePlayerPhysics(
+        1 / 60,
+        pos,
+        vel,
+        isGrounded,
+        isCharging,
+        landingAnimTimer,
+        jumpDelayTimer,
+        airTimeHighPoint,
+        stamina,
+        stunTimer,
+        false,
+        keys,
+        lastDir,
+        jumpPressedPrev,
+        1.0,
+        collisionGrid,
+        bGrid,
+        wGrid,
+        worldSize,
+        true,
+        rollTimer,
+        jumpBufferTimer,
+        isRolling,
+        stumbleTimer,
+        stumbleVelocity,
+        camera,
+        lastFallDist,
+        -1,
+        0,
+        [],
+        { moveDir: new THREE.Vector3(0, 0, 0), jump: false, run: false },
+        ladderState,
+      );
+
+    // First frame enters water -> splash noise emitted
+    const frame1 = runIdleFrame();
+    expect(frame1.noiseLevel).toBeGreaterThanOrEqual(NOISE_WATER_ENTER);
+
+    // Subsequent idle frames stay silent
+    const frame2 = runIdleFrame();
+    const frame3 = runIdleFrame();
+    expect(frame2.noiseLevel).toBe(0);
+    expect(frame3.noiseLevel).toBe(0);
+  });
+
+  it('allows jumping while walking or running on a rooftop', () => {
+    const worldSize = 40;
+    const collisionGrid = new SpatialHashGrid(worldSize);
+    const roofHeight = 6.3;
+    collisionGrid.insert({
+      minX: -6,
+      maxX: 6,
+      minY: 0,
+      maxY: roofHeight,
+      minZ: -6,
+      maxZ: 6,
+    });
+    const bGrid = createEmptyGrid(worldSize);
+    const wGrid = createEmptyGrid(worldSize);
+    const camera = new THREE.PerspectiveCamera();
+
+    const pos = new THREE.Vector3(0, roofHeight, 0);
+    const vel = new THREE.Vector3(0, 0, 0);
+    const isGrounded = { current: true };
+    const isCharging = { current: false };
+    const landingAnimTimer = { current: 0 };
+    const jumpDelayTimer = { current: 0 };
+    const airTimeHighPoint = { current: roofHeight };
+    const stamina = { current: 100 };
+    const stunTimer = { current: 0 };
+    const keys = { current: { w: true, shift: true, ' ': true } };
+    const lastDir = { current: new THREE.Vector2(0, -1) };
+    const jumpPressedPrev = { current: false };
+    const rollTimer = { current: 0 };
+    const jumpBufferTimer = { current: 0 };
+    const isRolling = { current: false };
+    const stumbleTimer = { current: 0 };
+    const stumbleVelocity = { current: new THREE.Vector3(0, 0, 0) };
+    const lastFallDist = { current: 0 };
+    const ladderState = {
+      current: {
+        isClimbing: false,
+        isLadderSliding: false,
+        isLadderHanging: false,
+        isLadderMounting: false,
+        ladderMountTimer: 0,
+        isWallClimbing: false,
+        wallClimbProgress: 0,
+        wallClimbDir: new THREE.Vector2(0, 0),
+      } as LadderState,
+    };
+
+    let peakY = roofHeight;
+    let leftGround = false;
+    for (let f = 0; f < 30; f++) {
+      updatePlayerPhysics(
+        1 / 60,
+        pos,
+        vel,
+        isGrounded,
+        isCharging,
+        landingAnimTimer,
+        jumpDelayTimer,
+        airTimeHighPoint,
+        stamina,
+        stunTimer,
+        false,
+        keys,
+        lastDir,
+        jumpPressedPrev,
+        1.0,
+        collisionGrid,
+        bGrid,
+        wGrid,
+        worldSize,
+        true,
+        rollTimer,
+        jumpBufferTimer,
+        isRolling,
+        stumbleTimer,
+        stumbleVelocity,
+        camera,
+        lastFallDist,
+        -1,
+        0,
+        [],
+        undefined,
+        ladderState,
+      );
+      if (!isGrounded.current) leftGround = true;
+      if (pos.y > peakY) peakY = pos.y;
+    }
+
+    expect(leftGround).toBe(true);
+    expect(peakY).toBeGreaterThan(roofHeight + 1.5);
+  });
+});
+
+describe('Level Generation - findSpawnPos on Small Maps', () => {
+  it('finds valid spawns across all 4 quadrants on small worldSize = 20 and 30 maps', () => {
+    for (const size of [20, 30]) {
+      const half = Math.floor(size / 2);
+      const tGrid = createEmptyGrid(size);
+      const wGrid = createEmptyGrid(size);
+      const collisionGrid = new SpatialHashGrid(size);
+      const isWater = () => false;
+
+      for (const q of [1, 2, 3, 4] as const) {
+        const spawn = findSpawnPos(size, half, tGrid, collisionGrid, wGrid, isWater, q);
+        expect(Number.isFinite(spawn.x)).toBe(true);
+        expect(Number.isFinite(spawn.z)).toBe(true);
+        expect(spawn.y).toBe(0);
+        expect(spawn.x).toBeGreaterThanOrEqual(-half);
+        expect(spawn.x).toBeLessThanOrEqual(half);
+        expect(spawn.z).toBeGreaterThanOrEqual(-half);
+        expect(spawn.z).toBeLessThanOrEqual(half);
+        expect(getSpawnQuadrant(spawn.x, spawn.z)).toBe(q);
+      }
+    }
+  });
+
+  it('never falls back outside the requested quadrant even when all tiles are blocked or flooded', () => {
+    const size = 40;
+    const half = Math.floor(size / 2);
+    const blockedGrid = Array.from({ length: size }, () => Array(size).fill(1));
+    const wGrid = createEmptyGrid(size);
+    const collisionGrid = new SpatialHashGrid(size);
+
+    for (const q of [1, 2, 3, 4] as const) {
+      const spawnBlocked = findSpawnPos(size, half, blockedGrid, collisionGrid, wGrid, () => false, q);
+      expect(getSpawnQuadrant(spawnBlocked.x, spawnBlocked.z)).toBe(q);
+
+      const spawnFlooded = findSpawnPos(size, half, blockedGrid, collisionGrid, wGrid, () => true, q);
+      expect(getSpawnQuadrant(spawnFlooded.x, spawnFlooded.z)).toBe(q);
+    }
+  });
+});
+
+describe('AIController - Pause Freeze, Local Search Commitment, and Round Reset', () => {
+  it('freezes AI movement when PAUSED or IDLE even in FREE mode', () => {
+    const worldSize = 30;
+    const collisionGrid = new SpatialHashGrid(worldSize);
+    const bGrid = createEmptyGrid(worldSize);
+    const graph = new NavigationGraph({
+      objects: [],
+      collisionGrid,
+      bGrid,
+      wGrid: bGrid,
+      sGrid: bGrid,
+      tGrid: bGrid,
+      ladderZones: [],
+      worldSize,
+    });
+
+    const ai = createTestAIContext(new THREE.Vector3(0, 0, 0));
+    ai.isCustomDestination.current = true;
+    ai.hidingSpot.current.set(10, 0, 10);
+
+    for (const status of [GameStatus.PAUSED, GameStatus.IDLE]) {
+      const decision = updateAIDecisionAndInput(ai, {
+        dt: 1 / 60,
+        status,
+        mode: GameMode.FREE,
+        currentRound: 1,
+        worldSize,
+        addDestinationMode: true,
+        playerPos: new THREE.Vector3(-8, 0, -8),
+        playerVel: new THREE.Vector3(0, 0, 0),
+        playerNoiseLevel: 0,
+        collisionGrid,
+        bGrid,
+        wGrid: bGrid,
+        ladderZones: [],
+        navGraph: graph,
+        onEmojiChange: () => {},
+      });
+
+      expect(decision.aiCanMove).toBe(false);
+      expect(decision.aiInput.moveDir.lengthSq()).toBe(0);
+    }
+  });
+
+  it('commits to an active local search spot instead of snapping back to lastKnownPlayerPos', () => {
+    const worldSize = 40;
+    const collisionGrid = new SpatialHashGrid(worldSize);
+    // Wall blocking LOS between AI and player
+    collisionGrid.insert({
+      minX: -12,
+      maxX: 12,
+      minY: 0,
+      maxY: 8,
+      minZ: 10,
+      maxZ: 12,
+    });
+    const bGrid = createEmptyGrid(worldSize);
+    const graph = new NavigationGraph({
+      objects: [],
+      collisionGrid,
+      bGrid,
+      wGrid: bGrid,
+      sGrid: bGrid,
+      tGrid: bGrid,
+      ladderZones: [],
+      worldSize,
+    });
+
+    const ai = createTestAIContext(new THREE.Vector3(0, 0, 0));
+    resetAIStateForRound(ai, new THREE.Vector3(0, 0, 0), graph);
+    ai.hasLastKnownPlayerPos.current = true;
+    ai.lastKnownPlayerPos.current.set(0, 0, 0);
+    ai.lastKnownPlayerDir.current.set(1, 0, 0);
+
+    // Player is hidden behind the wall out of sight and silent
+    const hiddenPlayer = new THREE.Vector3(0, 0, 16);
+    const playerVel = new THREE.Vector3(0, 0, 0);
+
+    // Frame 1: AI is within 2.5m of lastKnownPlayerPos -> picks an active search spot (>3m away)
+    updateAIDecisionAndInput(ai, {
+      dt: 1 / 60,
+      status: GameStatus.PLAYING,
+      mode: GameMode.HIDE_AND_SEEK,
+      currentRound: 1, // odd round => AI is Seeker
+      worldSize,
+      addDestinationMode: false,
+      playerPos: hiddenPlayer,
+      playerVel,
+      playerNoiseLevel: 0,
+      collisionGrid,
+      bGrid,
+      wGrid: bGrid,
+      ladderZones: [],
+      navGraph: graph,
+      onEmojiChange: () => {},
+    });
+
+    const firstTarget = ai.targetPosRef.current.clone();
+    expect(firstTarget.distanceTo(ai.lastKnownPlayerPos.current)).toBeGreaterThan(2.5);
+
+    // Move AI 4m away from lastKnownPlayerPos toward the chosen spot (distToLast > 2.5m!)
+    const midPoint = firstTarget.clone().multiplyScalar(0.5);
+    if (midPoint.distanceTo(ai.lastKnownPlayerPos.current) <= 2.6) {
+      midPoint.copy(firstTarget).normalize().multiplyScalar(3.0);
+    }
+    ai.pos.current.copy(midPoint);
+
+    // Frame 2: AI must STILL target the same committed search spot (not snap back to (0,0,0)!)
+    updateAIDecisionAndInput(ai, {
+      dt: 1 / 60,
+      status: GameStatus.PLAYING,
+      mode: GameMode.HIDE_AND_SEEK,
+      currentRound: 1,
+      worldSize,
+      addDestinationMode: false,
+      playerPos: hiddenPlayer,
+      playerVel,
+      playerNoiseLevel: 0,
+      collisionGrid,
+      bGrid,
+      wGrid: bGrid,
+      ladderZones: [],
+      navGraph: graph,
+      onEmojiChange: () => {},
+    });
+
+    expect(ai.targetPosRef.current.distanceTo(firstTarget)).toBeLessThan(0.01);
+
+    // Frame 3: AI reaches the committed spot -> localSearchCount increments to 1
+    ai.pos.current.copy(firstTarget);
+    updateAIDecisionAndInput(ai, {
+      dt: 1 / 60,
+      status: GameStatus.PLAYING,
+      mode: GameMode.HIDE_AND_SEEK,
+      currentRound: 1,
+      worldSize,
+      addDestinationMode: false,
+      playerPos: hiddenPlayer,
+      playerVel,
+      playerNoiseLevel: 0,
+      collisionGrid,
+      bGrid,
+      wGrid: bGrid,
+      ladderZones: [],
+      navGraph: graph,
+      onEmojiChange: () => {},
+    });
+
+    expect(ai.localSearchCount.current).toBe(1);
+  });
+
+  it('resets all transient physics, ladder, whisker, and gaze refs in resetAIStateForRound', () => {
+    const ai = createTestAIContext(new THREE.Vector3(5, 6, 7));
+    ai.isCharging.current = true;
+    ai.isRolling.current = true;
+    ai.rollTimer.current = 0.5;
+    ai.jumpBufferTimer.current = 0.15;
+    ai.stumbleTimer.current = 0.4;
+    ai.stumbleVelocity.current.set(3, 0, -4);
+    ai.landingAnimTimer.current = 0.25;
+    ai.lastFallDist.current = 12;
+    ai.ladderState.current.isClimbing = true;
+    ai.ladderState.current.isLadderSliding = true;
+    ai.ladderState.current.isWallClimbing = true;
+    ai.ladderState.current.wallClimbProgress = 0.7;
+    ai.ladderState.current.wallClimbDir.set(1, 0);
+    ai.whiskerCenterHit.current = {
+      isBlocked: true,
+      hitPoint: new THREE.Vector3(1, 2, 3),
+      dist: 1.0,
+    };
+    ai.lookAtTarget.current = new THREE.Vector3(9, 9, 9);
+
+    const spawn = new THREE.Vector3(-4, 0, 3);
+    resetAIStateForRound(ai, spawn, null);
+
+    expect(ai.pos.current.equals(spawn)).toBe(true);
+    expect(ai.isCharging.current).toBe(false);
+    expect(ai.isRolling.current).toBe(false);
+    expect(ai.rollTimer.current).toBe(0);
+    expect(ai.jumpBufferTimer.current).toBe(0);
+    expect(ai.stumbleTimer.current).toBe(0);
+    expect(ai.stumbleVelocity.current.lengthSq()).toBe(0);
+    expect(ai.landingAnimTimer.current).toBe(0);
+    expect(ai.lastFallDist.current).toBe(0);
+    expect(ai.ladderState.current.isClimbing).toBe(false);
+    expect(ai.ladderState.current.isLadderSliding).toBe(false);
+    expect(ai.ladderState.current.isWallClimbing).toBe(false);
+    expect(ai.ladderState.current.wallClimbProgress).toBe(0);
+    expect(ai.ladderState.current.wallClimbDir.lengthSq()).toBe(0);
+    expect(ai.whiskerCenterHit.current).toBeNull();
+    expect(ai.lookAtTarget.current).toBeNull();
+  });
+});
+
+describe('AIController & NavigationGraph - Narrow 2-Square-Wide Corridors', () => {
+  const simulateCorridor = (options: {
+    boxes: CollisionBox[];
+    spawn: THREE.Vector3;
+    dest: THREE.Vector3;
+    mode?: GameMode;
+    dt?: number;
+    maxFrames?: number;
+  }) => {
+    const {
+      boxes,
+      spawn,
+      dest,
+      mode = GameMode.FREE,
+      dt = 1 / 60,
+      maxFrames = 420,
+    } = options;
+    const worldSize = 40;
+    const collisionGrid = new SpatialHashGrid(worldSize);
+    boxes.forEach((b) => collisionGrid.insert(b));
+    const empty = createEmptyGrid(worldSize);
+    const graph = new NavigationGraph({
+      objects: [],
+      collisionGrid,
+      bGrid: empty,
+      wGrid: empty,
+      sGrid: empty,
+      tGrid: empty,
+      ladderZones: [],
+      worldSize,
+    });
+
+    const ai = createTestAIContext(spawn);
+    resetAIStateForRound(ai, spawn, graph);
+    if (mode === GameMode.FREE) {
+      ai.isCustomDestination.current = true;
+      ai.hidingSpot.current.copy(dest);
+    }
+
+    const camera = new THREE.PerspectiveCamera();
+    const keys = { current: {} };
+    const playerPos = mode === GameMode.HIDE_AND_SEEK ? dest.clone() : new THREE.Vector3(-18, 0, -18);
+    const playerVel = new THREE.Vector3();
+
+    let clears = 0;
+    let prevLen = 0;
+    let maxY = 0;
+    let reached = false;
+
+    for (let f = 0; f < maxFrames; f++) {
+      const decision = updateAIDecisionAndInput(ai, {
+        dt,
+        status: GameStatus.PLAYING,
+        mode,
+        currentRound: 1,
+        worldSize,
+        addDestinationMode: mode === GameMode.FREE,
+        playerPos,
+        playerVel,
+        playerNoiseLevel: 0,
+        collisionGrid,
+        bGrid: empty,
+        wGrid: empty,
+        ladderZones: [],
+        navGraph: graph,
+        onEmojiChange: () => {},
+      });
+
+      if (prevLen > 0 && ai.path.current.length === 0) clears++;
+      prevLen = ai.path.current.length;
+
+      updatePlayerPhysics(
+        dt,
+        ai.pos.current,
+        ai.vel.current,
+        ai.isGrounded,
+        ai.isCharging,
+        ai.landingAnimTimer,
+        ai.jumpDelayTimer,
+        ai.airTimeHighPoint,
+        ai.stamina,
+        ai.stunTimer,
+        ai.stunTimer.current > 0,
+        keys,
+        ai.lastDir,
+        ai.jumpPressedPrev,
+        0.85,
+        collisionGrid,
+        empty,
+        empty,
+        worldSize,
+        decision.aiCanMove,
+        ai.rollTimer,
+        ai.jumpBufferTimer,
+        ai.isRolling,
+        ai.stumbleTimer,
+        ai.stumbleVelocity,
+        camera,
+        ai.lastFallDist,
+        -1,
+        0,
+        [],
+        decision.aiInput,
+        ai.ladderState,
+      );
+
+      if (ai.pos.current.y > maxY) maxY = ai.pos.current.y;
+      if (ai.pos.current.distanceTo(dest) < 1.2) {
+        reached = true;
+        break;
+      }
+    }
+
+    return { reached, clears, maxY, avoidCount: ai.avoidNodeIds.current.size };
+  };
+
+  it('navigates an enclosed 2-square-wide S-corridor with two 90-degree turns smoothly', () => {
+    const res = simulateCorridor({
+      boxes: [
+        { minX: -18, maxX: 0, minY: 0, maxY: 12, minZ: -12, maxZ: 12 },
+        { minX: 2, maxX: 18, minY: 0, maxY: 12, minZ: -12, maxZ: -2 },
+        { minX: 0, maxX: 6, minY: 0, maxY: 12, minZ: 0, maxZ: 12 },
+        { minX: 8, maxX: 18, minY: 0, maxY: 12, minZ: -2, maxZ: 12 },
+      ],
+      spawn: new THREE.Vector3(1.0, 0, -10.0),
+      dest: new THREE.Vector3(7.0, 0, 10.0),
+    });
+
+    expect(res.reached).toBe(true);
+    expect(res.clears).toBe(0);
+    expect(res.avoidCount).toBe(0);
+  });
+
+  it('navigates a 2-square-wide corridor along the world border without path clears', () => {
+    const res = simulateCorridor({
+      boxes: [{ minX: -18, maxX: 20, minY: 0, maxY: 12, minZ: -6, maxZ: 6 }],
+      spawn: new THREE.Vector3(-12, 0, -10),
+      dest: new THREE.Vector3(-12, 0, 10),
+    });
+
+    expect(res.reached).toBe(true);
+    expect(res.clears).toBe(0);
+    expect(res.avoidCount).toBe(0);
+  });
+
+  it('walks through a 2-square alley between 1-story buildings instead of climbing the roof', () => {
+    const res = simulateCorridor({
+      boxes: [
+        { minX: -18, maxX: 0, minY: 0, maxY: 6.3, minZ: -5, maxZ: 5 },
+        { minX: 2, maxX: 18, minY: 0, maxY: 6.3, minZ: -5, maxZ: 5 },
+      ],
+      spawn: new THREE.Vector3(-8, 0, -6),
+      dest: new THREE.Vector3(8, 0, 6),
+    });
+
+    expect(res.reached).toBe(true);
+    expect(res.clears).toBe(0);
+    expect(res.maxY).toBeLessThan(1.0);
+  });
+
+  it('pursues a visible player into a 2-square-wide corridor at 30 FPS without deadlocking', () => {
+    const res = simulateCorridor({
+      boxes: [
+        { minX: -18, maxX: 0, minY: 0, maxY: 12, minZ: -6, maxZ: 6 },
+        { minX: 2, maxX: 18, minY: 0, maxY: 12, minZ: -6, maxZ: 6 },
+      ],
+      spawn: new THREE.Vector3(-4, 0, -7),
+      dest: new THREE.Vector3(1.0, 0, 8.0),
+      mode: GameMode.HIDE_AND_SEEK,
+      dt: 1 / 30,
+      maxFrames: 180,
+    });
+
+    expect(res.reached).toBe(true);
+    expect(res.clears).toBe(0);
+  });
+
+  it('descends cleanly from a rooftop via ladder without getting stuck at the top', () => {
+    const worldSize = 40;
+    const collisionGrid = new SpatialHashGrid(worldSize);
+    const roofHeight = 6.3;
+    collisionGrid.insert({
+      minX: -4,
+      maxX: 4,
+      minY: 0,
+      maxY: roofHeight,
+      minZ: -4,
+      maxZ: 4,
+    });
+    const empty = createEmptyGrid(worldSize);
+    const ladderZones = [
+      {
+        minX: -1.5,
+        maxX: 1.5,
+        minY: 0,
+        maxY: roofHeight,
+        minZ: -5.5,
+        maxZ: -2.5,
+        faceAngle: 0,
+        railX: 0,
+        railZ: -4.4,
+      },
+    ];
+    const graph = new NavigationGraph({
+      objects: [],
+      collisionGrid,
+      bGrid: empty,
+      wGrid: empty,
+      sGrid: empty,
+      tGrid: empty,
+      ladderZones,
+      worldSize,
+    });
+
+    const spawn = new THREE.Vector3(0, roofHeight, 0);
+    const dest = new THREE.Vector3(0, 0, -9);
+    const ai = createTestAIContext(spawn);
+    resetAIStateForRound(ai, spawn, graph);
+    ai.isCustomDestination.current = true;
+    ai.hidingSpot.current.copy(dest);
+
+    const camera = new THREE.PerspectiveCamera();
+    const keys = { current: {} };
+    const playerPos = new THREE.Vector3(-18, 0, -18);
+    const playerVel = new THREE.Vector3();
+
+    let reachedGround = false;
+    for (let f = 0; f < 300; f++) {
+      const decision = updateAIDecisionAndInput(ai, {
+        dt: 1 / 60,
+        status: GameStatus.PLAYING,
+        mode: GameMode.FREE,
+        currentRound: 1,
+        worldSize,
+        addDestinationMode: true,
+        playerPos,
+        playerVel,
+        playerNoiseLevel: 0,
+        collisionGrid,
+        bGrid: empty,
+        wGrid: empty,
+        ladderZones,
+        navGraph: graph,
+        onEmojiChange: () => {},
+      });
+
+      updatePlayerPhysics(
+        1 / 60,
+        ai.pos.current,
+        ai.vel.current,
+        ai.isGrounded,
+        ai.isCharging,
+        ai.landingAnimTimer,
+        ai.jumpDelayTimer,
+        ai.airTimeHighPoint,
+        ai.stamina,
+        ai.stunTimer,
+        ai.stunTimer.current > 0,
+        keys,
+        ai.lastDir,
+        ai.jumpPressedPrev,
+        0.85,
+        collisionGrid,
+        empty,
+        empty,
+        worldSize,
+        decision.aiCanMove,
+        ai.rollTimer,
+        ai.jumpBufferTimer,
+        ai.isRolling,
+        ai.stumbleTimer,
+        ai.stumbleVelocity,
+        camera,
+        ai.lastFallDist,
+        -1,
+        0,
+        ladderZones,
+        decision.aiInput,
+        ai.ladderState,
+      );
+
+      if (ai.pos.current.distanceTo(dest) < 1.5 && ai.pos.current.y < 0.5) {
+        reachedGround = true;
+        break;
+      }
+    }
+
+    expect(reachedGround).toBe(true);
+    expect(ai.ladderState.current.isClimbing).toBe(false);
+    expect(ai.ladderState.current.isLadderSliding).toBe(false);
+  });
+
+  it('generates 5 well-distributed reachable flags across the map away from hider spawn', () => {
+    const worldSize = 40;
+    const collisionGrid = new SpatialHashGrid(worldSize);
+    // Add a tall 12m building without a ladder in quadrant 4 -> flags must NOT spawn on its roof
+    collisionGrid.insert({
+      minX: 4,
+      maxX: 10,
+      minY: 0,
+      maxY: 12.3,
+      minZ: 4,
+      maxZ: 10,
+    });
+    const empty = createEmptyGrid(worldSize);
+    const graph = new NavigationGraph({
+      objects: [],
+      collisionGrid,
+      bGrid: empty,
+      wGrid: empty,
+      sGrid: empty,
+      tGrid: empty,
+      ladderZones: [],
+      worldSize,
+    });
+
+    const hiderSpawn = new THREE.Vector3(-12, 0, -12);
+    const seekerSpawn = new THREE.Vector3(12, 0, 12);
+    const flags = generateDistributedFlags(graph, hiderSpawn, seekerSpawn, 5);
+
+    expect(flags).toHaveLength(5);
+    for (let i = 0; i < flags.length; i++) {
+      expect(flags[i].collected).toBe(false);
+      // Never in hider's starting quadrant (x < 0 && z < 0)
+      expect(flags[i].x < 0 && flags[i].z < 0).toBe(false);
+      // Away from map borders (worldSize=40 => half=20, margin=4.8 => |x|,|z| <= 15.2)
+      expect(Math.abs(flags[i].x)).toBeLessThanOrEqual(15.5);
+      expect(Math.abs(flags[i].z)).toBeLessThanOrEqual(15.5);
+      // Never on top of the tall 12.3m building without a ladder
+      expect(flags[i].y).toBeLessThanOrEqual(7.0);
+      // Well away from hider spawn
+      expect(Math.hypot(flags[i].x - hiderSpawn.x, flags[i].z - hiderSpawn.z)).toBeGreaterThanOrEqual(7.5);
+      // Well spaced from every other flag
+      for (let j = i + 1; j < flags.length; j++) {
+        const pairDist = Math.hypot(flags[i].x - flags[j].x, flags[i].z - flags[j].z);
+        expect(pairDist).toBeGreaterThan(9.5);
+      }
+    }
+  });
+
+  it('normalizes biome ratios proportionally and caps effective coverage realistically', () => {
+    const { shares, effectiveCoveragePct } = computeNormalizedBiomeShares({
+      farm: 40,
+      house: 40,
+      highrise: 40,
+      factory: 40,
+      ruins: 40,
+      foliage: 50,
+    });
+    expect(effectiveCoveragePct).toBe(64);
+    expect(shares.farm).toBeCloseTo(20, 4);
+    expect(shares.house).toBeCloseTo(20, 4);
+    expect(shares.highrise).toBeCloseTo(20, 4);
+    expect(shares.factory).toBeCloseTo(20, 4);
+    expect(shares.ruins).toBeCloseTo(20, 4);
+
+    const sparse = computeNormalizedBiomeShares({
+      farm: 0,
+      house: 30,
+      highrise: 0,
+      factory: 0,
+      ruins: 0,
+      foliage: 10,
+    });
+    expect(sparse.effectiveCoveragePct).toBe(30);
+    expect(sparse.shares.house).toBeCloseTo(100, 4);
+  });
+
+  it('generateCityLevel with DEFAULT_MAP_PRESET generates diverse biomes, painted streets, and accessible rooftops', () => {
+    const level = generateCityLevel(
+      new THREE.Vector2(0, 0),
+      {
+        worldSize: 60,
+        playerSpeed: 0.85,
+        staminaDuration: 2.0,
+        cameraZoom: 15,
+        cameraFollow: true,
+        ratios: { ...DEFAULT_MAP_PRESET.ratios },
+        riverWidth: DEFAULT_MAP_PRESET.riverWidth,
+        riverFlow: DEFAULT_MAP_PRESET.riverFlow,
+      },
+      1,
+    );
+
+    const typeCounts = new Map<string, number>();
+    for (const obj of level.objects) {
+      typeCounts.set(obj.type, (typeCounts.get(obj.type) ?? 0) + 1);
+    }
+
+    // Should contain a rich mix of buildings, farms/wheat, ruins, and flowers
+    const buildingTypesPresent =
+      (typeCounts.get('box') ? 1 : 0) +
+      (typeCounts.get('highrise') ? 1 : 0) +
+      (typeCounts.get('factory') ? 1 : 0);
+    expect(buildingTypesPresent).toBeGreaterThanOrEqual(2);
+    expect(typeCounts.get('wheat') ?? 0).toBeGreaterThan(0);
+    expect(typeCounts.get('foliage') ?? 0).toBeGreaterThan(0);
+    expect(level.ladderZones.length).toBeGreaterThan(0);
+
+    // Asphalt streets (sGrid === 2) and concrete yards (sGrid === 3) should be painted, and never overwrite water
+    let streetTiles = 0;
+    let concreteTiles = 0;
+    let waterTiles = 0;
+    for (let x = 0; x < level.sGrid.length; x++) {
+      for (let z = 0; z < level.sGrid[x].length; z++) {
+        const s = level.sGrid[x][z];
+        if (s === 2) streetTiles++;
+        if (s === 3) concreteTiles++;
+        if (level.wGrid[x][z] === 1) {
+          waterTiles++;
+          expect(s).toBe(1);
+        }
+      }
+    }
+    expect(streetTiles).toBeGreaterThan(20);
+    expect(concreteTiles).toBeGreaterThan(0);
+    expect(waterTiles).toBeGreaterThan(0);
+  });
+
+  it('never generates jump edges between 1.2m fences across a farm and walks across them instead', () => {
+    const worldSize = 30;
+    const collisionGrid = new SpatialHashGrid(worldSize);
+    // Two parallel farm fences (height 1.2m) separated by 4m of open wheat field
+    for (let z = -4; z <= 4; z++) {
+      collisionGrid.insert({
+        minX: -2.25,
+        maxX: -1.75,
+        minY: 0,
+        maxY: 1.2,
+        minZ: z - 0.25,
+        maxZ: z + 0.25,
+      });
+      collisionGrid.insert({
+        minX: 1.75,
+        maxX: 2.25,
+        minY: 0,
+        maxY: 1.2,
+        minZ: z - 0.25,
+        maxZ: z + 0.25,
+      });
+    }
+    const empty = createEmptyGrid(worldSize);
+    const graph = new NavigationGraph({
+      objects: [],
+      collisionGrid,
+      bGrid: empty,
+      wGrid: empty,
+      sGrid: empty,
+      tGrid: empty,
+      ladderZones: [],
+      worldSize,
+    });
+
+    // Zero jump edges should exist anywhere between ground/fences on dry land
+    let jumpEdgeCount = 0;
+    graph.edges.forEach((edgeList) => {
+      for (const e of edgeList) {
+        if (e.type === 'jump') jumpEdgeCount++;
+      }
+    });
+    expect(jumpEdgeCount).toBe(0);
+
+    // Path across both fences must exist and use walk edges (never jump)
+    const path = graph.findPath(new THREE.Vector3(-4, 0, 0), new THREE.Vector3(4, 0, 0));
+    expect(path).not.toBeNull();
+    expect(path!.length).toBeGreaterThan(1);
+    for (let i = 0; i < path!.length - 1; i++) {
+      expect(graph.getEdgeType(path![i], path![i + 1])).not.toBe('jump');
+    }
+  });
+});
+
+describe('AIController - Fluid Human-Like Navigation & Bug Fixes', () => {
+  it('exits a flowing river near the downstream map edge cleanly onto dry land without path clears', () => {
+    const worldSize = 40;
+    const collisionGrid = new SpatialHashGrid(worldSize);
+    const empty = createEmptyGrid(worldSize);
+    const wGrid = createEmptyGrid(worldSize);
+    // 4m wide river running N->S (riverOrientation = 0) along x in [-2, 2] (gx = 18..21)
+    for (let gx = 18; gx <= 21; gx++) {
+      for (let gz = 0; gz < worldSize; gz++) {
+        wGrid[gx][gz] = 1;
+      }
+    }
+    const graph = new NavigationGraph({
+      objects: [],
+      collisionGrid,
+      bGrid: empty,
+      wGrid,
+      sGrid: empty,
+      tGrid: empty,
+      ladderZones: [],
+      worldSize,
+    });
+
+    // Spawn inside river near the downstream map edge (z = +17.5, halfSize = 20)
+    const spawn = new THREE.Vector3(0, WATER_DEPTH_LEVEL, 17.5);
+    const dest = new THREE.Vector3(8, 0, 14);
+    const ai = createTestAIContext(spawn);
+    resetAIStateForRound(ai, spawn, graph);
+    ai.isCustomDestination.current = true;
+    ai.hidingSpot.current.copy(dest);
+    ai.stamina.current = 18; // Even starting low stamina should exit cleanly without wall-climb freeze
+
+    const camera = new THREE.PerspectiveCamera();
+    const keys = { current: {} };
+    const playerPos = new THREE.Vector3(-16, 0, -16);
+    const playerVel = new THREE.Vector3();
+
+    let reachedDryDest = false;
+    let exitedWater = false;
+    let pathClears = 0;
+    let prevLen = 0;
+
+    for (let f = 0; f < 360; f++) {
+      const decision = updateAIDecisionAndInput(ai, {
+        dt: 1 / 60,
+        status: GameStatus.PLAYING,
+        mode: GameMode.FREE,
+        currentRound: 1,
+        worldSize,
+        addDestinationMode: true,
+        playerPos,
+        playerVel,
+        playerNoiseLevel: 0,
+        collisionGrid,
+        bGrid: empty,
+        wGrid,
+        ladderZones: [],
+        navGraph: graph,
+        onEmojiChange: () => {},
+      });
+
+      if (prevLen > 0 && ai.path.current.length === 0) pathClears++;
+      prevLen = ai.path.current.length;
+
+      updatePlayerPhysics(
+        1 / 60,
+        ai.pos.current,
+        ai.vel.current,
+        ai.isGrounded,
+        ai.isCharging,
+        ai.landingAnimTimer,
+        ai.jumpDelayTimer,
+        ai.airTimeHighPoint,
+        ai.stamina,
+        ai.stunTimer,
+        ai.stunTimer.current > 0,
+        keys,
+        ai.lastDir,
+        ai.jumpPressedPrev,
+        0.85,
+        collisionGrid,
+        empty,
+        wGrid,
+        worldSize,
+        decision.aiCanMove,
+        ai.rollTimer,
+        ai.jumpBufferTimer,
+        ai.isRolling,
+        ai.stumbleTimer,
+        ai.stumbleVelocity,
+        camera,
+        ai.lastFallDist,
+        0, // N->S current pushing toward +Z edge
+        4.0,
+        [],
+        decision.aiInput,
+        ai.ladderState,
+      );
+
+      if (ai.pos.current.y >= -0.05 && ai.pos.current.x > 2.5) {
+        exitedWater = true;
+      }
+      if (ai.pos.current.distanceTo(dest) < 1.5 && ai.pos.current.y >= -0.1) {
+        reachedDryDest = true;
+        break;
+      }
+    }
+
+    expect(exitedWater).toBe(true);
+    expect(reachedDryDest).toBe(true);
+    expect(pathClears).toBe(0);
+    expect(ai.avoidNodeIds.current.size).toBe(0);
+  });
+
+  it('walks smoothly across 1.2m farm fences without jumping, blacklisting nodes, or clearing paths', () => {
+    const worldSize = 30;
+    const collisionGrid = new SpatialHashGrid(worldSize);
+    for (let z = -6; z <= 6; z++) {
+      collisionGrid.insert({
+        minX: -0.25,
+        maxX: 0.25,
+        minY: 0,
+        maxY: 1.2,
+        minZ: z - 0.5,
+        maxZ: z + 0.5,
+      });
+    }
+    const empty = createEmptyGrid(worldSize);
+    const graph = new NavigationGraph({
+      objects: [],
+      collisionGrid,
+      bGrid: empty,
+      wGrid: empty,
+      sGrid: empty,
+      tGrid: empty,
+      ladderZones: [],
+      worldSize,
+    });
+
+    const spawn = new THREE.Vector3(-4, 0, 0);
+    const dest = new THREE.Vector3(4, 0, 0);
+    const ai = createTestAIContext(spawn);
+    resetAIStateForRound(ai, spawn, graph);
+    ai.isCustomDestination.current = true;
+    ai.hidingSpot.current.copy(dest);
+
+    const camera = new THREE.PerspectiveCamera();
+    const keys = { current: {} };
+    const playerPos = new THREE.Vector3(-12, 0, -12);
+    const playerVel = new THREE.Vector3();
+
+    let jumped = false;
+    let reached = false;
+    let clears = 0;
+    let prevLen = 0;
+
+    for (let f = 0; f < 240; f++) {
+      const decision = updateAIDecisionAndInput(ai, {
+        dt: 1 / 60,
+        status: GameStatus.PLAYING,
+        mode: GameMode.FREE,
+        currentRound: 1,
+        worldSize,
+        addDestinationMode: true,
+        playerPos,
+        playerVel,
+        playerNoiseLevel: 0,
+        collisionGrid,
+        bGrid: empty,
+        wGrid: empty,
+        ladderZones: [],
+        navGraph: graph,
+        onEmojiChange: () => {},
+      });
+
+      if (decision.aiInput.jump) jumped = true;
+      if (prevLen > 0 && ai.path.current.length === 0) clears++;
+      prevLen = ai.path.current.length;
+
+      updatePlayerPhysics(
+        1 / 60,
+        ai.pos.current,
+        ai.vel.current,
+        ai.isGrounded,
+        ai.isCharging,
+        ai.landingAnimTimer,
+        ai.jumpDelayTimer,
+        ai.airTimeHighPoint,
+        ai.stamina,
+        ai.stunTimer,
+        ai.stunTimer.current > 0,
+        keys,
+        ai.lastDir,
+        ai.jumpPressedPrev,
+        0.85,
+        collisionGrid,
+        empty,
+        empty,
+        worldSize,
+        decision.aiCanMove,
+        ai.rollTimer,
+        ai.jumpBufferTimer,
+        ai.isRolling,
+        ai.stumbleTimer,
+        ai.stumbleVelocity,
+        camera,
+        ai.lastFallDist,
+        -1,
+        0,
+        [],
+        decision.aiInput,
+        ai.ladderState,
+      );
+
+      if (ai.pos.current.distanceTo(dest) < 1.2) {
+        reached = true;
+        break;
+      }
+    }
+
+    expect(reached).toBe(true);
+    expect(jumped).toBe(false);
+    expect(clears).toBe(0);
+    expect(ai.avoidNodeIds.current.size).toBe(0);
+  });
+
+  it('paces sprint stamina smoothly with hysteresis instead of frame-to-frame run/walk flicker', () => {
+    const worldSize = 60;
+    const collisionGrid = new SpatialHashGrid(worldSize);
+    const empty = createEmptyGrid(worldSize);
+    const graph = new NavigationGraph({
+      objects: [],
+      collisionGrid,
+      bGrid: empty,
+      wGrid: empty,
+      sGrid: empty,
+      tGrid: empty,
+      ladderZones: [],
+      worldSize,
+    });
+
+    const spawn = new THREE.Vector3(-24, 0, 0);
+    const dest = new THREE.Vector3(24, 0, 0);
+    const ai = createTestAIContext(spawn);
+    resetAIStateForRound(ai, spawn, graph);
+    ai.isCustomDestination.current = true;
+    ai.hidingSpot.current.copy(dest);
+    ai.stamina.current = 40;
+
+    const camera = new THREE.PerspectiveCamera();
+    const keys = { current: {} };
+    const playerPos = new THREE.Vector3(-25, 0, -25);
+    const playerVel = new THREE.Vector3();
+
+    let runToggleCount = 0;
+    let prevRun: boolean | null = null;
+
+    for (let f = 0; f < 240; f++) {
+      const decision = updateAIDecisionAndInput(ai, {
+        dt: 1 / 60,
+        status: GameStatus.PLAYING,
+        mode: GameMode.FREE,
+        currentRound: 1,
+        worldSize,
+        addDestinationMode: true,
+        playerPos,
+        playerVel,
+        playerNoiseLevel: 0,
+        collisionGrid,
+        bGrid: empty,
+        wGrid: empty,
+        ladderZones: [],
+        navGraph: graph,
+        onEmojiChange: () => {},
+      });
+
+      if (prevRun !== null && decision.aiInput.run !== prevRun) {
+        runToggleCount++;
+      }
+      prevRun = decision.aiInput.run;
+
+      updatePlayerPhysics(
+        1 / 60,
+        ai.pos.current,
+        ai.vel.current,
+        ai.isGrounded,
+        ai.isCharging,
+        ai.landingAnimTimer,
+        ai.jumpDelayTimer,
+        ai.airTimeHighPoint,
+        ai.stamina,
+        ai.stunTimer,
+        ai.stunTimer.current > 0,
+        keys,
+        ai.lastDir,
+        ai.jumpPressedPrev,
+        0.85,
+        collisionGrid,
+        empty,
+        empty,
+        worldSize,
+        decision.aiCanMove,
+        ai.rollTimer,
+        ai.jumpBufferTimer,
+        ai.isRolling,
+        ai.stumbleTimer,
+        ai.stumbleVelocity,
+        camera,
+        ai.lastFallDist,
+        -1,
+        0,
+        [],
+        decision.aiInput,
+        ai.ladderState,
+      );
+    }
+
+    // Previously toggled dozens of times around 25% stamina; with hysteresis, <= 3 transitions over 4s
+    expect(runToggleCount).toBeLessThanOrEqual(3);
+  });
+
+  it('keeps Hider silent when sneaking near Seeker out of sight and commits to escape routes without thrashing', () => {
+    const worldSize = 40;
+    const collisionGrid = new SpatialHashGrid(worldSize);
+    // Wall dividing Seeker (z = -6) and Hider (z = +2)
+    collisionGrid.insert({
+      minX: -8,
+      maxX: 8,
+      minY: 0,
+      maxY: 6.0,
+      minZ: -3,
+      maxZ: -1,
+    });
+    const empty = createEmptyGrid(worldSize);
+    const graph = new NavigationGraph({
+      objects: [],
+      collisionGrid,
+      bGrid: empty,
+      wGrid: empty,
+      sGrid: empty,
+      tGrid: empty,
+      ladderZones: [],
+      worldSize,
+    });
+
+    // 1. Stealth check: Seeker nearby behind wall (no LOS, ~8m away) -> Hider walks silently
+    const ai = createTestAIContext(new THREE.Vector3(0, 0, 2));
+    resetAIStateForRound(ai, new THREE.Vector3(0, 0, 2), graph);
+    ai.hidingSpot.current.set(10, 0, 8);
+    ai.pathRecalcTimer.current = 999;
+
+    const stealthDecision = updateAIDecisionAndInput(ai, {
+      dt: 1 / 60,
+      status: GameStatus.PLAYING,
+      mode: GameMode.HIDE_AND_SEEK,
+      currentRound: 2, // even round => AI is Hider
+      worldSize,
+      addDestinationMode: false,
+      playerPos: new THREE.Vector3(0, 0, -6),
+      playerVel: new THREE.Vector3(0, 0, 0),
+      playerNoiseLevel: 0,
+      collisionGrid,
+      bGrid: empty,
+      wGrid: empty,
+      ladderZones: [],
+      navGraph: graph,
+      onEmojiChange: () => {},
+    });
+
+    expect(stealthDecision.isAISeeker).toBe(false);
+    expect(stealthDecision.aiHasVisualContact).toBe(false);
+    expect(stealthDecision.aiInput.moveDir.lengthSq()).toBeGreaterThan(0.1);
+    expect(stealthDecision.aiInput.run).toBe(false);
+
+    // 2. Escape-route commitment: Hider running away from visible Seeker keeps its safe escape target across fleeCooldown
+    const aiFlee = createTestAIContext(new THREE.Vector3(0, 0, 4));
+    resetAIStateForRound(aiFlee, new THREE.Vector3(0, 0, 4), graph);
+    const safeEscapeSpot = new THREE.Vector3(0, 0, 17);
+    aiFlee.hidingSpot.current.copy(safeEscapeSpot);
+    aiFlee.pathRecalcTimer.current = 999;
+    aiFlee.fleeTimer.current = 0;
+
+    // Frame 1: build path away from Seeker at (0, 0, -0.5) (visible at z=+10 vs z=+4)
+    const seekerPos = new THREE.Vector3(-4, 0, 1);
+    const seekerVel = new THREE.Vector3(0, 0, 0);
+    updateAIDecisionAndInput(aiFlee, {
+      dt: 1 / 60,
+      status: GameStatus.PLAYING,
+      mode: GameMode.HIDE_AND_SEEK,
+      currentRound: 2,
+      worldSize,
+      addDestinationMode: false,
+      playerPos: seekerPos,
+      playerVel: seekerVel,
+      playerNoiseLevel: 0,
+      collisionGrid,
+      bGrid: empty,
+      wGrid: empty,
+      ladderZones: [],
+      navGraph: graph,
+      onEmojiChange: () => {},
+    });
+
+    // Advance fleeTimer past fleeCooldown while Seeker is still behind Hider
+    aiFlee.fleeTimer.current = 1.5;
+    updateAIDecisionAndInput(aiFlee, {
+      dt: 1 / 60,
+      status: GameStatus.PLAYING,
+      mode: GameMode.HIDE_AND_SEEK,
+      currentRound: 2,
+      worldSize,
+      addDestinationMode: false,
+      playerPos: seekerPos,
+      playerVel: seekerVel,
+      playerNoiseLevel: 0,
+      collisionGrid,
+      bGrid: empty,
+      wGrid: empty,
+      ladderZones: [],
+      navGraph: graph,
+      onEmojiChange: () => {},
+    });
+
+    // Should stay committed to safeEscapeSpot instead of thrashing to a new random spot
+    expect(aiFlee.hidingSpot.current.distanceTo(safeEscapeSpot)).toBeLessThan(0.01);
+  });
+
+  it('matches the exact indexed ladder when two buildings across a 2.5m alley both have ladders', () => {
+    const worldSize = 40;
+    const collisionGrid = new SpatialHashGrid(worldSize);
+    const roofHeight = 6.3;
+
+    // Building A (West): x in [-7, -1.5], z in [-3, 3]
+    collisionGrid.insert({
+      minX: -7,
+      maxX: -1.5,
+      minY: 0,
+      maxY: roofHeight,
+      minZ: -3,
+      maxZ: 3,
+    });
+    // Building B (East): x in [1.5, 7], z in [-3, 3] (3m alley between x=-1.5 and x=1.5)
+    collisionGrid.insert({
+      minX: 1.5,
+      maxX: 7,
+      minY: 0,
+      maxY: roofHeight,
+      minZ: -3,
+      maxZ: 3,
+    });
+
+    const empty = createEmptyGrid(worldSize);
+    // Ladder 0 on Building A's East face (facing -X) and Ladder 1 on Building B's West face (facing +X), <3m apart!
+    const ladderZones = [
+      {
+        minX: -2.0,
+        maxX: -0.6,
+        minY: 0,
+        maxY: roofHeight,
+        minZ: -1.2,
+        maxZ: 1.2,
+        faceAngle: -Math.PI / 2,
+        railX: -1.1,
+        railZ: 0,
+      },
+      {
+        minX: 0.6,
+        maxX: 2.0,
+        minY: 0,
+        maxY: roofHeight,
+        minZ: -1.2,
+        maxZ: 1.2,
+        faceAngle: Math.PI / 2,
+        railX: 1.1,
+        railZ: 0,
+      },
+    ];
+
+    const graph = new NavigationGraph({
+      objects: [],
+      collisionGrid,
+      bGrid: empty,
+      wGrid: empty,
+      sGrid: empty,
+      tGrid: empty,
+      ladderZones,
+      worldSize,
+    });
+
+    const spawn = new THREE.Vector3(0, 0, -6);
+    const destRoofB = new THREE.Vector3(4.5, roofHeight, 0);
+    const ai = createTestAIContext(spawn);
+    resetAIStateForRound(ai, spawn, graph);
+    ai.isCustomDestination.current = true;
+    ai.hidingSpot.current.copy(destRoofB);
+
+    const camera = new THREE.PerspectiveCamera();
+    const keys = { current: {} };
+    const playerPos = new THREE.Vector3(-18, 0, -18);
+    const playerVel = new THREE.Vector3();
+
+    let reachedRoofB = false;
+    for (let f = 0; f < 360; f++) {
+      const decision = updateAIDecisionAndInput(ai, {
+        dt: 1 / 60,
+        status: GameStatus.PLAYING,
+        mode: GameMode.FREE,
+        currentRound: 1,
+        worldSize,
+        addDestinationMode: true,
+        playerPos,
+        playerVel,
+        playerNoiseLevel: 0,
+        collisionGrid,
+        bGrid: empty,
+        wGrid: empty,
+        ladderZones,
+        navGraph: graph,
+        onEmojiChange: () => {},
+      });
+
+      updatePlayerPhysics(
+        1 / 60,
+        ai.pos.current,
+        ai.vel.current,
+        ai.isGrounded,
+        ai.isCharging,
+        ai.landingAnimTimer,
+        ai.jumpDelayTimer,
+        ai.airTimeHighPoint,
+        ai.stamina,
+        ai.stunTimer,
+        ai.stunTimer.current > 0,
+        keys,
+        ai.lastDir,
+        ai.jumpPressedPrev,
+        0.85,
+        collisionGrid,
+        empty,
+        empty,
+        worldSize,
+        decision.aiCanMove,
+        ai.rollTimer,
+        ai.jumpBufferTimer,
+        ai.isRolling,
+        ai.stumbleTimer,
+        ai.stumbleVelocity,
+        camera,
+        ai.lastFallDist,
+        -1,
+        0,
+        ladderZones,
+        decision.aiInput,
+        ai.ladderState,
+      );
+
+      if (ai.isGrounded.current && ai.pos.current.y >= roofHeight - 0.1 && ai.pos.current.x > 1.5) {
+        reachedRoofB = true;
+        break;
+      }
+    }
+
+    expect(reachedRoofB).toBe(true);
+  });
+
+  it('navigates fluidly across a real generated city level without NaN, bounds escapes, or permanent stalls', () => {
+    const worldSize = 60;
+    const level = generateCityLevel(
+      new THREE.Vector2(0, 0),
+      {
+        worldSize,
+        playerSpeed: 0.85,
+        staminaDuration: 2.0,
+        cameraZoom: 15,
+        cameraFollow: true,
+        ratios: { ...DEFAULT_MAP_PRESET.ratios },
+        riverWidth: DEFAULT_MAP_PRESET.riverWidth,
+        riverFlow: DEFAULT_MAP_PRESET.riverFlow,
+      },
+      7,
+    );
+    const graph = new NavigationGraph({
+      objects: level.objects,
+      collisionGrid: level.collisionGrid,
+      bGrid: level.bGrid,
+      wGrid: level.wGrid,
+      sGrid: level.sGrid,
+      tGrid: level.tGrid,
+      ladderZones: level.ladderZones,
+      worldSize,
+    });
+
+    const wheatCells = new Set<number>();
+    const half = worldSize / 2;
+    for (const obj of level.objects) {
+      if (obj.type === 'wheat') {
+        const gx = Math.max(0, Math.min(worldSize - 1, Math.floor(obj.position[0] + half)));
+        const gz = Math.max(0, Math.min(worldSize - 1, Math.floor(obj.position[2] + half)));
+        wheatCells.add(gx * worldSize + gz);
+      }
+    }
+
+    const spawnNode = graph.nodesArray.find((n) => !n.isWater && n.y < 0.5)!;
+    const spawn = new THREE.Vector3(spawnNode.x, spawnNode.y, spawnNode.z);
+    const ai = createTestAIContext(spawn);
+    resetAIStateForRound(ai, spawn, graph);
+
+    const camera = new THREE.PerspectiveCamera();
+    const keys = { current: {} };
+    const playerPos = new THREE.Vector3(-spawn.x * 0.5, 0, -spawn.z * 0.5);
+    const playerVel = new THREE.Vector3();
+
+    let totalDistance = 0;
+    const prev = spawn.clone();
+
+    for (let f = 0; f < 480; f++) {
+      const decision = updateAIDecisionAndInput(ai, {
+        dt: 1 / 60,
+        status: GameStatus.PLAYING,
+        mode: GameMode.HIDE_AND_SEEK,
+        currentRound: 1, // Seeker patrolling/searching real city
+        worldSize,
+        addDestinationMode: false,
+        playerPos,
+        playerVel,
+        playerNoiseLevel: 0,
+        collisionGrid: level.collisionGrid,
+        bGrid: level.bGrid,
+        wGrid: level.wGrid,
+        ladderZones: level.ladderZones,
+        navGraph: graph,
+        onEmojiChange: () => {},
+        wheatCells,
+      });
+
+      updatePlayerPhysics(
+        1 / 60,
+        ai.pos.current,
+        ai.vel.current,
+        ai.isGrounded,
+        ai.isCharging,
+        ai.landingAnimTimer,
+        ai.jumpDelayTimer,
+        ai.airTimeHighPoint,
+        ai.stamina,
+        ai.stunTimer,
+        ai.stunTimer.current > 0,
+        keys,
+        ai.lastDir,
+        ai.jumpPressedPrev,
+        0.85,
+        level.collisionGrid,
+        level.bGrid,
+        level.wGrid,
+        worldSize,
+        decision.aiCanMove,
+        ai.rollTimer,
+        ai.jumpBufferTimer,
+        ai.isRolling,
+        ai.stumbleTimer,
+        ai.stumbleVelocity,
+        camera,
+        ai.lastFallDist,
+        level.riverOrientation,
+        DEFAULT_MAP_PRESET.riverFlow,
+        level.ladderZones,
+        decision.aiInput,
+        ai.ladderState,
+      );
+
+      expect(Number.isFinite(ai.pos.current.x)).toBe(true);
+      expect(Number.isFinite(ai.pos.current.y)).toBe(true);
+      expect(Number.isFinite(ai.pos.current.z)).toBe(true);
+      expect(Math.abs(ai.pos.current.x)).toBeLessThanOrEqual(half);
+      expect(Math.abs(ai.pos.current.z)).toBeLessThanOrEqual(half);
+
+      totalDistance += ai.pos.current.distanceTo(prev);
+      prev.copy(ai.pos.current);
+    }
+
+    // Over 8 simulated seconds, Seeker must traverse meaningful ground smoothly
+    expect(totalDistance).toBeGreaterThan(25.0);
+  });
+
+  it('steps directly over a continuous wall-to-wall 1.2m fence without jumping or path invalidation', () => {
+    const worldSize = 30;
+    const collisionGrid = new SpatialHashGrid(worldSize);
+    // Continuous 1x1 cell-aligned 1.2m fence spanning the entire map width (x in [-1, 0])
+    for (let z = -15; z < 15; z++) {
+      collisionGrid.insert({
+        minX: -1.0,
+        maxX: 0.0,
+        minY: 0,
+        maxY: 1.2,
+        minZ: z,
+        maxZ: z + 1.0,
+      });
+    }
+    const empty = createEmptyGrid(worldSize);
+    const graph = new NavigationGraph({
+      objects: [],
+      collisionGrid,
+      bGrid: empty,
+      wGrid: empty,
+      sGrid: empty,
+      tGrid: empty,
+      ladderZones: [],
+      worldSize,
+    });
+
+    const spawn = new THREE.Vector3(-4, 0, 0);
+    const dest = new THREE.Vector3(4, 0, 0);
+    const ai = createTestAIContext(spawn);
+    resetAIStateForRound(ai, spawn, graph);
+    ai.isCustomDestination.current = true;
+    ai.hidingSpot.current.copy(dest);
+
+    const camera = new THREE.PerspectiveCamera();
+    const keys = { current: {} };
+    const playerPos = new THREE.Vector3(-12, 0, -12);
+    const playerVel = new THREE.Vector3();
+
+    let jumped = false;
+    let maxY = 0;
+    let reached = false;
+    let clears = 0;
+    let prevLen = 0;
+
+    for (let f = 0; f < 240; f++) {
+      const decision = updateAIDecisionAndInput(ai, {
+        dt: 1 / 60,
+        status: GameStatus.PLAYING,
+        mode: GameMode.FREE,
+        currentRound: 1,
+        worldSize,
+        addDestinationMode: true,
+        playerPos,
+        playerVel,
+        playerNoiseLevel: 0,
+        collisionGrid,
+        bGrid: empty,
+        wGrid: empty,
+        ladderZones: [],
+        navGraph: graph,
+        onEmojiChange: () => {},
+      });
+
+      if (decision.aiInput.jump) jumped = true;
+      if (prevLen > 0 && ai.path.current.length === 0) clears++;
+      prevLen = ai.path.current.length;
+
+      updatePlayerPhysics(
+        1 / 60,
+        ai.pos.current,
+        ai.vel.current,
+        ai.isGrounded,
+        ai.isCharging,
+        ai.landingAnimTimer,
+        ai.jumpDelayTimer,
+        ai.airTimeHighPoint,
+        ai.stamina,
+        ai.stunTimer,
+        ai.stunTimer.current > 0,
+        keys,
+        ai.lastDir,
+        ai.jumpPressedPrev,
+        0.85,
+        collisionGrid,
+        empty,
+        empty,
+        worldSize,
+        decision.aiCanMove,
+        ai.rollTimer,
+        ai.jumpBufferTimer,
+        ai.isRolling,
+        ai.stumbleTimer,
+        ai.stumbleVelocity,
+        camera,
+        ai.lastFallDist,
+        -1,
+        0,
+        [],
+        decision.aiInput,
+        ai.ladderState,
+      );
+
+      if (ai.pos.current.y > maxY) maxY = ai.pos.current.y;
+      if (ai.pos.current.distanceTo(dest) < 1.2) {
+        reached = true;
+        break;
+      }
+    }
+
+    expect(reached).toBe(true);
+    expect(maxY).toBeGreaterThanOrEqual(1.15);
+    expect(jumped).toBe(false);
+    expect(clears).toBe(0);
+    expect(ai.avoidNodeIds.current.size).toBe(0);
+  });
+
+  it('turns smoothly like an analog stick instead of snapping 180 degrees in a single frame', () => {
+    const worldSize = 40;
+    const collisionGrid = new SpatialHashGrid(worldSize);
+    const empty = createEmptyGrid(worldSize);
+    const graph = new NavigationGraph({
+      objects: [],
+      collisionGrid,
+      bGrid: empty,
+      wGrid: empty,
+      sGrid: empty,
+      tGrid: empty,
+      ladderZones: [],
+      worldSize,
+    });
+
+    const ai = createTestAIContext(new THREE.Vector3(0, 0, 0));
+    resetAIStateForRound(ai, new THREE.Vector3(0, 0, 0), graph);
+    ai.isCustomDestination.current = true;
+    ai.hidingSpot.current.set(12, 0, 0);
+    ai.pathRecalcTimer.current = 999;
+
+    const paramsBase = {
+      dt: 1 / 60,
+      status: GameStatus.PLAYING,
+      mode: GameMode.FREE,
+      currentRound: 1,
+      worldSize,
+      addDestinationMode: true,
+      playerPos: new THREE.Vector3(-18, 0, -18),
+      playerVel: new THREE.Vector3(),
+      playerNoiseLevel: 0,
+      collisionGrid,
+      bGrid: empty,
+      wGrid: empty,
+      ladderZones: [],
+      navGraph: graph,
+      onEmojiChange: () => {},
+    };
+
+    // Frame 1: heading +X
+    const d1 = updateAIDecisionAndInput(ai, paramsBase);
+    const dir1 = d1.aiInput.moveDir.clone().normalize();
+    expect(dir1.x).toBeGreaterThan(0.95);
+
+    // Reverse destination immediately to -X
+    ai.hidingSpot.current.set(-12, 0, 0);
+    ai.path.current = [];
+    ai.pathRecalcTimer.current = 999;
+
+    // Frame 2: analog steering rotates smoothly (angular step <= 0.35 rad in 1/60s), never instant 180° snap
+    const d2 = updateAIDecisionAndInput(ai, paramsBase);
+    const dir2 = d2.aiInput.moveDir.clone().normalize();
+    const angleDelta = Math.acos(THREE.MathUtils.clamp(dir1.dot(dir2), -1, 1));
+    expect(angleDelta).toBeGreaterThan(0.05);
+    expect(angleDelta).toBeLessThan(0.4);
+  });
+
+  it('routes fleeing Hider around the safe side of a building away from the Seeker via threat-aware A*', () => {
+    const worldSize = 40;
+    const collisionGrid = new SpatialHashGrid(worldSize);
+    // Central building x in [-2, 2], z in [-4, 4]
+    collisionGrid.insert({
+      minX: -2,
+      maxX: 2,
+      minY: 0,
+      maxY: 12.0,
+      minZ: -4,
+      maxZ: 4,
+    });
+    const empty = createEmptyGrid(worldSize);
+    const graph = new NavigationGraph({
+      objects: [],
+      collisionGrid,
+      bGrid: empty,
+      wGrid: empty,
+      sGrid: empty,
+      tGrid: empty,
+      ladderZones: [],
+      worldSize,
+    });
+
+    // Start is slightly North of center (z = +1) so North route is shorter,
+    // BUT Seeker is on the North side at (0, 0, +6) -> threat-aware A* must route South (z < -3)
+    const start = new THREE.Vector3(-5, 0, 1);
+    const goal = new THREE.Vector3(5, 0, 1);
+    const threat = { x: 0, z: 6, radius: 13.0, weight: 160.0 };
+    const safePath = graph.findPath(start, goal, { avoidThreat: threat });
+
+    expect(safePath).not.toBeNull();
+    expect(safePath!.length).toBeGreaterThan(2);
+    const minZOnPath = Math.min(...safePath!.map((n) => n.z));
+    const minDistToThreat = Math.min(...safePath!.map((n) => Math.hypot(n.x - 0, n.z - 6)));
+    expect(minZOnPath).toBeLessThan(-3.5);
+    expect(minDistToThreat).toBeGreaterThan(4.5);
+
+    // Threat-aware smoothPath must also preserve clearance around the Seeker (never string-pull across threat)
+    const smoothedSafe = graph.smoothPath(safePath!, collisionGrid, threat);
+    for (let i = 0; i < smoothedSafe.length - 1; i++) {
+      expect(
+        NavigationGraph.isSegmentSafeFromThreat(
+          smoothedSafe[i].x,
+          smoothedSafe[i].z,
+          smoothedSafe[i + 1].x,
+          smoothedSafe[i + 1].z,
+          threat,
+        ),
+      ).toBe(true);
+    }
+  });
+
+  it('never stops to look back or steps toward the Seeker while actively fleeing', () => {
+    const worldSize = 50;
+    const collisionGrid = new SpatialHashGrid(worldSize);
+    // Two street buildings creating cover opportunities without trapping Hider
+    collisionGrid.insert({ minX: -12, maxX: -6, minY: 0, maxY: 6.3, minZ: 4, maxZ: 10 });
+    collisionGrid.insert({ minX: 6, maxX: 12, minY: 0, maxY: 6.3, minZ: 4, maxZ: 10 });
+    const empty = createEmptyGrid(worldSize);
+    const graph = new NavigationGraph({
+      objects: [],
+      collisionGrid,
+      bGrid: empty,
+      wGrid: empty,
+      sGrid: empty,
+      tGrid: empty,
+      ladderZones: [],
+      worldSize,
+    });
+
+    // Hider starts ahead of Seeker with an old hidingSpot right in front of it (about to arrive while chased)
+    const spawn = new THREE.Vector3(0, 0, 0);
+    const ai = createTestAIContext(spawn);
+    resetAIStateForRound(ai, spawn, graph);
+    ai.hidingSpot.current.set(0, 0, 2.0);
+    ai.fleeTimer.current = 5.0;
+    ai.pathRecalcTimer.current = 999;
+
+    const seekerPos = new THREE.Vector3(0, 0, -6.5);
+    const seekerVel = new THREE.Vector3(0, 0, 8.0);
+    const camera = new THREE.PerspectiveCamera();
+    const keys = { current: {} };
+    const aiGroup = new THREE.Group();
+    aiGroup.position.copy(spawn);
+
+    let zeroMoveFrames = 0;
+    let towardSeekerFrames = 0;
+    let lookBackFrames = 0;
+    let bodyTurnBackFrames = 0;
+
+    for (let f = 0; f < 150; f++) {
+      // Seeker actively pursues Hider at 7.2 m/s
+      const toHider = ai.pos.current.clone().sub(seekerPos);
+      toHider.y = 0;
+      if (toHider.lengthSq() > 0.01) {
+        toHider.normalize();
+        seekerVel.copy(toHider).multiplyScalar(7.2);
+        seekerPos.addScaledVector(toHider, 7.2 / 60);
+      }
+
+      const decision = updateAIDecisionAndInput(ai, {
+        dt: 1 / 60,
+        status: GameStatus.PLAYING,
+        mode: GameMode.HIDE_AND_SEEK,
+        currentRound: 2, // AI is Hider
+        worldSize,
+        addDestinationMode: false,
+        playerPos: seekerPos,
+        playerVel: seekerVel,
+        playerNoiseLevel: 14.0,
+        collisionGrid,
+        bGrid: empty,
+        wGrid: empty,
+        ladderZones: [],
+        navGraph: graph,
+        onEmojiChange: () => {},
+      });
+
+      const moveLen = decision.aiInput.moveDir.length();
+      if (moveLen < 0.05) {
+        zeroMoveFrames++;
+      } else if (decision.aiHasVisualContact) {
+        const toSeeker = seekerPos.clone().sub(ai.pos.current);
+        toSeeker.y = 0;
+        if (toSeeker.lengthSq() > 0.01) {
+          const dot =
+            (decision.aiInput.moveDir.x / moveLen) * (toSeeker.x / toSeeker.length()) +
+            (decision.aiInput.moveDir.z / moveLen) * (toSeeker.z / toSeeker.length());
+          if (dot > 0.35) towardSeekerFrames++;
+        }
+      }
+
+      const phys = updatePlayerPhysics(
+        1 / 60,
+        ai.pos.current,
+        ai.vel.current,
+        ai.isGrounded,
+        ai.isCharging,
+        ai.landingAnimTimer,
+        ai.jumpDelayTimer,
+        ai.airTimeHighPoint,
+        ai.stamina,
+        ai.stunTimer,
+        ai.stunTimer.current > 0,
+        keys,
+        ai.lastDir,
+        ai.jumpPressedPrev,
+        0.85,
+        collisionGrid,
+        empty,
+        empty,
+        worldSize,
+        decision.aiCanMove,
+        ai.rollTimer,
+        ai.jumpBufferTimer,
+        ai.isRolling,
+        ai.stumbleTimer,
+        ai.stumbleVelocity,
+        camera,
+        ai.lastFallDist,
+        -1,
+        0,
+        [],
+        decision.aiInput,
+        ai.ladderState,
+      );
+
+      aiGroup.position.copy(ai.pos.current);
+      const rotBeforeSync = aiGroup.rotation.y;
+      syncAIVisualsAndGaze(
+        ai,
+        phys,
+        decision.aiInput,
+        decision.aiHasVisualContact,
+        decision.aiHasHeardNoise,
+        decision.isAISeeker,
+        {
+          dt: 1 / 60,
+          status: GameStatus.PLAYING,
+          mode: GameMode.HIDE_AND_SEEK,
+          worldSize,
+          sGrid: empty,
+          playerPos: seekerPos,
+          collisionGrid,
+          alwaysShowAI: true,
+          aiCharacterGroup: aiGroup,
+          aiStaminaFill: null,
+          aiStaminaGroup: null,
+          playerLookAtTarget: { current: null },
+          playerSeesAiRef: { current: false },
+          onEmojiChange: () => {},
+        },
+      );
+      if (ai.lookAtTarget.current === seekerPos) lookBackFrames++;
+      if (Math.abs(aiGroup.rotation.y - rotBeforeSync) > 0.001) bodyTurnBackFrames++;
+    }
+
+    expect(zeroMoveFrames).toBe(0);
+    expect(towardSeekerFrames).toBe(0);
+    expect(lookBackFrames).toBe(0);
+    expect(bodyTurnBackFrames).toBe(0);
+  });
+});
+
+describe('FinalScoreboard - Match Winner Determination & Overtime Tiebreak', () => {
+  it('identifies player win, AI win, tie, and Free mode correctly', () => {
+    expect(determineMatchWinner(3, 1, GameMode.HIDE_AND_SEEK)).toBe('player');
+    expect(determineMatchWinner(1, 3, GameMode.HIDE_AND_SEEK)).toBe('ai');
+    expect(determineMatchWinner(2, 2, GameMode.HIDE_AND_SEEK)).toBe('tie');
+    expect(determineMatchWinner(0, 0, GameMode.FREE)).toBe('player');
+  });
+
+  it('ends a Hide & Seek match after 4 rounds when there is no tie', () => {
+    let match: MatchState = {
+      currentRound: 1,
+      maxRounds: BASE_MAX_ROUNDS,
+      scorePlayer: 0,
+      scoreAI: 0,
+      roundWinners: [],
+      timer: 0,
+    };
+
+    const outcomes = [true, false, true, true]; // 3-1 Player
+    let lastStatus: GameStatus = GameStatus.PLAYING;
+    for (const playerWon of outcomes) {
+      const res = resolveRoundOutcome(match, GameMode.HIDE_AND_SEEK, playerWon);
+      lastStatus = res.nextStatus;
+      match = {
+        ...match,
+        scorePlayer: res.scorePlayer,
+        scoreAI: res.scoreAI,
+        maxRounds: res.maxRounds,
+        roundWinners: res.roundWinners,
+      };
+      expect(res.enteredOvertime).toBe(false);
+      if (lastStatus === GameStatus.ROUND_OVER) {
+        const next = advanceToNextRound(match, GameMode.HIDE_AND_SEEK);
+        expect(next.nextStatus).toBe(GameStatus.PREP);
+        match = { ...match, currentRound: next.currentRound, maxRounds: next.maxRounds };
+      }
+    }
+
+    expect(lastStatus).toBe(GameStatus.GAME_OVER);
+    expect(match.currentRound).toBe(4);
+    expect(match.maxRounds).toBe(4);
+    expect(match.scorePlayer).toBe(3);
+    expect(match.scoreAI).toBe(1);
+    expect(determineMatchWinner(match.scorePlayer, match.scoreAI, GameMode.HIDE_AND_SEEK)).toBe(
+      'player',
+    );
+  });
+
+  it('adds +2 overtime rounds whenever Hide & Seek is tied after 4 rounds and repeats until untied', () => {
+    let match: MatchState = {
+      currentRound: 1,
+      maxRounds: BASE_MAX_ROUNDS,
+      scorePlayer: 0,
+      scoreAI: 0,
+      roundWinners: [],
+      timer: 0,
+    };
+
+    // Rounds 1-4: 2-2 tie -> triggers overtime (+2 => 6)
+    // Rounds 5-6: 3-3 tie -> triggers second overtime (+2 => 8)
+    // Rounds 7-8: AI wins both -> 3-5 -> GAME_OVER
+    const sequence = [true, false, true, false, true, false, false, false];
+    const observedStatuses: GameStatus[] = [];
+
+    for (let i = 0; i < sequence.length; i++) {
+      const res = resolveRoundOutcome(match, GameMode.HIDE_AND_SEEK, sequence[i]);
+      observedStatuses.push(res.nextStatus);
+      match = {
+        ...match,
+        scorePlayer: res.scorePlayer,
+        scoreAI: res.scoreAI,
+        maxRounds: res.maxRounds,
+        roundWinners: res.roundWinners,
+      };
+
+      if (i === 3) {
+        // After round 4 (2-2)
+        expect(res.nextStatus).toBe(GameStatus.ROUND_OVER);
+        expect(res.enteredOvertime).toBe(true);
+        expect(match.maxRounds).toBe(BASE_MAX_ROUNDS + OVERTIME_ROUNDS_STEP);
+        expect(isOvertimeJustTriggered(match, GameMode.HIDE_AND_SEEK)).toBe(true);
+      } else if (i === 4) {
+        // After round 5 (3-2) — must still play round 6 so both sides get a turn
+        expect(res.nextStatus).toBe(GameStatus.ROUND_OVER);
+        expect(res.enteredOvertime).toBe(false);
+        expect(match.maxRounds).toBe(6);
+        expect(isOvertimeJustTriggered(match, GameMode.HIDE_AND_SEEK)).toBe(false);
+      } else if (i === 5) {
+        // After round 6 (3-3) — still tied, extends again by +2 => 8
+        expect(res.nextStatus).toBe(GameStatus.ROUND_OVER);
+        expect(res.enteredOvertime).toBe(true);
+        expect(match.maxRounds).toBe(8);
+        expect(isOvertimeJustTriggered(match, GameMode.HIDE_AND_SEEK)).toBe(true);
+      } else if (i === 6) {
+        // After round 7 (3-4) — must finish round 8
+        expect(res.nextStatus).toBe(GameStatus.ROUND_OVER);
+        expect(match.maxRounds).toBe(8);
+      } else if (i === 7) {
+        // After round 8 (3-5) — tie broken, match ends!
+        expect(res.nextStatus).toBe(GameStatus.GAME_OVER);
+        expect(res.enteredOvertime).toBe(false);
+        expect(match.maxRounds).toBe(8);
+      }
+
+      if (res.nextStatus === GameStatus.ROUND_OVER) {
+        const next = advanceToNextRound(match, GameMode.HIDE_AND_SEEK);
+        expect(next.nextStatus).toBe(GameStatus.PREP);
+        match = { ...match, currentRound: next.currentRound, maxRounds: next.maxRounds };
+      }
+    }
+
+    expect(observedStatuses).toEqual([
+      GameStatus.ROUND_OVER,
+      GameStatus.ROUND_OVER,
+      GameStatus.ROUND_OVER,
+      GameStatus.ROUND_OVER,
+      GameStatus.ROUND_OVER,
+      GameStatus.ROUND_OVER,
+      GameStatus.ROUND_OVER,
+      GameStatus.GAME_OVER,
+    ]);
+    expect(match.scorePlayer).toBe(3);
+    expect(match.scoreAI).toBe(5);
+    expect(match.roundWinners?.length).toBe(8);
+    expect(determineMatchWinner(match.scorePlayer, match.scoreAI, GameMode.HIDE_AND_SEEK)).toBe(
+      'ai',
+    );
+  });
+
+  it('does not trigger overtime in Free mode and honors tiebreak on advanceToNextRound', () => {
+    const freeMatch: MatchState = {
+      currentRound: 4,
+      maxRounds: 4,
+      scorePlayer: 2,
+      scoreAI: 1,
+      roundWinners: ['player', 'ai', 'player'],
+      timer: 0,
+    };
+    const freeRes = resolveRoundOutcome(freeMatch, GameMode.FREE, false);
+    expect(freeRes.nextStatus).toBe(GameStatus.GAME_OVER);
+    expect(freeRes.maxRounds).toBe(4);
+    expect(freeRes.enteredOvertime).toBe(false);
+
+    // If advancing directly past round 4 while tied in Hide & Seek (e.g. DevTools nextRound)
+    const tiedAtFour: MatchState = {
+      currentRound: 4,
+      maxRounds: 4,
+      scorePlayer: 1,
+      scoreAI: 1,
+      roundWinners: ['player', 'ai'],
+      timer: 0,
+    };
+    const transition = advanceToNextRound(tiedAtFour, GameMode.HIDE_AND_SEEK);
+    expect(transition.nextStatus).toBe(GameStatus.PREP);
+    expect(transition.currentRound).toBe(5);
+    expect(transition.maxRounds).toBe(6);
+  });
+});
+
+describe('Wheat Stealth - Slow-Walk Reveal Mechanic', () => {
+  it('scales wheat reveal radius by observer speed (wide when walking slowly, tight when sprinting)', () => {
+    expect(getWheatRevealDistance(3.0, false, false)).toBeGreaterThanOrEqual(8.5);
+    expect(getWheatRevealDistance(8.5, false, false)).toBeGreaterThanOrEqual(6.5);
+    expect(getWheatRevealDistance(12.0, true, false)).toBeLessThanOrEqual(3.0);
+    expect(getWheatRevealDistance(5.0, false, true)).toBeLessThanOrEqual(3.0);
+  });
+
+  it('reveals a crouched Hider in wheat when Seeker walks slowly nearby, but keeps them hidden when sprinting past', () => {
+    const worldSize = 40;
+    const collisionGrid = new SpatialHashGrid(worldSize);
+    const empty = createEmptyGrid(worldSize);
+    const graph = new NavigationGraph({
+      objects: [],
+      collisionGrid,
+      bGrid: empty,
+      wGrid: empty,
+      sGrid: empty,
+      tGrid: empty,
+      ladderZones: [],
+      worldSize,
+    });
+
+    const half = Math.floor(worldSize / 2);
+    const wheatCells = new Set<number>();
+    for (let x = -3; x <= 3; x++) {
+      for (let z = -3; z <= 3; z++) {
+        wheatCells.add((x + half) * worldSize + (z + half));
+      }
+    }
+
+    const aiSpawn = new THREE.Vector3(0.5, 0, 0.5);
+    const ai = createTestAIContext(aiSpawn);
+    resetAIStateForRound(ai, aiSpawn, graph);
+    ai.stillTimer.current = 3.0; // Crouched & hiding inside wheat
+
+    const seekerPos = new THREE.Vector3(0.5, 0, 7.0); // 6.5m away from Hider
+    const aiGroup = new THREE.Group();
+    const playerSeesAiRef = { current: false };
+    const idlePhys = {
+      isCharging: false,
+      isRolling: false,
+      isGrounded: true,
+      isRunning: false,
+      isStumbling: false,
+      effectiveStunned: false,
+      pMoving: false,
+      landingFactor: 0,
+      fallDistance: 0,
+      justLanded: false,
+      isClimbing: false,
+      isLadderSliding: false,
+      isNearLadder: false,
+      isLadderHanging: false,
+      isLadderMounting: false,
+      ladderFaceAngle: 0,
+      isWallClimbing: false,
+      wallClimbProgress: 0,
+      noiseLevel: 0,
+    };
+    const zeroInput = {
+      moveDir: new THREE.Vector3(),
+      jump: false,
+      run: false,
+      climb: false,
+      charge: false,
+      attemptRoll: false,
+      grabLadder: false,
+      ladderUp: false,
+      ladderDown: false,
+    };
+
+    // 1. Sprinting past at 6.5m -> Hider stays hidden in wheat & holds nerve
+    const sprintDecision = updateAIDecisionAndInput(ai, {
+      dt: 1 / 60,
+      status: GameStatus.PLAYING,
+      mode: GameMode.HIDE_AND_SEEK,
+      currentRound: 2, // AI is Hider
+      worldSize,
+      addDestinationMode: false,
+      playerPos: seekerPos,
+      playerVel: new THREE.Vector3(12.0, 0, 0),
+      playerNoiseLevel: 14.0,
+      playerSpeed: 12.0,
+      playerIsRunning: true,
+      playerIsRolling: false,
+      collisionGrid,
+      bGrid: empty,
+      wGrid: empty,
+      ladderZones: [],
+      navGraph: graph,
+      onEmojiChange: () => {},
+      wheatCells,
+    });
+    expect(sprintDecision.aiHasVisualContact).toBe(false);
+
+    syncAIVisualsAndGaze(ai, idlePhys, zeroInput, false, false, false, {
+      dt: 1 / 60,
+      status: GameStatus.PLAYING,
+      mode: GameMode.HIDE_AND_SEEK,
+      worldSize,
+      sGrid: empty,
+      wheatCells,
+      playerPos: seekerPos,
+      playerSpeed: 12.0,
+      playerIsRunning: true,
+      playerIsRolling: false,
+      collisionGrid,
+      alwaysShowAI: false,
+      aiCharacterGroup: aiGroup,
+      aiStaminaFill: null,
+      aiStaminaGroup: null,
+      playerLookAtTarget: { current: null },
+      playerSeesAiRef,
+      onEmojiChange: () => {},
+    });
+    expect(playerSeesAiRef.current).toBe(false);
+    expect(aiGroup.visible).toBe(false);
+
+    // 2. Walking slowly near wheat at 6.5m -> Player spots the Hider clearly!
+    const slowDecision = updateAIDecisionAndInput(ai, {
+      dt: 1 / 60,
+      status: GameStatus.PLAYING,
+      mode: GameMode.HIDE_AND_SEEK,
+      currentRound: 2, // AI is Hider
+      worldSize,
+      addDestinationMode: false,
+      playerPos: seekerPos,
+      playerVel: new THREE.Vector3(0, 0, -3.5),
+      playerNoiseLevel: 4.0,
+      playerSpeed: 3.5,
+      playerIsRunning: false,
+      playerIsRolling: false,
+      collisionGrid,
+      bGrid: empty,
+      wGrid: empty,
+      ladderZones: [],
+      navGraph: graph,
+      onEmojiChange: () => {},
+      wheatCells,
+    });
+    expect(slowDecision.aiHasVisualContact).toBe(true);
+
+    syncAIVisualsAndGaze(ai, idlePhys, zeroInput, true, false, false, {
+      dt: 1 / 60,
+      status: GameStatus.PLAYING,
+      mode: GameMode.HIDE_AND_SEEK,
+      worldSize,
+      sGrid: empty,
+      wheatCells,
+      playerPos: seekerPos,
+      playerSpeed: 3.5,
+      playerIsRunning: false,
+      playerIsRolling: false,
+      collisionGrid,
+      alwaysShowAI: false,
+      aiCharacterGroup: aiGroup,
+      aiStaminaFill: null,
+      aiStaminaGroup: null,
+      playerLookAtTarget: { current: null },
+      playerSeesAiRef,
+      onEmojiChange: () => {},
+    });
+    expect(playerSeesAiRef.current).toBe(true);
+    expect(aiGroup.visible).toBe(true);
+  });
+
+  it('applies symmetric slow-walk wheat spotting when AI is Seeker and Player hides in wheat', () => {
+    const worldSize = 40;
+    const collisionGrid = new SpatialHashGrid(worldSize);
+    const empty = createEmptyGrid(worldSize);
+    const graph = new NavigationGraph({
+      objects: [],
+      collisionGrid,
+      bGrid: empty,
+      wGrid: empty,
+      sGrid: empty,
+      tGrid: empty,
+      ladderZones: [],
+      worldSize,
+    });
+
+    const seekerSpawn = new THREE.Vector3(0.5, 0, 7.0);
+    const ai = createTestAIContext(seekerSpawn);
+    resetAIStateForRound(ai, seekerSpawn, graph);
+    const playerPos = new THREE.Vector3(0.5, 0, 0.5); // 6.5m away, crouched in wheat
+
+    // AI Seeker sprinting -> cannot spot player hidden in wheat at 6.5m
+    ai.smoothedMoveSpeed.current = 12.0;
+    ai.visualStateRef.current.isRunning = true;
+    const sprintCheck = updateAIDecisionAndInput(ai, {
+      dt: 1 / 60,
+      status: GameStatus.PLAYING,
+      mode: GameMode.HIDE_AND_SEEK,
+      currentRound: 1, // AI is Seeker
+      worldSize,
+      addDestinationMode: false,
+      playerPos,
+      playerVel: new THREE.Vector3(),
+      playerNoiseLevel: 0,
+      playerHiddenInWheat: true,
+      collisionGrid,
+      bGrid: empty,
+      wGrid: empty,
+      ladderZones: [],
+      navGraph: graph,
+      onEmojiChange: () => {},
+    });
+    expect(sprintCheck.aiHasVisualContact).toBe(false);
+
+    // AI Seeker walking slowly -> spots player hidden in wheat at 6.5m
+    ai.smoothedMoveSpeed.current = 3.5;
+    ai.visualStateRef.current.isRunning = false;
+    const slowCheck = updateAIDecisionAndInput(ai, {
+      dt: 1 / 60,
+      status: GameStatus.PLAYING,
+      mode: GameMode.HIDE_AND_SEEK,
+      currentRound: 1, // AI is Seeker
+      worldSize,
+      addDestinationMode: false,
+      playerPos,
+      playerVel: new THREE.Vector3(),
+      playerNoiseLevel: 0,
+      playerHiddenInWheat: true,
+      collisionGrid,
+      bGrid: empty,
+      wGrid: empty,
+      ladderZones: [],
+      navGraph: graph,
+      onEmojiChange: () => {},
+    });
+    expect(slowCheck.aiHasVisualContact).toBe(true);
+  });
+});
+
+describe('Movement Audio Tracker - Footsteps, Jumps & Landings', () => {
+  it('synchronizes footstep frequency with walking vs sprinting speed and stays silent when idle or airborne', () => {
+    const countSteps = (moveSpeed: number, isRunning: boolean, isGrounded: boolean) => {
+      const tracker = createMovementAudioTracker();
+      let steps = 0;
+      for (let f = 0; f < 120; f++) {
+        const ev = advanceMovementAudioTracker(tracker, {
+          dt: 1 / 60,
+          moveSpeed,
+          velY: 0,
+          isGrounded,
+          isMoving: moveSpeed > 0.1,
+          isRunning,
+          isRolling: false,
+          isStunned: false,
+          isClimbing: false,
+          justLanded: false,
+          fallDistance: 0,
+          surface: 'asphalt',
+        });
+        if (ev.footstep) steps++;
+      }
+      return steps;
+    };
+
+    const idleSteps = countSteps(0, false, true);
+    const airborneSteps = countSteps(12.0, true, false);
+    const slowSteps = countSteps(3.0, false, true);
+    const walkSteps = countSteps(8.5, false, true);
+    const sprintSteps = countSteps(12.75, true, true);
+
+    expect(idleSteps).toBe(0);
+    expect(airborneSteps).toBe(0);
+    expect(slowSteps).toBe(0);
+    expect(walkSteps).toBeGreaterThanOrEqual(4);
+    expect(sprintSteps).toBeGreaterThan(walkSteps);
+  });
+
+  it('emits jump once on upward takeoff, ignores walk-off drops, and emits landing with fall distance', () => {
+    const tracker = createMovementAudioTracker();
+    const base = {
+      dt: 1 / 60,
+      moveSpeed: 8.5,
+      velY: 0,
+      isGrounded: true,
+      isMoving: true,
+      isRunning: false,
+      isRolling: false,
+      isStunned: false,
+      isClimbing: false,
+      justLanded: false,
+      fallDistance: 0,
+      surface: 'concrete' as const,
+    };
+
+    // Grounded frame
+    advanceMovementAudioTracker(tracker, base);
+    // Upward jump launch -> jump event fires once
+    const takeoff = advanceMovementAudioTracker(tracker, { ...base, isGrounded: false, velY: 9.2 });
+    expect(takeoff.jump).toBe(true);
+    expect(takeoff.land).toBe(false);
+
+    // Continued airborne frame -> does NOT re-fire jump
+    const midair = advanceMovementAudioTracker(tracker, { ...base, isGrounded: false, velY: 5.0 });
+    expect(midair.jump).toBe(false);
+
+    // Touchdown -> land fires with fall distance
+    const landing = advanceMovementAudioTracker(tracker, {
+      ...base,
+      isGrounded: true,
+      justLanded: true,
+      fallDistance: 3.4,
+    });
+    expect(landing.land).toBe(true);
+    expect(landing.fallDistance).toBeCloseTo(3.4, 2);
+
+    // Walking off a ledge (velY <= 0) -> must NOT fire jump sound
+    const walkOff = advanceMovementAudioTracker(tracker, { ...base, isGrounded: false, velY: -0.5 });
+    expect(walkOff.jump).toBe(false);
+  });
+
+  it('resolves surface kinds accurately from sGrid codes and elevation', () => {
+    expect(resolveSurfaceKind(0, 0)).toBe('grass');
+    expect(resolveSurfaceKind(1, 0)).toBe('water');
+    expect(resolveSurfaceKind(0, -0.5)).toBe('water');
+    expect(resolveSurfaceKind(2, 0)).toBe('asphalt');
+    expect(resolveSurfaceKind(3, 0)).toBe('concrete');
+    expect(resolveSurfaceKind(0, 3.3)).toBe('concrete'); // rooftop
+  });
+});
+
+describe('Building Doors - Entry Detection & Directional Exit Selection', () => {
+  const sampleBuilding = {
+    id: 'house-1',
+    type: 'box' as const,
+    position: [10, 4, 20] as [number, number, number],
+    scale: [6, 8, 6] as [number, number, number],
+    color: '#ffffff',
+    doors: [
+      // South-facing door (+Z normal, rotY = 0)
+      { pos: [0, -1.8, 3.01] as [number, number, number], rot: [0, 0, 0] as [number, number, number], type: 'standard' as const },
+      // East-facing door (+X normal, rotY = PI/2)
+      { pos: [3.01, -1.8, 0] as [number, number, number], rot: [0, Math.PI / 2, 0] as [number, number, number], type: 'standard' as const },
+    ],
+  };
+
+  it('detects adjacent door only when standing outside and holding direction toward the door', () => {
+    const { allDoors } = extractBuildingDoors([sampleBuilding]);
+    expect(allDoors).toHaveLength(2);
+
+    // Standing right outside south door (worldZ = 23.01 -> outside at z = 24.2) pushing north (0, -1)
+    const found = findAdjacentDoorForEntry(10, 0, 24.2, 0, -1, allDoors);
+    expect(found?.doorIndex).toBe(0);
+
+    // Pushing away from the door (0, +1) -> should NOT enter
+    expect(findAdjacentDoorForEntry(10, 0, 24.2, 0, 1, allDoors)).toBeNull();
+
+    // Too high (e.g., on roof y = 4) -> should NOT enter
+    expect(findAdjacentDoorForEntry(10, 4, 24.2, 0, -1, allDoors)).toBeNull();
+  });
+
+  it('selects the exit door matching the held directional input, with fallback to entry door', () => {
+    const { doorsByBuilding } = extractBuildingDoors([sampleBuilding]);
+    const doors = doorsByBuilding.get('house-1') ?? [];
+
+    // Holding East (+1, 0) selects the East door (index 1)
+    expect(selectExitDoor(doors, 1, 0, 0)?.doorIndex).toBe(1);
+    // Holding South (0, +1) selects the South door (index 0)
+    expect(selectExitDoor(doors, 0, 1, 1)?.doorIndex).toBe(0);
+    // Neutral input falls back to entered door index
+    expect(selectExitDoor(doors, 0, 0, 1)?.doorIndex).toBe(1);
+  });
+
+  it('picks the farthest exit door when fleeing away from a known threat door', () => {
+    const multiDoorBuilding = {
+      ...sampleBuilding,
+      doors: [
+        // South door (0)
+        { pos: [0, -1.8, 3.01] as [number, number, number], rot: [0, 0, 0] as [number, number, number], type: 'standard' as const },
+        // East door (1)
+        { pos: [3.01, -1.8, 0] as [number, number, number], rot: [0, Math.PI / 2, 0] as [number, number, number], type: 'standard' as const },
+        // North door (2) - directly opposite South door
+        { pos: [0, -1.8, -3.01] as [number, number, number], rot: [0, Math.PI, 0] as [number, number, number], type: 'standard' as const },
+      ],
+    };
+    const { doorsByBuilding } = extractBuildingDoors([multiDoorBuilding]);
+    const doors = doorsByBuilding.get('house-1') ?? [];
+
+    // Avoiding South door (0) should pick North door (2), not East door (1)
+    expect(pickFarthestExitDoor(doors, doors[0]).doorIndex).toBe(2);
+    // Single-door fallback returns that only door
+    expect(pickFarthestExitDoor([doors[0]], doors[0]).doorIndex).toBe(0);
+  });
+});
+
+
+
+
+
