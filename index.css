@@ -1,13 +1,14 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Outfit:wght@400;500;600;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Lilita+One&display=swap');
 
 :root {
-  --bg-color: #050505;
-  --panel-bg: rgba(20, 20, 25, 0.85);
-  --accent-color: #00f2ff;
-  --accent-glow: rgba(0, 242, 255, 0.5);
-  --text-primary: #f0f0f0;
-  --text-secondary: #a0a0a5;
-  --card-border: rgba(255, 255, 255, 0.1);
+  --bg-color: #0b1528;
+  --panel-bg: rgba(19, 32, 58, 0.94);
+  --ink-border: #0a1222;
+  --accent-color: #ffd84d;
+  --accent-glow: rgba(255, 216, 77, 0.45);
+  --text-primary: #fffdf5;
+  --text-secondary: #b7c8e6;
+  --card-border: #0a1222;
 }
 
 * {
@@ -31,7 +32,7 @@ body {
   -webkit-touch-callout: none;
   background-color: var(--bg-color);
   color: var(--text-primary);
-  font-family: 'Inter', sans-serif;
+  font-family: 'Fredoka', system-ui, sans-serif;
 }
 
 #root {
@@ -40,11 +41,301 @@ body {
   touch-action: none;
 }
 
-.pixel-font {
-  font-family: 'Outfit', sans-serif;
-  font-weight: 700;
-  letter-spacing: 0.1em;
+.pixel-font,
+.game-display {
+  font-family: 'Lilita One', 'Fredoka', system-ui, sans-serif;
+  font-weight: 400;
+  letter-spacing: 0.04em;
   text-transform: uppercase;
+}
+
+.game-ui {
+  font-family: 'Fredoka', system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Chunky Arcade Title & Stroke */
+.game-title-3d {
+  color: #ffd84d;
+  -webkit-text-stroke: 2px #0a1222;
+  paint-order: stroke fill;
+  text-shadow:
+    0 3px 0 #b45309,
+    0 6px 0 #78350f,
+    0 9px 0 #0a1222,
+    0 14px 24px rgba(0, 0, 0, 0.65);
+}
+
+.game-title-stroke {
+  -webkit-text-stroke: 2px #0a1222;
+  paint-order: stroke fill;
+  text-shadow:
+    0 4px 0 #0a1222,
+    0 8px 18px rgba(0, 0, 0, 0.6);
+}
+
+/* Tactile Voxel Game Panels & HUD */
+.game-panel {
+  background: linear-gradient(180deg, rgba(28, 46, 80, 0.94) 0%, rgba(15, 26, 48, 0.97) 100%);
+  border: 2.5px solid #0a1222;
+  border-radius: 20px;
+  box-shadow:
+    0 6px 0 rgba(7, 13, 25, 0.92),
+    0 18px 36px rgba(0, 0, 0, 0.55),
+    inset 0 2px 0 rgba(255, 255, 255, 0.18);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+.game-subpanel {
+  background: rgba(8, 15, 29, 0.56);
+  border: 2px solid #0a1222;
+  border-radius: 14px;
+  box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.45);
+}
+
+.game-hud-pill {
+  background: linear-gradient(180deg, rgba(25, 42, 74, 0.92) 0%, rgba(14, 24, 45, 0.95) 100%);
+  border: 2.5px solid #0a1222;
+  border-radius: 14px;
+  box-shadow:
+    0 4px 0 #0a1222,
+    0 8px 16px rgba(0, 0, 0, 0.4),
+    inset 0 2px 0 rgba(255, 255, 255, 0.18);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+/* Tactile 3D Arcade Buttons */
+.game-btn {
+  position: relative;
+  overflow: hidden;
+  border: 2.5px solid #0a1222;
+  border-radius: 14px;
+  transition: transform 110ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 110ms ease, filter 110ms ease;
+  cursor: pointer;
+}
+
+.game-btn-gold {
+  background: linear-gradient(180deg, #ffe566 0%, #f59e0b 100%);
+  color: #1f1404;
+  box-shadow:
+    0 5px 0 #92400e,
+    0 8px 18px rgba(0, 0, 0, 0.42),
+    inset 0 2px 0 rgba(255, 255, 255, 0.55);
+}
+.game-btn-gold:hover {
+  filter: brightness(1.06);
+  transform: translateY(-2px);
+}
+.game-btn-gold:active {
+  transform: translateY(4px);
+  box-shadow: 0 1px 0 #92400e, inset 0 2px 0 rgba(255, 255, 255, 0.35);
+}
+
+.game-btn-sky {
+  background: linear-gradient(180deg, #56ccf2 0%, #0284c7 100%);
+  color: #ffffff;
+  box-shadow:
+    0 5px 0 #075985,
+    0 8px 16px rgba(0, 0, 0, 0.38),
+    inset 0 2px 0 rgba(255, 255, 255, 0.42);
+}
+.game-btn-sky:hover {
+  filter: brightness(1.06);
+  transform: translateY(-2px);
+}
+.game-btn-sky:active {
+  transform: translateY(4px);
+  box-shadow: 0 1px 0 #075985, inset 0 2px 0 rgba(255, 255, 255, 0.25);
+}
+
+.game-btn-green {
+  background: linear-gradient(180deg, #4ade80 0%, #16a34a 100%);
+  color: #052e16;
+  box-shadow:
+    0 5px 0 #14532d,
+    0 8px 16px rgba(0, 0, 0, 0.38),
+    inset 0 2px 0 rgba(255, 255, 255, 0.48);
+}
+.game-btn-green:hover {
+  filter: brightness(1.06);
+  transform: translateY(-2px);
+}
+.game-btn-green:active {
+  transform: translateY(4px);
+  box-shadow: 0 1px 0 #14532d, inset 0 2px 0 rgba(255, 255, 255, 0.3);
+}
+
+.game-btn-red {
+  background: linear-gradient(180deg, #fb7185 0%, #e11d48 100%);
+  color: #ffffff;
+  box-shadow:
+    0 5px 0 #881337,
+    0 8px 16px rgba(0, 0, 0, 0.38),
+    inset 0 2px 0 rgba(255, 255, 255, 0.38);
+}
+.game-btn-red:hover {
+  filter: brightness(1.06);
+  transform: translateY(-2px);
+}
+.game-btn-red:active {
+  transform: translateY(4px);
+  box-shadow: 0 1px 0 #881337, inset 0 2px 0 rgba(255, 255, 255, 0.22);
+}
+
+.game-btn-amber {
+  background: linear-gradient(180deg, #fbbf24 0%, #d97706 100%);
+  color: #1f1404;
+  box-shadow:
+    0 5px 0 #78350f,
+    0 8px 16px rgba(0, 0, 0, 0.38),
+    inset 0 2px 0 rgba(255, 255, 255, 0.48);
+}
+.game-btn-amber:hover {
+  filter: brightness(1.06);
+  transform: translateY(-2px);
+}
+.game-btn-amber:active {
+  transform: translateY(4px);
+  box-shadow: 0 1px 0 #78350f, inset 0 2px 0 rgba(255, 255, 255, 0.3);
+}
+
+.game-btn-slate {
+  background: linear-gradient(180deg, #334c75 0%, #1d2f4d 100%);
+  color: #e2ecf8;
+  box-shadow:
+    0 5px 0 #0a1222,
+    0 8px 16px rgba(0, 0, 0, 0.34),
+    inset 0 2px 0 rgba(255, 255, 255, 0.24);
+}
+.game-btn-slate:hover {
+  filter: brightness(1.09);
+  transform: translateY(-2px);
+}
+.game-btn-slate:active {
+  transform: translateY(4px);
+  box-shadow: 0 1px 0 #0a1222, inset 0 2px 0 rgba(255, 255, 255, 0.14);
+}
+
+/* Glossy Sheen Sweep on Hero CTA */
+.game-btn-sheen::after {
+  content: '';
+  position: absolute;
+  top: -20%;
+  left: -45%;
+  width: 34%;
+  height: 150%;
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0) 0%,
+    rgba(255, 255, 255, 0.5) 50%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  transform: skewX(-24deg);
+  pointer-events: none;
+  animation: gameSheen 3.6s ease-in-out infinite;
+}
+
+.game-icon-btn {
+  border: 2.5px solid #0a1222;
+  border-radius: 12px;
+  box-shadow:
+    0 4px 0 #0a1222,
+    0 6px 12px rgba(0, 0, 0, 0.35),
+    inset 0 2px 0 rgba(255, 255, 255, 0.24);
+  transition: transform 100ms ease, box-shadow 100ms ease, filter 100ms ease;
+  cursor: pointer;
+}
+.game-icon-btn:hover {
+  filter: brightness(1.08);
+}
+.game-icon-btn:active {
+  transform: translateY(3px);
+  box-shadow: 0 1px 0 #0a1222, inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+
+/* Custom Game Sliders */
+.game-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 12px;
+  border-radius: 999px;
+  border: 2px solid #0a1222;
+  background: linear-gradient(
+    to right,
+    var(--slider-color, #ffd84d) 0%,
+    var(--slider-color, #ffd84d) var(--pct, 50%),
+    #0d1729 var(--pct, 50%),
+    #0d1729 100%
+  );
+  box-shadow: inset 0 2px 3px rgba(0, 0, 0, 0.55);
+  outline: none;
+  cursor: pointer;
+  touch-action: pan-x;
+}
+
+.game-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  background: #fffdf5;
+  border: 2.5px solid #0a1222;
+  box-shadow:
+    0 3px 0 #0a1222,
+    inset 0 2px 0 rgba(255, 255, 255, 0.9);
+  cursor: pointer;
+  transition: transform 100ms ease;
+}
+
+.game-slider::-webkit-slider-thumb:active {
+  transform: scale(1.1);
+}
+
+.game-slider::-moz-range-thumb {
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  background: #fffdf5;
+  border: 2.5px solid #0a1222;
+  box-shadow:
+    0 3px 0 #0a1222,
+    inset 0 2px 0 rgba(255, 255, 255, 0.9);
+  cursor: pointer;
+}
+
+.game-slider:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+/* Angled Arcade Ribbon & Keyboard Keycaps */
+.game-ribbon {
+  transform: skewX(-6deg);
+  border: 2.5px solid #0a1222;
+  box-shadow:
+    0 5px 0 #0a1222,
+    0 12px 24px rgba(0, 0, 0, 0.5);
+}
+
+.game-keycap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: #1f3358;
+  border: 2px solid #0a1222;
+  border-radius: 6px;
+  padding: 2px 7px;
+  box-shadow: 0 3px 0 #0a1222, inset 0 1px 0 rgba(255, 255, 255, 0.25);
+  color: #fffdf5;
+}
+
+.game-scroll {
+  touch-action: pan-y;
+  overscroll-behavior: contain;
 }
 
 /* Custom Scrollbar for modern look */
@@ -53,16 +344,16 @@ body {
 }
 
 ::-webkit-scrollbar-track {
-  background: rgba(0, 0, 0, 0.2);
+  background: rgba(8, 15, 29, 0.45);
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.1);
+  background: rgba(183, 200, 230, 0.25);
   border-radius: 10px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.2);
+  background: rgba(255, 216, 77, 0.45);
 }
 
 /* Glassmorphism helpers */
@@ -70,7 +361,7 @@ body {
   background: var(--panel-bg);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
-  border: 1px solid var(--card-border);
+  border: 2px solid var(--card-border);
   box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.37);
 }
 
@@ -89,8 +380,42 @@ body {
   to { opacity: 1; transform: translateY(0); }
 }
 
+@keyframes gamePopIn {
+  0% { opacity: 0; transform: scale(0.84) translateY(10px); }
+  70% { opacity: 1; transform: scale(1.04) translateY(-2px); }
+  100% { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+@keyframes gameFloat {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-5px); }
+}
+
+@keyframes gameSheen {
+  0%, 55% { transform: translateX(-140%) skewX(-24deg); }
+  100% { transform: translateX(460%) skewX(-24deg); }
+}
+
+@keyframes gameUrgentShake {
+  0%, 100% { transform: translateX(0); }
+  25% { transform: translateX(-2px) rotate(-1deg); }
+  75% { transform: translateX(2px) rotate(1deg); }
+}
+
 .animate-fade-in {
   animation: fadeIn 0.4s ease-out forwards;
+}
+
+.game-pop-in {
+  animation: gamePopIn 0.28s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.game-float {
+  animation: gameFloat 3.2s ease-in-out infinite;
+}
+
+.game-urgent-shake {
+  animation: gameUrgentShake 0.32s ease-in-out infinite;
 }
 
 /* Leva DevTools label styling to give full width and prevent line wrapping */

@@ -676,29 +676,29 @@ const GameLayout: React.FC<{
       <>
         {catchBanner.phase === 'freeze' && (
           <div
-            className={`fixed top-5 left-1/2 -translate-x-1/2 z-[1001] pointer-events-none select-none px-6 py-2.5 rounded-2xl bg-black/75 border-2 backdrop-blur-md ${
-              catchBanner.playerWon
-                ? 'border-emerald-400/80 shadow-[0_0_30px_rgba(16,185,129,0.55)]'
-                : 'border-red-500/80 shadow-[0_0_30px_rgba(239,68,68,0.55)]'
-            }`}
+            className={`fixed top-5 left-1/2 -translate-x-1/2 z-[1001] pointer-events-none select-none`}
           >
-            <span
-              className={`text-2xl sm:text-5xl font-black tracking-wider uppercase whitespace-nowrap drop-shadow-[0_2px_10px_rgba(0,0,0,0.9)] ${
-                catchBanner.playerWon ? 'text-emerald-400' : 'text-red-400'
+            <div
+              className={`game-ribbon game-pop-in px-7 py-2.5 ${
+                catchBanner.playerWon ? 'bg-[#16a34a]' : 'bg-[#e11d48]'
               }`}
             >
-              {catchBanner.playerWon ? 'VOCÊ PEGOU!' : 'VOCÊ FOI PEGO!'}
-            </span>
+              <span className="pixel-font text-3xl sm:text-5xl tracking-wider uppercase whitespace-nowrap text-white game-title-stroke">
+                {catchBanner.playerWon ? 'VOCÊ PEGOU!' : 'VOCÊ FOI PEGO!'}
+              </span>
+            </div>
           </div>
         )}
         {(catchBanner.phase === 'rewind' || catchBanner.phase === 'replay' || isFullReplayOpen) && (
-          <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[1001] pointer-events-none select-none flex items-center gap-3 px-6 py-2 rounded-2xl bg-black/70 border-2 border-red-500/70 backdrop-blur-md shadow-[0_0_25px_rgba(239,68,68,0.45)]">
+          <div className="fixed top-3.5 left-1/2 -translate-x-1/2 z-[1001] pointer-events-none select-none game-hud-pill flex items-center gap-2.5 px-5 py-1.5 border-[#e11d48]">
             {catchBanner.phase === 'rewind' ? (
-              <span className="text-2xl sm:text-4xl text-yellow-400 animate-pulse">⏪</span>
+              <span className="text-xl sm:text-3xl text-[#ffd84d] animate-pulse leading-none">
+                ⏪
+              </span>
             ) : (
-              <span className="w-3.5 h-3.5 rounded-full bg-red-500 animate-pulse shadow-[0_0_10px_#ef4444]" />
+              <span className="w-3 h-3 rounded-full bg-[#fb7185] border border-[#0a1222] animate-pulse shadow-[0_0_10px_#fb7185]" />
             )}
-            <span className="text-3xl sm:text-5xl font-black tracking-[0.22em] text-white uppercase drop-shadow-[0_2px_10px_rgba(0,0,0,0.9)]">
+            <span className="pixel-font text-2xl sm:text-4xl tracking-[0.16em] text-white game-title-stroke">
               {selectedReplayRound ? `REPLAY • R${selectedReplayRound}` : 'REPLAY'}
             </span>
           </div>
@@ -708,16 +708,16 @@ const GameLayout: React.FC<{
         )}
         <div
           data-no-tap-jump="true"
-          className="fixed top-2 right-2 z-[1002] flex items-center gap-1.5 pointer-events-auto"
+          className="fixed top-2 right-2 sm:top-3 sm:right-3 z-[1002] flex items-center gap-1.5 pointer-events-auto"
         >
           <button
             type="button"
             onClick={handleToggleSound}
             title={isMuted ? 'Ativar sons' : 'Silenciar sons'}
-            className={`px-2 py-1 rounded-md text-[10px] font-bold border backdrop-blur-md transition-colors ${
+            className={`game-icon-btn px-2.5 py-1.5 text-xs font-bold transition-all ${
               isMuted
-                ? 'bg-red-950/75 border-red-500/50 text-red-200 hover:bg-red-900/80'
-                : 'bg-black/60 border-white/15 text-gray-200 hover:bg-black/80'
+                ? 'bg-[#e11d48] text-white'
+                : 'bg-[#1f3358]/95 text-[#fffdf5] hover:bg-[#2a4575]'
             }`}
           >
             {isMuted ? '🔇' : '🔊'}
@@ -727,19 +727,19 @@ const GameLayout: React.FC<{
               type="button"
               onClick={handleTogglePerfMonitor}
               title="Ocultar gráficos de performance"
-              className="px-2 py-1 rounded-md text-[10px] font-bold border backdrop-blur-md transition-colors bg-cyan-600/80 border-cyan-400/60 text-white hover:bg-cyan-500/80"
+              className="game-icon-btn px-2.5 py-1.5 text-xs font-bold bg-[#0284c7] text-white hover:bg-[#0ea5e9]"
             >
-              📊 Perf
+              📊
             </button>
           )}
           <button
             type="button"
             onClick={handleToggleDevTools}
             title={showDevTools ? 'Ocultar barra DevTools' : 'Mostrar barra DevTools'}
-            className={`px-2 py-1 rounded-md text-[10px] font-bold border backdrop-blur-md transition-colors ${
+            className={`game-icon-btn px-2.5 py-1.5 text-xs font-bold transition-all ${
               showDevTools
-                ? 'bg-yellow-500/85 border-yellow-300/70 text-black'
-                : 'bg-black/60 border-white/15 text-gray-300 hover:bg-black/80'
+                ? 'bg-[#ffd84d] text-[#1f1404]'
+                : 'bg-[#1f3358]/95 text-[#e2ecf8] hover:bg-[#2a4575]'
             }`}
           >
             🛠️

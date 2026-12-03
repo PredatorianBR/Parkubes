@@ -57,9 +57,9 @@ export const GameInterface: React.FC<GameInterfaceProps> = React.memo(
     return (
       <>
         {godMode && gameState.status === GameStatus.PLAYING && (
-          <div className="absolute top-11 right-2 sm:top-20 sm:right-56 pointer-events-none z-20">
-            <div className="bg-red-900/75 border border-red-500/70 text-red-100 text-[8px] sm:text-[10px] pixel-font px-1.5 py-1 sm:p-2 rounded animate-pulse shadow-lg">
-              MODO DEUS
+          <div className="absolute top-12 right-2.5 sm:top-16 sm:right-3 pointer-events-none z-20">
+            <div className="game-ribbon bg-[#e11d48] text-white text-[10px] sm:text-xs pixel-font px-2.5 py-0.5 animate-pulse">
+              ⚡ MODO DEUS
             </div>
           </div>
         )}

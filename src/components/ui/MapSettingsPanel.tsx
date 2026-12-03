@@ -16,21 +16,28 @@ interface MapSettingsPanelProps {
   applyMapPreset?: (preset: MapPreset) => void;
 }
 
+type WorkshopTab = 'scenario' | 'terrain' | 'audio';
+
 const BIOME_META: readonly {
   key: StructuralBiomeKey;
   label: string;
-  accentClass: string;
-  barClass: string;
+  color: string;
 }[] = [
-  { key: 'farm', label: 'PLANTAÇÕES', accentClass: 'accent-green-500', barClass: 'bg-green-500' },
-  { key: 'house', label: 'CASAS', accentClass: 'accent-sky-400', barClass: 'bg-sky-400' },
-  { key: 'highrise', label: 'PRÉDIOS', accentClass: 'accent-purple-400', barClass: 'bg-purple-400' },
-  { key: 'factory', label: 'FÁBRICAS', accentClass: 'accent-slate-400', barClass: 'bg-slate-400' },
-  { key: 'ruins', label: 'RUÍNAS', accentClass: 'accent-amber-600', barClass: 'bg-amber-600' },
+  { key: 'farm', label: 'PLANTAÇÕES', color: '#eab308' },
+  { key: 'house', label: 'CASAS', color: '#38bdf8' },
+  { key: 'highrise', label: 'PRÉDIOS', color: '#94a3b8' },
+  { key: 'factory', label: 'FÁBRICAS', color: '#f97316' },
+  { key: 'ruins', label: 'RUÍNAS', color: '#b45309' },
 ];
+
+const sliderPct = (value: number, min: number, max: number): number => {
+  if (max <= min) return 0;
+  return Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100));
+};
 
 export const MapSettingsPanel: React.FC<MapSettingsPanelProps> = React.memo(
   ({ settings, updateSetting, updateRatio, resetRatios, applyMapPreset }) => {
+    const [activeTab, setActiveTab] = useState<WorkshopTab>('scenario');
     const [volumes, setVolumes] = useState<SoundVolumes>(() => soundEffects.getVolumes());
     const handleVolumeChange = (channel: keyof SoundVolumes, pct: number) => {
       setVolumes(soundEffects.setVolume(channel, pct / 100));
@@ -50,248 +57,296 @@ export const MapSettingsPanel: React.FC<MapSettingsPanelProps> = React.memo(
     )?.id;
 
     return (
-      <div className="w-full bg-white/5 p-3 sm:p-5 rounded-xl border border-white/10 mb-3 sm:mb-6 space-y-2.5 sm:space-y-3.5 text-left max-h-[52vh] sm:max-h-[60vh] overflow-y-auto">
-        {/* CENÁRIOS PRONTOS */}
-        <div>
-          <div className="flex justify-between items-center border-b border-white/10 pb-1.5 mb-2">
-            <h3 className="pixel-font text-[10px] sm:text-xs text-yellow-300">CENÁRIOS</h3>
-            <button
-              type="button"
-              onClick={resetRatios}
-              className="pixel-font text-[9px] text-cyan-300 hover:text-white border border-cyan-400/40 px-2 py-0.5 rounded bg-cyan-900/30 hover:bg-cyan-700/40 transition-colors"
-            >
-              🎲 ALEATÓRIO
-            </button>
-          </div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-            {MAP_PRESETS.map((preset) => {
-              const isSelected = activePresetId === preset.id;
-              return (
+      <div className="w-full text-left flex flex-col gap-3">
+        {/* TACTILE TAB BAR */}
+        <div className="grid grid-cols-3 gap-1.5 game-subpanel p-1.5">
+          {(
+            [
+              { id: 'scenario', label: '🗺️ CENÁRIO' },
+              { id: 'terrain', label: '🏗️ TERRENO' },
+              { id: 'audio', label: '🔊 ÁUDIO' },
+            ] as const
+          ).map((tab) => {
+            const isActive = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className={`pixel-font text-[10px] sm:text-xs py-2 px-2 rounded-lg transition-all ${
+                  isActive
+                    ? 'game-btn game-btn-gold'
+                    : 'text-[#b7c8e6] hover:text-white hover:bg-white/5 border-2 border-transparent'
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* TAB 1: CENÁRIO & MAPA/RIO */}
+        {activeTab === 'scenario' && (
+          <div className="space-y-3">
+            <div className="game-subpanel p-3">
+              <div className="flex justify-between items-center mb-2.5">
+                <h3 className="pixel-font text-xs sm:text-sm text-[#ffd84d] tracking-wide">
+                  CENÁRIOS PRONTOS
+                </h3>
                 <button
-                  key={preset.id}
                   type="button"
-                  onClick={() => applyMapPreset?.(preset)}
-                  title={preset.description}
-                  className={`px-2 py-1.5 rounded-lg border text-[10px] font-bold transition-all flex items-center justify-center gap-1 ${
-                    isSelected
-                      ? 'bg-yellow-500/25 border-yellow-400 text-yellow-200 shadow-sm'
-                      : 'bg-black/35 border-white/10 text-gray-300 hover:bg-white/10 hover:text-white'
-                  }`}
+                  onClick={resetRatios}
+                  className="game-btn game-btn-sky pixel-font text-[10px] px-2.5 py-1"
                 >
-                  <span>{preset.emoji}</span>
-                  <span className="truncate">{preset.label}</span>
+                  🎲 ALEATÓRIO
                 </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* GERAL: TAMANHO & RIO */}
-        <div>
-          <h3 className="pixel-font text-[10px] sm:text-xs text-blue-300 border-b border-white/10 pb-1 mb-2">
-            MAPA & RIO
-          </h3>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-3">
-            <div className="flex flex-col gap-1">
-              <label className="pixel-font text-[9px] sm:text-[10px] text-gray-400 flex justify-between">
-                TAMANHO <span className="text-white">{settings.worldSize}</span>
-              </label>
-              <input
-                type="range"
-                min="20"
-                max="80"
-                step="10"
-                value={settings.worldSize}
-                onChange={(e) => updateSetting('worldSize', parseInt(e.target.value))}
-                className="w-full accent-yellow-400"
-              />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                {MAP_PRESETS.map((preset) => {
+                  const isSelected = activePresetId === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => applyMapPreset?.(preset)}
+                      title={preset.description}
+                      className={`game-btn px-2.5 py-2 text-xs font-bold flex items-center justify-center gap-1.5 ${
+                        isSelected ? 'game-btn-gold' : 'game-btn-slate'
+                      }`}
+                    >
+                      <span className="text-base leading-none">{preset.emoji}</span>
+                      <span className="truncate game-ui">{preset.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
-            <div className="flex flex-col gap-1">
-              <label className="pixel-font text-[9px] sm:text-[10px] text-gray-400 flex justify-between">
-                LARG. RIO{' '}
-                <span className="text-white">
-                  {settings.riverWidth === 0 ? 'OFF' : settings.riverWidth}
-                </span>
-              </label>
-              <input
-                type="range"
-                min="0"
-                max="5"
-                step="1"
-                value={settings.riverWidth}
-                onChange={(e) => updateSetting('riverWidth', parseInt(e.target.value))}
-                className="w-full accent-blue-500"
-              />
-            </div>
+            <div className="game-subpanel p-3 space-y-3">
+              <h3 className="pixel-font text-xs sm:text-sm text-[#56ccf2] tracking-wide">
+                🌊 TAMANHO & RIO
+              </h3>
+              <div className="space-y-2.5">
+                <div className="flex flex-col gap-1">
+                  <label className="game-ui text-xs font-semibold text-[#b7c8e6] flex justify-between">
+                    <span>Tamanho do Mapa</span>
+                    <span className="text-[#ffd84d] font-bold">{settings.worldSize}</span>
+                  </label>
+                  <input
+                    type="range"
+                    min="20"
+                    max="80"
+                    step="10"
+                    value={settings.worldSize}
+                    onChange={(e) => updateSetting('worldSize', parseInt(e.target.value))}
+                    className="game-slider"
+                    style={
+                      {
+                        '--pct': `${sliderPct(settings.worldSize, 20, 80)}%`,
+                        '--slider-color': '#ffd84d',
+                      } as React.CSSProperties
+                    }
+                  />
+                </div>
 
-            <div className={`flex flex-col gap-1 ${settings.riverWidth === 0 ? 'opacity-40' : ''}`}>
-              <label className="pixel-font text-[9px] sm:text-[10px] text-gray-400 flex justify-between">
-                CORRENTEZA{' '}
-                <span className="text-white">
-                  {settings.riverWidth === 0 ? '-' : Math.floor(settings.riverFlow)}
-                </span>
-              </label>
-              <input
-                type="range"
-                min="1"
-                max="5"
-                step="1"
-                value={Math.floor(settings.riverFlow)}
-                onChange={(e) => updateSetting('riverFlow', parseInt(e.target.value))}
-                className={`w-full accent-cyan-400 ${settings.riverWidth === 0 ? 'cursor-not-allowed' : ''}`}
-                disabled={settings.riverWidth === 0}
-              />
-            </div>
-          </div>
-        </div>
-
-        {/* COMPOSIÇÃO PROPORCIONAL DE CONSTRUÇÕES */}
-        <div>
-          <div className="flex justify-between items-center border-b border-white/10 pb-1 mb-2">
-            <h3 className="pixel-font text-[10px] sm:text-xs text-blue-300">
-              CONSTRUÇÕES (PROPORÇÃO)
-            </h3>
-            <span className="font-mono text-[10px] text-emerald-300">
-              Densidade: {Math.round(effectiveCoveragePct)}%
-            </span>
-          </div>
-
-          {/* Barra empilhada da distribuição real normalizada */}
-          <div className="w-full h-2.5 rounded-full overflow-hidden bg-black/50 border border-white/10 flex mb-2.5">
-            {BIOME_META.map((b) => {
-              const pct = shares[b.key];
-              if (pct <= 0.5) return null;
-              return (
-                <div
-                  key={b.key}
-                  style={{ width: `${pct}%` }}
-                  className={`${b.barClass} h-full transition-all duration-150`}
-                  title={`${b.label}: ${Math.round(pct)}%`}
-                />
-              );
-            })}
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1.5">
-            {BIOME_META.map((b) => {
-              const rawVal = settings.ratios[b.key];
-              const realShare = Math.round(shares[b.key]);
-              return (
-                <div key={b.key} className="flex flex-col gap-0.5">
-                  <div className="flex justify-between items-center">
-                    <label className="pixel-font text-[9px] sm:text-[10px] text-gray-300 flex items-center gap-1.5">
-                      <span className={`inline-block w-2 h-2 rounded-full ${b.barClass}`} />
-                      {b.label}
-                    </label>
-                    <span className="font-mono text-[10px] text-white">
-                      {rawVal}
-                      <span className="text-gray-400 ml-1">({realShare}%)</span>
+                <div className="flex flex-col gap-1">
+                  <label className="game-ui text-xs font-semibold text-[#b7c8e6] flex justify-between">
+                    <span>Largura do Rio</span>
+                    <span className="text-[#56ccf2] font-bold">
+                      {settings.riverWidth === 0 ? 'OFF' : settings.riverWidth}
                     </span>
-                  </div>
+                  </label>
                   <input
                     type="range"
                     min="0"
-                    max="60"
-                    step="2"
-                    value={Math.min(60, rawVal)}
-                    onChange={(e) => updateRatio(b.key, parseInt(e.target.value))}
-                    className={`w-full ${b.accentClass}`}
+                    max="5"
+                    step="1"
+                    value={settings.riverWidth}
+                    onChange={(e) => updateSetting('riverWidth', parseInt(e.target.value))}
+                    className="game-slider"
+                    style={
+                      {
+                        '--pct': `${sliderPct(settings.riverWidth, 0, 5)}%`,
+                        '--slider-color': '#38bdf8',
+                      } as React.CSSProperties
+                    }
                   />
                 </div>
-              );
-            })}
 
-            {/* Decoração Natural independente (não reduz construções) */}
-            <div className="flex flex-col gap-0.5">
-              <div className="flex justify-between items-center">
-                <label className="pixel-font text-[9px] sm:text-[10px] text-gray-300 flex items-center gap-1.5">
-                  <span className="inline-block w-2 h-2 rounded-full bg-pink-500" />
-                  FLORES / GRAMADO
-                </label>
-                <span className="font-mono text-[10px] text-white">{settings.ratios.foliage}%</span>
+                <div
+                  className={`flex flex-col gap-1 ${settings.riverWidth === 0 ? 'opacity-45' : ''}`}
+                >
+                  <label className="game-ui text-xs font-semibold text-[#b7c8e6] flex justify-between">
+                    <span>Correnteza</span>
+                    <span className="text-[#38bdf8] font-bold">
+                      {settings.riverWidth === 0 ? '-' : Math.floor(settings.riverFlow)}
+                    </span>
+                  </label>
+                  <input
+                    type="range"
+                    min="1"
+                    max="5"
+                    step="1"
+                    value={Math.floor(settings.riverFlow)}
+                    onChange={(e) => updateSetting('riverFlow', parseInt(e.target.value))}
+                    className="game-slider"
+                    disabled={settings.riverWidth === 0}
+                    style={
+                      {
+                        '--pct': `${sliderPct(Math.floor(settings.riverFlow), 1, 5)}%`,
+                        '--slider-color': '#22d3ee',
+                      } as React.CSSProperties
+                    }
+                  />
+                </div>
               </div>
-              <input
-                type="range"
-                min="0"
-                max="100"
-                step="5"
-                value={settings.ratios.foliage}
-                onChange={(e) => updateRatio('foliage', parseInt(e.target.value))}
-                className="w-full accent-pink-500"
-              />
             </div>
           </div>
-        </div>
+        )}
 
-        {/* ÁUDIO & VOLUMES */}
-        <div>
-          <h3 className="pixel-font text-[10px] sm:text-xs text-emerald-300 border-b border-white/10 pb-1 mb-2">
-            🔊 ÁUDIO & VOLUMES
-          </h3>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3">
-            <div className="flex flex-col gap-1">
-              <label className="pixel-font text-[9px] sm:text-[10px] text-gray-300 flex justify-between">
-                GERAL <span className="text-white">{Math.round(volumes.master * 100)}%</span>
-              </label>
-              <input
-                type="range"
-                min="0"
-                max="100"
-                step="5"
-                value={Math.round(volumes.master * 100)}
-                onChange={(e) => handleVolumeChange('master', parseInt(e.target.value))}
-                className="w-full accent-emerald-400"
-              />
+        {/* TAB 2: TERRENO & CONSTRUÇÕES */}
+        {activeTab === 'terrain' && (
+          <div className="game-subpanel p-3 space-y-3">
+            <div className="flex justify-between items-center">
+              <h3 className="pixel-font text-xs sm:text-sm text-[#56ccf2] tracking-wide">
+                PROPORÇÃO DE CONSTRUÇÕES
+              </h3>
+              <span className="game-ui text-[11px] font-bold px-2 py-0.5 rounded-full bg-[#16a34a]/25 border border-[#4ade80]/50 text-[#4ade80]">
+                Densidade {Math.round(effectiveCoveragePct)}%
+              </span>
             </div>
 
-            <div className="flex flex-col gap-1">
-              <label className="pixel-font text-[9px] sm:text-[10px] text-gray-300 flex justify-between">
-                PASSOS <span className="text-white">{Math.round(volumes.footsteps * 100)}%</span>
-              </label>
-              <input
-                type="range"
-                min="0"
-                max="100"
-                step="5"
-                value={Math.round(volumes.footsteps * 100)}
-                onChange={(e) => handleVolumeChange('footsteps', parseInt(e.target.value))}
-                className="w-full accent-cyan-400"
-              />
+            {/* Beveled stacked biome composition gauge */}
+            <div className="w-full h-3.5 rounded-full overflow-hidden bg-[#0a1222] border-2 border-[#0a1222] shadow-inner flex">
+              {BIOME_META.map((b) => {
+                const pct = shares[b.key];
+                if (pct <= 0.5) return null;
+                return (
+                  <div
+                    key={b.key}
+                    style={{ width: `${pct}%`, backgroundColor: b.color }}
+                    className="h-full transition-all duration-150 border-r border-[#0a1222]/60 last:border-r-0"
+                    title={`${b.label}: ${Math.round(pct)}%`}
+                  />
+                );
+              })}
             </div>
 
-            <div className="flex flex-col gap-1">
-              <label className="pixel-font text-[9px] sm:text-[10px] text-gray-300 flex justify-between">
-                ADVERSÁRIO <span className="text-white">{Math.round(volumes.opponent * 100)}%</span>
-              </label>
-              <input
-                type="range"
-                min="0"
-                max="100"
-                step="5"
-                value={Math.round(volumes.opponent * 100)}
-                onChange={(e) => handleVolumeChange('opponent', parseInt(e.target.value))}
-                className="w-full accent-red-400"
-              />
-            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2.5">
+              {BIOME_META.map((b) => {
+                const rawVal = settings.ratios[b.key];
+                const clampedVal = Math.min(60, rawVal);
+                const realShare = Math.round(shares[b.key]);
+                return (
+                  <div key={b.key} className="flex flex-col gap-1">
+                    <div className="flex justify-between items-center">
+                      <label className="game-ui text-xs font-semibold text-[#e2ecf8] flex items-center gap-1.5">
+                        <span
+                          className="inline-block w-2.5 h-2.5 rounded-sm border border-[#0a1222]"
+                          style={{ backgroundColor: b.color }}
+                        />
+                        {b.label}
+                      </label>
+                      <span className="game-ui text-xs font-bold text-white">
+                        {rawVal}
+                        <span className="text-[#8ba2c7] ml-1">({realShare}%)</span>
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min="0"
+                      max="60"
+                      step="2"
+                      value={clampedVal}
+                      onChange={(e) => updateRatio(b.key, parseInt(e.target.value))}
+                      className="game-slider"
+                      style={
+                        {
+                          '--pct': `${sliderPct(clampedVal, 0, 60)}%`,
+                          '--slider-color': b.color,
+                        } as React.CSSProperties
+                      }
+                    />
+                  </div>
+                );
+              })}
 
-            <div className="flex flex-col gap-1">
-              <label className="pixel-font text-[9px] sm:text-[10px] text-gray-300 flex justify-between">
-                EFEITOS <span className="text-white">{Math.round(volumes.effects * 100)}%</span>
-              </label>
-              <input
-                type="range"
-                min="0"
-                max="100"
-                step="5"
-                value={Math.round(volumes.effects * 100)}
-                onChange={(e) => handleVolumeChange('effects', parseInt(e.target.value))}
-                className="w-full accent-yellow-400"
-              />
+              {/* Flores / Gramado */}
+              <div className="flex flex-col gap-1">
+                <div className="flex justify-between items-center">
+                  <label className="game-ui text-xs font-semibold text-[#e2ecf8] flex items-center gap-1.5">
+                    <span className="inline-block w-2.5 h-2.5 rounded-sm border border-[#0a1222] bg-[#4ade80]" />
+                    FLORES / GRAMADO
+                  </label>
+                  <span className="game-ui text-xs font-bold text-[#4ade80]">
+                    {settings.ratios.foliage}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min="0"
+                  max="100"
+                  step="5"
+                  value={settings.ratios.foliage}
+                  onChange={(e) => updateRatio('foliage', parseInt(e.target.value))}
+                  className="game-slider"
+                  style={
+                    {
+                      '--pct': `${sliderPct(settings.ratios.foliage, 0, 100)}%`,
+                      '--slider-color': '#4ade80',
+                    } as React.CSSProperties
+                  }
+                />
+              </div>
             </div>
           </div>
-        </div>
+        )}
+
+        {/* TAB 3: ÁUDIO & VOLUMES */}
+        {activeTab === 'audio' && (
+          <div className="game-subpanel p-3 space-y-3">
+            <h3 className="pixel-font text-xs sm:text-sm text-[#4ade80] tracking-wide">
+              🔊 MIXER DE ÁUDIO
+            </h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {[
+                { key: 'master' as const, label: 'Volume Geral', color: '#4ade80' },
+                { key: 'footsteps' as const, label: 'Seus Passos', color: '#38bdf8' },
+                { key: 'opponent' as const, label: 'Adversário', color: '#fb7185' },
+                { key: 'effects' as const, label: 'Efeitos & Portas', color: '#ffd84d' },
+              ].map((item) => {
+                const pct = Math.round(volumes[item.key] * 100);
+                return (
+                  <div key={item.key} className="flex flex-col gap-1">
+                    <label className="game-ui text-xs font-semibold text-[#e2ecf8] flex justify-between">
+                      <span>{item.label}</span>
+                      <span className="font-bold" style={{ color: item.color }}>
+                        {pct}%
+                      </span>
+                    </label>
+                    <input
+                      type="range"
+                      min="0"
+                      max="100"
+                      step="5"
+                      value={pct}
+                      onChange={(e) => handleVolumeChange(item.key, parseInt(e.target.value))}
+                      className="game-slider"
+                      style={
+                        {
+                          '--pct': `${pct}%`,
+                          '--slider-color': item.color,
+                        } as React.CSSProperties
+                      }
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
     );
   },
 );
+

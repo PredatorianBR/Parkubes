@@ -59,33 +59,41 @@ export const ReplayPlayerBar: React.FC<ReplayPlayerBarProps> = ({ ctrlRef, onClo
     setSpeed(s);
   };
 
+  const scrubPct = duration > 0.01 ? Math.max(0, Math.min(100, (time / duration) * 100)) : 0;
+
   if (hidden) {
     return (
-      <div className="fixed bottom-3 right-3 z-[1002] flex items-center gap-1.5 pointer-events-auto select-none">
+      <div
+        data-no-tap-jump="true"
+        className="fixed bottom-3 right-3 z-[1002] flex items-center gap-2 pointer-events-auto select-none"
+      >
         <button
           type="button"
           onClick={() => setHidden(false)}
-          className="px-3 py-1.5 rounded-full bg-black/70 hover:bg-black/85 active:scale-95 border border-white/20 backdrop-blur-md text-white text-xs font-bold shadow-lg transition-all"
+          className="game-icon-btn bg-[#1f3358] hover:bg-[#2a4575] px-3 py-1.5 text-white pixel-font text-xs"
         >
           🎬 Controles
         </button>
         <button
           type="button"
           onClick={onClose}
-          className="px-2.5 py-1.5 rounded-full bg-red-500/80 hover:bg-red-500 active:scale-95 text-white text-xs font-bold shadow-lg transition-all"
+          className="game-icon-btn bg-[#e11d48] hover:bg-[#f43f5e] px-2.5 py-1.5 text-white text-xs font-bold"
           title="Fechar Replay"
         >
-          ✖️
+          ✖
         </button>
       </div>
     );
   }
 
   return (
-    <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[1002] w-[94vw] max-w-lg bg-black/80 backdrop-blur-md border border-white/15 rounded-2xl px-3.5 py-2.5 sm:px-5 sm:py-3 shadow-2xl pointer-events-auto select-none">
+    <div
+      data-no-tap-jump="true"
+      className="fixed bottom-3 left-1/2 -translate-x-1/2 z-[1002] w-[94vw] max-w-lg game-panel px-3.5 py-2.5 sm:px-5 sm:py-3 pointer-events-auto select-none"
+    >
       {/* Timeline scrubber */}
-      <div className="flex items-center gap-2.5 mb-2">
-        <span className="font-mono text-[11px] sm:text-xs text-cyan-300 min-w-[38px]">
+      <div className="flex items-center gap-2.5 mb-2.5">
+        <span className="game-ui text-xs font-bold text-[#56ccf2] min-w-[40px]">
           {time.toFixed(1)}s
         </span>
         <input
@@ -95,9 +103,15 @@ export const ReplayPlayerBar: React.FC<ReplayPlayerBarProps> = ({ ctrlRef, onClo
           step={0.05}
           value={Math.min(time, Math.max(0.1, duration))}
           onChange={handleScrub}
-          className="flex-1 accent-cyan-400 h-1.5 bg-white/20 rounded-lg cursor-pointer"
+          className="game-slider flex-1"
+          style={
+            {
+              '--pct': `${scrubPct}%`,
+              '--slider-color': '#56ccf2',
+            } as React.CSSProperties
+          }
         />
-        <span className="font-mono text-[11px] sm:text-xs text-gray-400 min-w-[38px] text-right">
+        <span className="game-ui text-xs font-semibold text-[#8ba2c7] min-w-[40px] text-right">
           {duration.toFixed(1)}s
         </span>
       </div>
@@ -108,7 +122,7 @@ export const ReplayPlayerBar: React.FC<ReplayPlayerBarProps> = ({ ctrlRef, onClo
           <button
             type="button"
             onClick={() => handleSkip(-3)}
-            className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 active:scale-95 text-white text-xs font-bold transition-all"
+            className="game-btn game-btn-slate px-2.5 py-1.5 pixel-font text-[11px] rounded-xl"
             title="Retroceder 3s"
           >
             ⏪ -3s
@@ -116,7 +130,7 @@ export const ReplayPlayerBar: React.FC<ReplayPlayerBarProps> = ({ ctrlRef, onClo
           <button
             type="button"
             onClick={handleTogglePlay}
-            className="px-3.5 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 active:scale-95 text-black text-xs font-black transition-all min-w-[44px]"
+            className="game-btn game-btn-sky px-3.5 py-1.5 pixel-font text-xs min-w-[44px] rounded-xl"
             title={playing ? 'Pausar' : 'Reproduzir'}
           >
             {playing ? '⏸️' : '▶️'}
@@ -124,23 +138,23 @@ export const ReplayPlayerBar: React.FC<ReplayPlayerBarProps> = ({ ctrlRef, onClo
           <button
             type="button"
             onClick={() => handleSkip(3)}
-            className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 active:scale-95 text-white text-xs font-bold transition-all"
+            className="game-btn game-btn-slate px-2.5 py-1.5 pixel-font text-[11px] rounded-xl"
             title="Avançar 3s"
           >
             +3s ⏩
           </button>
         </div>
 
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1 game-subpanel p-1 rounded-xl">
           {SPEEDS.map((s) => (
             <button
               key={s}
               type="button"
               onClick={() => handleSpeed(s)}
-              className={`px-2 py-1 rounded-md text-[11px] font-mono font-bold transition-all ${
+              className={`px-2 py-0.5 rounded-lg game-ui text-[11px] font-bold transition-all ${
                 speed === s
-                  ? 'bg-yellow-400 text-black'
-                  : 'bg-white/10 text-gray-300 hover:bg-white/20'
+                  ? 'bg-[#ffd84d] text-[#1f1404] border border-[#0a1222]'
+                  : 'text-[#b7c8e6] hover:text-white'
               }`}
             >
               {s}x
@@ -152,7 +166,7 @@ export const ReplayPlayerBar: React.FC<ReplayPlayerBarProps> = ({ ctrlRef, onClo
           <button
             type="button"
             onClick={() => setHidden(true)}
-            className="px-2 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 active:scale-95 text-gray-200 text-xs font-bold transition-all"
+            className="game-icon-btn bg-[#1f3358] hover:bg-[#2a4575] px-2.5 py-1.5 text-white text-xs"
             title="Ocultar controles"
           >
             👁️
@@ -160,9 +174,9 @@ export const ReplayPlayerBar: React.FC<ReplayPlayerBarProps> = ({ ctrlRef, onClo
           <button
             type="button"
             onClick={onClose}
-            className="px-2.5 py-1.5 rounded-lg bg-red-500/80 hover:bg-red-500 active:scale-95 text-white text-xs font-bold transition-all"
+            className="game-btn game-btn-red px-2.5 py-1.5 pixel-font text-[11px] rounded-xl"
           >
-            ✖️ Fechar
+            ✖ Fechar
           </button>
         </div>
       </div>

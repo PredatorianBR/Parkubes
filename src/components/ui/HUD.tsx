@@ -85,38 +85,45 @@ export const HUD: React.FC<HUDProps> = React.memo(
 
     return (
       <>
-        {/* HUD MINIMALISTA DURANTE A PARTIDA (PLAYING) */}
+        {/* HUD ARCADIZADO DURANTE A PARTIDA (PLAYING) */}
         {status === GameStatus.PLAYING && (
           <>
-            <div className="absolute top-2 left-2 sm:top-4 sm:left-4 flex items-center gap-1.5 pointer-events-none z-20">
-              {mode === GameMode.HIDE_AND_SEEK && (
-                <div
-                  data-no-tap-jump="true"
-                  className="bg-black/60 backdrop-blur-md px-2.5 py-1 rounded-md border border-white/10 text-white shadow-lg flex items-center gap-2 font-mono text-xs sm:text-sm pointer-events-auto"
-                >
-                  <span
-                    className={`font-bold ${timer <= 5 && !freezeTimer ? 'text-red-500 animate-pulse' : 'text-green-400'}`}
-                  >
-                    {freezeTimer ? '∞' : `${timer}s`}
-                  </span>
-                  {isOvertimeRound && (
-                    <span className="text-amber-400 font-bold text-[10px] sm:text-xs border-l border-white/15 pl-2">
-                      ⚡ {match.currentRound}/{match.maxRounds}
-                    </span>
-                  )}
-                </div>
-              )}
+            <div className="absolute top-2 left-2 sm:top-3.5 sm:left-3.5 flex items-center gap-2 pointer-events-none z-20">
               {togglePause && (
                 <button
+                  type="button"
+                  data-no-tap-jump="true"
                   onClick={(e) => {
                     e.currentTarget.blur();
                     togglePause();
                   }}
                   title="Pausar"
-                  className="pointer-events-auto bg-black/60 hover:bg-black/80 active:scale-95 text-[11px] sm:text-xs px-2 py-1 rounded-md transition-all flex items-center justify-center border border-white/15 backdrop-blur-md text-white shadow-lg"
+                  className="pointer-events-auto game-icon-btn bg-[#1f3358]/95 hover:bg-[#2a4575] text-xs sm:text-sm px-2.5 py-1.5 flex items-center justify-center text-white"
                 >
                   ⏸️
                 </button>
+              )}
+              {mode === GameMode.HIDE_AND_SEEK && (
+                <div
+                  data-no-tap-jump="true"
+                  className={`pointer-events-auto game-hud-pill px-3 py-1 flex items-center gap-2 game-ui text-sm sm:text-base font-bold ${
+                    timer <= 5 && !freezeTimer ? 'game-urgent-shake border-[#fb7185]' : ''
+                  }`}
+                >
+                  <span className="text-sm sm:text-base leading-none">⏱️</span>
+                  <span
+                    className={`leading-none ${
+                      timer <= 5 && !freezeTimer ? 'text-[#fb7185]' : 'text-[#4ade80]'
+                    }`}
+                  >
+                    {freezeTimer ? '∞' : `${timer}s`}
+                  </span>
+                  {isOvertimeRound && (
+                    <span className="pixel-font text-[#ffd84d] text-[10px] sm:text-xs border-l-2 border-[#0a1222] pl-2">
+                      ⚡ {match.currentRound}/{match.maxRounds}
+                    </span>
+                  )}
+                </div>
               )}
             </div>
 
@@ -127,30 +134,30 @@ export const HUD: React.FC<HUDProps> = React.memo(
                 className="absolute top-2 sm:top-3 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1.5 pointer-events-none select-none"
               >
                 <div
-                  className={`flex items-center gap-2 px-3 py-1 sm:px-4 sm:py-1.5 rounded-full border backdrop-blur-md transition-all duration-200 ${
+                  className={`game-hud-pill flex items-center gap-2 px-3 py-1 sm:px-4 sm:py-1.5 transition-all duration-200 ${
                     isLastFlagUrgent
                       ? isPlayerSeeker
-                        ? 'bg-red-950/85 border-red-400 shadow-[0_0_24px_rgba(239,68,68,0.75)]'
-                        : 'bg-amber-950/80 border-amber-400 shadow-[0_0_20px_rgba(251,191,36,0.6)]'
+                        ? 'border-[#fb7185] shadow-[0_4px_0_#881337,0_0_22px_rgba(251,113,133,0.75)]'
+                        : 'border-[#ffd84d] shadow-[0_4px_0_#92400e,0_0_20px_rgba(255,216,77,0.6)]'
                       : justCollectedPop
-                        ? 'bg-cyan-950/85 border-cyan-300 shadow-[0_0_20px_rgba(34,211,238,0.7)] scale-110'
-                        : 'bg-black/65 border-white/15 shadow-lg'
+                        ? 'border-[#56ccf2] scale-110 shadow-[0_4px_0_#075985,0_0_20px_rgba(86,204,242,0.7)]'
+                        : ''
                   }`}
                 >
-                  <div className="flex items-center gap-1">
+                  <div className="flex items-center gap-1.5">
                     {Array.from({ length: flagsRequired }, (_, idx) => {
                       const isCollected = idx < flagsCollected;
                       return (
                         <span
                           key={idx}
-                          className={`inline-flex items-center justify-center w-5 h-5 sm:w-6 sm:h-6 rounded-md text-xs sm:text-sm border transition-all duration-200 ${
+                          className={`inline-flex items-center justify-center w-6 h-6 sm:w-7 sm:h-7 rounded-lg text-xs sm:text-sm border-2 border-[#0a1222] transition-all duration-200 ${
                             isCollected
                               ? isLastFlagUrgent && isPlayerSeeker
-                                ? 'bg-red-500/35 border-red-400 scale-105 shadow-[0_0_10px_rgba(239,68,68,0.7)]'
-                                : 'bg-cyan-500/35 border-cyan-300 scale-105 shadow-[0_0_10px_rgba(34,211,238,0.65)]'
+                                ? 'bg-[#e11d48] shadow-[0_2px_0_#881337] scale-105'
+                                : 'bg-[#0284c7] shadow-[0_2px_0_#075985] scale-105'
                               : isLastFlagUrgent
-                                ? 'bg-red-500/15 border-red-400/70 animate-pulse opacity-90'
-                                : 'bg-white/5 border-white/15 opacity-35'
+                                ? 'bg-[#e11d48]/30 animate-pulse'
+                                : 'bg-[#0a1222]/60 opacity-45'
                           }`}
                         >
                           🚩
@@ -159,12 +166,12 @@ export const HUD: React.FC<HUDProps> = React.memo(
                     })}
                   </div>
                   <span
-                    className={`pixel-font text-[10px] sm:text-xs font-bold ${
+                    className={`pixel-font text-xs sm:text-sm ${
                       isLastFlagUrgent
                         ? isPlayerSeeker
-                          ? 'text-red-300'
-                          : 'text-amber-300'
-                        : 'text-cyan-300'
+                          ? 'text-[#fb7185]'
+                          : 'text-[#ffd84d]'
+                        : 'text-[#56ccf2]'
                     }`}
                   >
                     {flagsCollected}/{flagsRequired}
@@ -174,10 +181,10 @@ export const HUD: React.FC<HUDProps> = React.memo(
                 {/* URGENT LAST-FLAG WARNING */}
                 {isLastFlagUrgent && (
                   <div
-                    className={`pixel-font text-[9px] sm:text-[11px] px-2.5 py-0.5 rounded-full border tracking-wider animate-pulse whitespace-nowrap shadow-lg ${
+                    className={`game-ribbon px-3 py-0.5 pixel-font text-[10px] sm:text-xs tracking-wider whitespace-nowrap animate-pulse ${
                       isPlayerSeeker
-                        ? 'bg-red-600/90 border-red-300 text-white shadow-[0_0_18px_rgba(239,68,68,0.8)]'
-                        : 'bg-amber-500/90 border-yellow-200 text-black'
+                        ? 'bg-[#e11d48] text-white'
+                        : 'bg-[#ffd84d] text-[#1f1404]'
                     }`}
                   >
                     {isPlayerSeeker ? '⚠️ FALTA 1 BANDEIRA! CORRA!' : '🔥 FALTA SÓ 1 BANDEIRA!'}
@@ -188,12 +195,12 @@ export const HUD: React.FC<HUDProps> = React.memo(
                 {flagToast && (
                   <div
                     key={flagToast.id}
-                    className={`pixel-font text-[10px] sm:text-xs px-3.5 py-1 rounded-xl border-2 backdrop-blur-md shadow-2xl whitespace-nowrap animate-bounce ${
+                    className={`game-ribbon game-pop-in px-3.5 py-1 pixel-font text-[11px] sm:text-xs whitespace-nowrap ${
                       flagToast.remaining === 1 && isPlayerSeeker
-                        ? 'bg-red-900/90 border-red-400 text-white'
+                        ? 'bg-[#e11d48] text-white'
                         : isPlayerSeeker
-                          ? 'bg-amber-900/90 border-amber-400 text-amber-100'
-                          : 'bg-cyan-900/90 border-cyan-300 text-cyan-100'
+                          ? 'bg-[#f59e0b] text-[#1f1404]'
+                          : 'bg-[#0284c7] text-white'
                     }`}
                   >
                     {isPlayerSeeker
@@ -210,197 +217,173 @@ export const HUD: React.FC<HUDProps> = React.memo(
           </>
         )}
 
-        {/* HUD COMPLETO APENAS NA PAUSA (PAUSED) */}
+        {/* MODAL DE PAUSA CENTRALIZADO (PAUSED) */}
         {status === GameStatus.PAUSED && (
-          <div className="absolute top-0 left-0 w-full p-2 sm:p-4 flex justify-between items-start pointer-events-none z-20">
-            <div className="bg-black/60 backdrop-blur-md p-2 sm:p-3 rounded-lg border border-white/10 text-white min-w-[144px] max-w-[58vw] sm:max-w-none sm:min-w-[200px] shadow-2xl pointer-events-auto">
-              <div className="flex justify-between items-center gap-2 mb-1">
+          <div
+            data-no-tap-jump="true"
+            className="fixed inset-0 bg-[#070f1e]/68 backdrop-blur-sm z-40 flex items-center justify-center p-3 pt-12 pb-5 sm:p-6 overflow-y-auto game-scroll pointer-events-auto"
+          >
+            <div className="game-panel game-pop-in w-full max-w-sm my-auto p-4 sm:p-5 flex flex-col gap-3 text-white">
+              {/* Header */}
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="pixel-font text-2xl sm:text-3xl text-[#ffd84d] game-title-stroke leading-none">
+                  ⏸️ PAUSADO
+                </h2>
                 <span
-                  className={`pixel-font text-[9px] sm:text-[10px] ${
-                    isOvertimeRound ? 'text-amber-300' : 'text-yellow-400'
+                  className={`px-2.5 py-0.5 rounded-full border-2 border-[#0a1222] pixel-font text-[10px] sm:text-xs ${
+                    isOvertimeRound
+                      ? 'bg-[#f59e0b] text-[#1f1404]'
+                      : 'bg-[#1f3358] text-[#b7c8e6]'
                   }`}
                 >
                   {mode === GameMode.HIDE_AND_SEEK
                     ? isOvertimeRound
                       ? `⚡ DESEMPATE ${match.currentRound}/${match.maxRounds}`
                       : `RODADA ${match.currentRound}/${match.maxRounds}`
-                    : 'TREINO'}
+                    : 'MODO LIVRE'}
                 </span>
-                <div className="flex items-center gap-1.5 sm:gap-2">
-                  <span className="pixel-font text-[8px] sm:text-[10px] text-blue-400 hidden sm:inline">
-                    {mode === GameMode.HIDE_AND_SEEK ? 'ESCONDE-ESCONDE' : 'MODO LIVRE'}
-                  </span>
-                  {togglePause && (
-                    <button
-                      onClick={(e) => {
-                        e.currentTarget.blur();
-                        togglePause();
-                      }}
-                      title={status === GameStatus.PAUSED ? 'Continuar' : 'Pausar'}
-                      className="bg-white/10 hover:bg-white/20 active:scale-95 text-[10px] sm:text-xs p-0.5 px-1.5 rounded transition-all flex items-center justify-center border border-white/10"
-                    >
-                      {status === GameStatus.PAUSED ? '▶️' : '⏸️'}
-                    </button>
-                  )}
-                </div>
               </div>
 
-              {mode === GameMode.HIDE_AND_SEEK && (
-                <div className="flex justify-between items-center mt-1 border-t border-white/5 pt-1 mb-1 sm:mb-2">
-                  <span className="pixel-font text-[8px] sm:text-[10px] text-gray-400">PAPEL:</span>
-                  <span
-                    className={`pixel-font text-[9px] sm:text-[10px] font-bold ${match.currentRound % 2 === 0 ? 'text-red-400' : 'text-blue-400'}`}
-                  >
-                    {match.currentRound % 2 === 0 ? 'PEGADOR' : 'FUGITIVO'}
-                  </span>
-                </div>
-              )}
+              {/* Compact Stats Strip */}
+              <div className="game-subpanel p-2.5 space-y-1.5 game-ui text-xs">
+                {mode === GameMode.HIDE_AND_SEEK && (
+                  <div className="flex justify-between items-center">
+                    <span className="text-[#b7c8e6] font-semibold">Papel</span>
+                    <span
+                      className={`pixel-font text-xs px-2 py-0.5 rounded-md border border-[#0a1222] ${
+                        match.currentRound % 2 === 0
+                          ? 'bg-[#e11d48]/30 text-[#fb7185]'
+                          : 'bg-[#0284c7]/30 text-[#56ccf2]'
+                      }`}
+                    >
+                      {match.currentRound % 2 === 0 ? 'PEGADOR' : 'FUGITIVO'}
+                    </span>
+                  </div>
+                )}
 
-              <div className="text-[10px] sm:text-xs font-mono flex justify-between items-center mb-0.5 sm:mb-1">
-                <span>{mode === GameMode.HIDE_AND_SEEK ? 'PLACAR:' : 'PONTOS:'}</span>
-                {mode === GameMode.HIDE_AND_SEEK ? (
-                  <span className="font-bold">
-                    <span className="text-blue-400">{match.scorePlayer}</span>
-                    <span className="text-gray-400 mx-1">×</span>
-                    <span className="text-red-400">{match.scoreAI}</span>
+                <div className="flex justify-between items-center">
+                  <span className="text-[#b7c8e6] font-semibold">
+                    {mode === GameMode.HIDE_AND_SEEK ? 'Placar' : 'Pontos'}
                   </span>
-                ) : (
-                  <span className="text-yellow-400 font-bold">{match.scorePlayer}</span>
+                  {mode === GameMode.HIDE_AND_SEEK ? (
+                    <span className="font-bold text-sm">
+                      <span className="text-[#56ccf2]">{match.scorePlayer}</span>
+                      <span className="text-[#ffd84d] mx-1.5">×</span>
+                      <span className="text-[#fb7185]">{match.scoreAI}</span>
+                    </span>
+                  ) : (
+                    <span className="text-[#ffd84d] font-bold text-sm">{match.scorePlayer}</span>
+                  )}
+                </div>
+
+                {mode === GameMode.HIDE_AND_SEEK && (
+                  <div className="flex justify-between items-center border-t border-white/10 pt-1.5">
+                    <span className="text-[#b7c8e6] font-semibold">🚩 Bandeiras</span>
+                    <span className="text-[#56ccf2] font-bold">
+                      {flagsCollected}/{flagsRequired}
+                    </span>
+                  </div>
+                )}
+
+                {mode === GameMode.HIDE_AND_SEEK && (
+                  <div className="flex justify-between items-center border-t border-white/10 pt-1.5">
+                    <span className="text-[#b7c8e6] font-semibold">⏱️ Tempo</span>
+                    <span className="font-bold text-[#4ade80]">
+                      {freezeTimer ? '∞ (DEBUG)' : `${timer}s`}
+                    </span>
+                  </div>
                 )}
               </div>
 
-              {mode === GameMode.HIDE_AND_SEEK && (
-                <div className="text-[10px] sm:text-xs font-mono flex justify-between items-center border-t border-white/5 pt-1 mb-0.5 sm:mb-1">
-                  <span>🚩 BANDEIRAS:</span>
-                  <span className="text-cyan-400 font-bold">
-                    {flagsCollected}/{flagsRequired}
-                  </span>
+              {/* Audio Mixer */}
+              <div className="game-subpanel p-2.5 space-y-2">
+                <div className="pixel-font text-[11px] text-[#4ade80] tracking-wide">
+                  🔊 VOLUMES
                 </div>
-              )}
-
-              {mode === GameMode.HIDE_AND_SEEK && (
-                <div className="text-[10px] sm:text-xs font-mono flex justify-between items-center border-t border-white/5 pt-1">
-                  <span>TEMPO:</span>
-                  <span className="font-bold text-green-400">
-                    {freezeTimer && status === GameStatus.PAUSED ? '∞ (DEBUG)' : `${timer}s`}
-                  </span>
+                <div className="grid grid-cols-2 gap-x-3 gap-y-2">
+                  {[
+                    { key: 'master' as const, label: 'Geral', color: '#4ade80' },
+                    { key: 'footsteps' as const, label: 'Passos', color: '#38bdf8' },
+                    { key: 'opponent' as const, label: 'Adversário', color: '#fb7185' },
+                    { key: 'effects' as const, label: 'Efeitos', color: '#ffd84d' },
+                  ].map((item) => {
+                    const pct = Math.round(volumes[item.key] * 100);
+                    return (
+                      <div key={item.key} className="flex flex-col gap-1">
+                        <label className="game-ui text-[11px] font-semibold text-[#e2ecf8] flex justify-between">
+                          <span>{item.label}</span>
+                          <span className="font-bold" style={{ color: item.color }}>
+                            {pct}%
+                          </span>
+                        </label>
+                        <input
+                          type="range"
+                          min="0"
+                          max="100"
+                          step="5"
+                          value={pct}
+                          onChange={(e) => handleVolumeChange(item.key, parseInt(e.target.value))}
+                          className="game-slider"
+                          style={
+                            {
+                              '--pct': `${pct}%`,
+                              '--slider-color': item.color,
+                            } as React.CSSProperties
+                          }
+                        />
+                      </div>
+                    );
+                  })}
                 </div>
-              )}
+              </div>
 
-              {status === GameStatus.PAUSED && (
-                <div className="mt-2 sm:mt-3 pt-2 border-t border-white/10 flex flex-col gap-1.5 sm:gap-2">
-                  <div className="text-center text-yellow-400 pixel-font text-[9px] sm:text-[10px] py-0.5">
-                    JOGO PAUSADO
-                  </div>
-
-                  {/* Controles de Volume na Pausa */}
-                  <div className="bg-black/35 border border-white/10 rounded-md p-2 space-y-1.5">
-                    <div className="pixel-font text-[8px] sm:text-[9px] text-emerald-300">
-                      🔊 VOLUMES
-                    </div>
-                    <div className="flex flex-col gap-0.5">
-                      <label className="font-mono text-[9px] sm:text-[10px] text-gray-300 flex justify-between">
-                        <span>Geral</span>
-                        <span className="text-white">{Math.round(volumes.master * 100)}%</span>
-                      </label>
-                      <input
-                        type="range"
-                        min="0"
-                        max="100"
-                        step="5"
-                        value={Math.round(volumes.master * 100)}
-                        onChange={(e) => handleVolumeChange('master', parseInt(e.target.value))}
-                        className="w-full accent-emerald-400 h-1.5"
-                      />
-                    </div>
-                    <div className="flex flex-col gap-0.5">
-                      <label className="font-mono text-[9px] sm:text-[10px] text-gray-300 flex justify-between">
-                        <span>Passos</span>
-                        <span className="text-white">{Math.round(volumes.footsteps * 100)}%</span>
-                      </label>
-                      <input
-                        type="range"
-                        min="0"
-                        max="100"
-                        step="5"
-                        value={Math.round(volumes.footsteps * 100)}
-                        onChange={(e) => handleVolumeChange('footsteps', parseInt(e.target.value))}
-                        className="w-full accent-cyan-400 h-1.5"
-                      />
-                    </div>
-                    <div className="flex flex-col gap-0.5">
-                      <label className="font-mono text-[9px] sm:text-[10px] text-gray-300 flex justify-between">
-                        <span>Adversário</span>
-                        <span className="text-white">{Math.round(volumes.opponent * 100)}%</span>
-                      </label>
-                      <input
-                        type="range"
-                        min="0"
-                        max="100"
-                        step="5"
-                        value={Math.round(volumes.opponent * 100)}
-                        onChange={(e) => handleVolumeChange('opponent', parseInt(e.target.value))}
-                        className="w-full accent-red-400 h-1.5"
-                      />
-                    </div>
-                    <div className="flex flex-col gap-0.5">
-                      <label className="font-mono text-[9px] sm:text-[10px] text-gray-300 flex justify-between">
-                        <span>Efeitos</span>
-                        <span className="text-white">{Math.round(volumes.effects * 100)}%</span>
-                      </label>
-                      <input
-                        type="range"
-                        min="0"
-                        max="100"
-                        step="5"
-                        value={Math.round(volumes.effects * 100)}
-                        onChange={(e) => handleVolumeChange('effects', parseInt(e.target.value))}
-                        className="w-full accent-yellow-400 h-1.5"
-                      />
-                    </div>
-                  </div>
-
+              {/* Action Buttons */}
+              <div className="flex flex-col gap-2">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    togglePause?.();
+                  }}
+                  className="game-btn game-btn-green py-2.5 pixel-font text-sm sm:text-base"
+                >
+                  ▶ CONTINUAR
+                </button>
+                <div className="grid grid-cols-2 gap-2">
                   <button
-                    onClick={(e) => {
-                      e.currentTarget.blur();
-                      togglePause?.();
-                    }}
-                    className="pixel-font bg-blue-600 hover:bg-blue-500 text-white text-[8px] py-1.5 rounded transition-colors"
-                  >
-                    CONTINUAR
-                  </button>
-                  <button
+                    type="button"
                     onClick={(e) => {
                       e.currentTarget.blur();
                       restartRound?.();
                     }}
-                    className="pixel-font bg-gray-700/50 hover:bg-gray-600 text-white text-[8px] py-1.5 rounded transition-colors"
+                    className="game-btn game-btn-sky py-2 pixel-font text-xs"
                   >
-                    RESPAWN
+                    ↻ RESPAWN
                   </button>
                   <button
+                    type="button"
                     onClick={(e) => {
                       e.currentTarget.blur();
                       resetToMenu?.();
                     }}
-                    className="pixel-font bg-red-900/40 hover:bg-red-800 text-white text-[8px] py-1.5 rounded transition-colors border border-red-500/30"
+                    className="game-btn game-btn-red py-2 pixel-font text-xs"
                   >
-                    SAIR PARA O MENU
+                    🏠 MENU
                   </button>
                 </div>
-              )}
+              </div>
             </div>
           </div>
         )}
 
         {/* HIDE & SEEK COUNTDOWN OVERLAY (UNIFIED) */}
         {status === GameStatus.PREP && mode === GameMode.HIDE_AND_SEEK && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none z-30 bg-black/45 backdrop-blur-[2px] px-4 text-center">
+          <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none z-30 bg-[#070f1e]/45 backdrop-blur-[2px] px-4 text-center">
             <div
-              className={`mb-2 sm:mb-3 pixel-font text-[10px] sm:text-xs bg-black/65 px-3 py-1 sm:px-4 sm:py-1.5 rounded-full border shadow-lg tracking-wider ${
+              className={`game-ribbon mb-3 px-4 py-1 pixel-font text-xs sm:text-sm tracking-wider ${
                 isOvertimeRound
-                  ? 'text-amber-300 border-amber-400/60'
-                  : 'text-white border-white/10'
+                  ? 'bg-[#f59e0b] text-[#1f1404]'
+                  : 'bg-[#1f3358] text-[#fffdf5]'
               }`}
             >
               {isOvertimeRound
@@ -409,20 +392,23 @@ export const HUD: React.FC<HUDProps> = React.memo(
             </div>
 
             <div
-              className={`text-4xl sm:text-6xl md:text-7xl pixel-font font-black tracking-tighter drop-shadow-[0_0_15px_rgba(0,0,0,0.9)] mb-1 uppercase ${
-                match.currentRound % 2 === 0 ? 'text-red-500' : 'text-cyan-400'
+              className={`text-5xl sm:text-7xl md:text-8xl pixel-font tracking-wide game-title-stroke mb-2 uppercase ${
+                match.currentRound % 2 === 0 ? 'text-[#fb7185]' : 'text-[#56ccf2]'
               }`}
             >
               {match.currentRound % 2 === 0 ? 'PEGAR!' : 'ESCONDA-SE!'}
             </div>
 
-            <div className="text-white/90 font-mono text-[11px] sm:text-sm bg-black/65 px-3 py-1 rounded border border-white/10 mb-2">
+            <div className="game-hud-pill px-4 py-1.5 text-[#fffdf5] game-ui text-xs sm:text-sm font-semibold mb-2">
               {match.currentRound % 2 === 0
                 ? `Impeça o fugitivo de pegar ${flagsRequired} bandeiras!`
                 : `🚩 Pegue ${flagsRequired} bandeiras pelo mapa para vencer!`}
             </div>
 
-            <div className="text-white pixel-font text-6xl sm:text-8xl font-black drop-shadow-[0_0_20px_rgba(0,0,0,0.9)] my-2 sm:my-4 animate-pulse">
+            <div
+              key={timer}
+              className="game-pop-in text-[#ffd84d] pixel-font text-7xl sm:text-9xl game-title-3d my-2 sm:my-4"
+            >
               {timer > 0 ? timer : 'VAI!'}
             </div>
           </div>
@@ -436,22 +422,31 @@ export const HUD: React.FC<HUDProps> = React.memo(
               className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none z-45 animate-out fade-out duration-1000 fill-mode-forwards px-4 text-center"
               style={{ animationDelay: '2.5s' }}
             >
-              <div className="mb-3 sm:mb-4 text-white pixel-font text-xs sm:text-lg bg-black/60 px-3 py-1 sm:px-4 sm:py-1.5 rounded-full border border-white/10 backdrop-blur-md">
+              <div className="game-ribbon mb-3 sm:mb-4 bg-[#0284c7] text-white pixel-font text-xs sm:text-base px-4 py-1">
                 MODO LIVRE
               </div>
 
-              <div className="text-5xl sm:text-8xl pixel-font font-black tracking-tighter drop-shadow-[0_0_15px_rgba(0,0,0,0.8)] mb-4 sm:mb-8 transform scale-100 text-blue-500 uppercase">
+              <div className="text-5xl sm:text-8xl pixel-font tracking-wide game-title-stroke mb-4 sm:mb-6 text-[#56ccf2] uppercase">
                 CORRER!
               </div>
-              <div className="text-white/90 font-mono text-xs sm:text-sm bg-black/75 px-4 py-2 sm:px-6 sm:py-3 rounded border border-white/5 shadow-2xl backdrop-blur-md">
-                Explore o mapa sem limites de tempo.
+              <div className="game-hud-pill text-[#fffdf5] game-ui text-xs sm:text-sm font-semibold px-5 py-2.5">
+                Explore o mapa e faça parkour sem limites de tempo!
               </div>
             </div>
           )}
 
-        <div className="hidden sm:block absolute bottom-4 left-4 text-[10px] text-white/30 pixel-font space-y-1 pointer-events-none z-20">
-          <div>WASD - MOVER | ESPAÇO - PULAR/ESCALAR</div>
-          <div>SHIFT - CORRER</div>
+        {/* DESKTOP KEYCAP CONTROLS HINT */}
+        <div className="hidden sm:flex items-center gap-3 absolute bottom-3 left-3.5 text-[11px] pointer-events-none z-20 opacity-85">
+          <div className="flex items-center gap-1.5 game-hud-pill px-2.5 py-1">
+            <span className="game-keycap pixel-font text-[10px]">WASD</span>
+            <span className="game-ui text-[11px] font-semibold text-[#b7c8e6]">Mover</span>
+            <span className="text-white/20 mx-0.5">|</span>
+            <span className="game-keycap pixel-font text-[10px]">ESPAÇO</span>
+            <span className="game-ui text-[11px] font-semibold text-[#b7c8e6]">Pular / Escalar</span>
+            <span className="text-white/20 mx-0.5">|</span>
+            <span className="game-keycap pixel-font text-[10px]">SHIFT</span>
+            <span className="game-ui text-[11px] font-semibold text-[#b7c8e6]">Correr</span>
+          </div>
         </div>
       </>
     );

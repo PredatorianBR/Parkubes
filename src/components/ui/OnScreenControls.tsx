@@ -211,11 +211,11 @@ export const OnScreenControls: React.FC<OnScreenControlsProps> = React.memo(
 
     return (
       <div className="absolute inset-0 pointer-events-none z-[45] select-none">
-        {/* Subtle tap-to-jump ripple visual feedback */}
+        {/* Crisp arcade tap-to-jump ripple feedback */}
         {tapRipple && (
           <div
             key={tapRipple.id}
-            className="fixed w-12 h-12 -ml-6 -mt-6 rounded-full border-2 border-cyan-300/70 bg-cyan-400/15 pointer-events-none animate-ping"
+            className="fixed w-14 h-14 -ml-7 -mt-7 rounded-full border-[3px] border-[#ffd84d]/85 bg-[#ffd84d]/20 pointer-events-none animate-ping"
             style={{ left: tapRipple.x, top: tapRipple.y, animationDuration: '260ms' }}
           />
         )}
@@ -225,15 +225,26 @@ export const OnScreenControls: React.FC<OnScreenControlsProps> = React.memo(
           ref={joystickRef}
           className={`${
             isActive
-              ? 'fixed -translate-x-1/2 -translate-y-1/2 border-blue-400/55 opacity-85'
-              : 'absolute bottom-4 left-4 sm:bottom-10 sm:left-10 border-white/15 opacity-35'
-          } w-28 h-28 sm:w-40 sm:h-40 bg-white/5 border-2 sm:border-4 rounded-full pointer-events-none backdrop-blur-sm flex items-center justify-center transition-opacity touch-none`}
+              ? 'fixed -translate-x-1/2 -translate-y-1/2 border-[#56ccf2]/80 bg-[#0d1930]/60 opacity-95 shadow-[0_6px_20px_rgba(0,0,0,0.45),inset_0_2px_6px_rgba(0,0,0,0.45)]'
+              : 'absolute bottom-4 left-4 sm:bottom-10 sm:left-10 border-white/25 bg-[#0d1930]/35 opacity-45'
+          } w-28 h-28 sm:w-40 sm:h-40 border-[3px] sm:border-4 rounded-full pointer-events-none backdrop-blur-sm flex items-center justify-center transition-opacity touch-none`}
           style={isActive ? { left: joystickOrigin.x, top: joystickOrigin.y } : undefined}
         >
+          {/* Subtle cardinal directional ticks */}
+          <span className="absolute top-1.5 w-1.5 h-1.5 rounded-full bg-white/30" />
+          <span className="absolute bottom-1.5 w-1.5 h-1.5 rounded-full bg-white/30" />
+          <span className="absolute left-1.5 w-1.5 h-1.5 rounded-full bg-white/30" />
+          <span className="absolute right-1.5 w-1.5 h-1.5 rounded-full bg-white/30" />
+
+          {/* Beveled Analog Puck */}
           <div
-            className="w-11 h-11 sm:w-16 sm:h-16 bg-white/25 border-2 sm:border-4 border-white/30 rounded-full shadow-xl absolute pointer-events-none"
+            className={`w-11 h-11 sm:w-16 sm:h-16 rounded-full border-[3px] border-[#0a1222] absolute pointer-events-none shadow-[0_4px_0_#0a1222,inset_0_3px_0_rgba(255,255,255,0.55)] ${
+              isActive
+                ? 'bg-gradient-to-b from-[#56ccf2] to-[#0284c7]'
+                : 'bg-gradient-to-b from-white/55 to-white/25'
+            }`}
             style={{ transform: `translate(${knobPos.x}px, ${knobPos.y}px)` }}
-          ></div>
+          />
         </div>
       </div>
     );

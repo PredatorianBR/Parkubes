@@ -753,7 +753,7 @@ export const FinalScoreboard: React.FC<FinalScoreboardProps> = React.memo(
 
     return (
       <div
-        className="fixed inset-0 z-50 flex flex-col items-center justify-between text-white overflow-hidden select-none"
+        className="fixed inset-0 h-[100dvh] z-50 flex flex-col items-center justify-between text-white overflow-hidden select-none"
         style={{ background: theme.bgStyle }}
       >
         {/* Full-screen foreground 2D confetti cannons */}
@@ -765,53 +765,50 @@ export const FinalScoreboard: React.FC<FinalScoreboardProps> = React.memo(
           style={{ background: theme.haloColor }}
         />
 
-        {/* TOP: Winner Headline + Compact Scoreboard Card */}
-        <div className="relative z-20 w-full max-w-lg px-3 pt-5 sm:pt-7 flex flex-col items-center text-center shrink-0">
+        {/* TOP: Winner Headline + Chunky Arcade Scoreboard */}
+        <div className="relative z-20 w-full max-w-lg px-3 pt-4 sm:pt-7 flex flex-col items-center text-center shrink-0">
           <h2
-            className={`pixel-font text-3xl sm:text-5xl font-black tracking-wider uppercase leading-none mb-2.5 sm:mb-3.5 ${theme.titleClass}`}
-            style={{ textShadow: '0 4px 20px rgba(0, 0, 0, 0.75)' }}
+            className={`pixel-font text-4xl sm:text-6xl tracking-wider uppercase leading-none mb-2.5 sm:mb-3.5 game-title-stroke ${theme.titleClass}`}
           >
             {theme.title}
           </h2>
 
-          {/* Scoreboard Pill */}
+          {/* Arcade Scoreboard Board */}
           {isHideAndSeek ? (
-            <div className="w-full max-w-sm bg-black/55 backdrop-blur-md border border-white/15 rounded-2xl px-4 py-2.5 sm:px-5 sm:py-3 shadow-2xl">
-              <div className="flex items-center justify-between gap-3">
+            <div className="w-full max-w-sm game-panel px-3.5 py-2.5 sm:px-5 sm:py-3">
+              <div className="flex items-center justify-between gap-2.5">
                 {/* Player Score */}
                 <div
-                  className={`flex-1 flex flex-col items-center rounded-xl py-1.5 px-2 border transition-all ${
-                    winner === 'player'
-                      ? 'bg-blue-500/25 border-yellow-400/70 shadow-lg'
-                      : 'bg-white/5 border-white/10'
+                  className={`flex-1 flex flex-col items-center game-subpanel py-1.5 px-2 transition-all ${
+                    winner === 'player' ? 'border-[#ffd84d] bg-[#0284c7]/35' : ''
                   }`}
                 >
                   <div className="flex items-center gap-1.5 mb-0.5">
-                    <span className="w-2.5 h-2.5 rounded-sm bg-blue-500 inline-block shadow" />
-                    <span className="pixel-font text-[10px] sm:text-xs text-blue-300">VOCÊ</span>
+                    <span className="w-2.5 h-2.5 rounded-sm bg-[#3b82f6] border border-[#0a1222] inline-block" />
+                    <span className="pixel-font text-xs sm:text-sm text-[#56ccf2]">VOCÊ</span>
                     {winner === 'player' && <span className="text-xs">👑</span>}
                   </div>
-                  <span className="pixel-font text-2xl sm:text-4xl text-white leading-none">
+                  <span className="pixel-font text-3xl sm:text-4xl text-white leading-none game-title-stroke">
                     {match.scorePlayer}
                   </span>
                 </div>
 
-                <div className="pixel-font text-lg sm:text-2xl text-gray-400 font-bold">×</div>
+                <div className="pixel-font text-xl sm:text-2xl text-[#ffd84d] game-title-stroke">
+                  ×
+                </div>
 
                 {/* AI Score */}
                 <div
-                  className={`flex-1 flex flex-col items-center rounded-xl py-1.5 px-2 border transition-all ${
-                    winner === 'ai'
-                      ? 'bg-red-500/25 border-yellow-400/70 shadow-lg'
-                      : 'bg-white/5 border-white/10'
+                  className={`flex-1 flex flex-col items-center game-subpanel py-1.5 px-2 transition-all ${
+                    winner === 'ai' ? 'border-[#ffd84d] bg-[#e11d48]/35' : ''
                   }`}
                 >
                   <div className="flex items-center gap-1.5 mb-0.5">
                     {winner === 'ai' && <span className="text-xs">👑</span>}
-                    <span className="pixel-font text-[10px] sm:text-xs text-red-300">IA</span>
-                    <span className="w-2.5 h-2.5 rounded-sm bg-red-500 inline-block shadow" />
+                    <span className="pixel-font text-xs sm:text-sm text-[#fb7185]">IA</span>
+                    <span className="w-2.5 h-2.5 rounded-sm bg-[#ef4444] border border-[#0a1222] inline-block" />
                   </div>
-                  <span className="pixel-font text-2xl sm:text-4xl text-white leading-none">
+                  <span className="pixel-font text-3xl sm:text-4xl text-white leading-none game-title-stroke">
                     {match.scoreAI}
                   </span>
                 </div>
@@ -819,25 +816,23 @@ export const FinalScoreboard: React.FC<FinalScoreboardProps> = React.memo(
 
               {/* Overtime callout when tiebreak rounds were played */}
               {roundWinners.length > BASE_MAX_ROUNDS && (
-                <div className="mt-2 pixel-font text-[9px] sm:text-[10px] text-amber-300 tracking-wide">
+                <div className="mt-2 pixel-font text-[10px] sm:text-xs text-[#ffd84d] tracking-wide">
                   ⚡ PRORROGAÇÃO ({roundWinners.length} RODADAS)
                 </div>
               )}
 
-              {/* Compact per-round replay buttons (color-coded by winner) */}
+              {/* Tactile per-round replay pills */}
               {roundWinners.length > 0 && (
-                <div className="flex flex-wrap items-center justify-center gap-1.5 mt-2.5 pt-2 border-t border-white/10 max-h-16 overflow-y-auto">
+                <div className="flex flex-wrap items-center justify-center gap-1.5 mt-2.5 pt-2 border-t-2 border-[#0a1222]/80 max-h-16 overflow-y-auto game-scroll">
                   {onOpenFullReplay && (
-                    <span className="pixel-font text-[9px] text-cyan-300/90 mr-0.5">🎬</span>
+                    <span className="text-xs mr-0.5" title="Ver replay da rodada">
+                      🎬
+                    </span>
                   )}
                   {roundWinners.map((rw, idx) => {
                     const isOtRound = idx >= BASE_MAX_ROUNDS;
                     const roundNum = idx + 1;
-                    const badgeClasses = `pixel-font text-[10px] sm:text-[11px] px-2.5 py-1 rounded-md border transition-all ${
-                      rw === 'player'
-                        ? 'bg-blue-500/25 border-blue-400/60 text-blue-200 hover:bg-blue-500/40'
-                        : 'bg-red-500/25 border-red-400/60 text-red-200 hover:bg-red-500/40'
-                    }`;
+                    const btnVariant = rw === 'player' ? 'game-btn-sky' : 'game-btn-red';
                     if (onOpenFullReplay) {
                       return (
                         <button
@@ -845,14 +840,17 @@ export const FinalScoreboard: React.FC<FinalScoreboardProps> = React.memo(
                           type="button"
                           onClick={() => onOpenFullReplay(roundNum)}
                           title={`Ver replay do Round ${roundNum}`}
-                          className={`${badgeClasses} active:scale-95 cursor-pointer`}
+                          className={`game-btn ${btnVariant} pixel-font text-[10px] sm:text-[11px] px-2.5 py-1 rounded-lg`}
                         >
                           {isOtRound ? '⚡' : ''}R{roundNum}
                         </button>
                       );
                     }
                     return (
-                      <span key={idx} className={badgeClasses}>
+                      <span
+                        key={idx}
+                        className={`game-btn ${btnVariant} pixel-font text-[10px] sm:text-[11px] px-2.5 py-1 rounded-lg`}
+                      >
                         {isOtRound ? '⚡' : ''}R{roundNum}
                       </span>
                     );
@@ -861,8 +859,8 @@ export const FinalScoreboard: React.FC<FinalScoreboardProps> = React.memo(
               )}
             </div>
           ) : (
-            <div className="bg-black/55 backdrop-blur-md border border-white/15 rounded-2xl px-6 py-2.5 shadow-2xl">
-              <div className="pixel-font text-sm sm:text-base text-yellow-300">
+            <div className="game-panel px-6 py-2.5">
+              <div className="pixel-font text-sm sm:text-base text-[#ffd84d]">
                 PONTUAÇÃO FINAL: {match.scorePlayer}
               </div>
             </div>
@@ -870,7 +868,7 @@ export const FinalScoreboard: React.FC<FinalScoreboardProps> = React.memo(
         </div>
 
         {/* CENTER: Big 3D Jumping & Celebrating Voxel Character Stage */}
-        <div className="relative z-10 flex-1 w-full min-h-[240px] flex items-center justify-center">
+        <div className="relative z-10 flex-1 w-full min-h-[200px] flex items-center justify-center">
           <Canvas
             shadows
             dpr={[1, 2]}
@@ -922,18 +920,20 @@ export const FinalScoreboard: React.FC<FinalScoreboardProps> = React.memo(
         </div>
 
         {/* BOTTOM: Action Buttons */}
-        <div className="relative z-20 w-full max-w-md px-4 pb-5 sm:pb-7 flex flex-col items-center gap-2.5 shrink-0">
+        <div className="relative z-20 w-full max-w-sm px-4 pb-4 sm:pb-7 flex flex-col items-center gap-2 shrink-0">
           <button
+            type="button"
             onClick={playAgain}
-            className="pixel-font text-xs sm:text-base bg-yellow-500 hover:bg-yellow-400 active:scale-95 text-black px-8 py-3 sm:px-10 sm:py-3.5 rounded-xl border-b-4 border-yellow-700 shadow-xl transition-all"
+            className="w-full game-btn game-btn-gold game-btn-sheen pixel-font text-base sm:text-xl px-8 py-3 sm:py-3.5"
           >
-            JOGAR NOVAMENTE
+            🔄 JOGAR NOVAMENTE
           </button>
           <button
+            type="button"
             onClick={resetToMenu}
-            className="pixel-font text-[10px] sm:text-xs text-gray-300 hover:text-white transition-colors py-1"
+            className="game-btn game-btn-slate pixel-font text-xs sm:text-sm px-6 py-2"
           >
-            VOLTAR AO MENU
+            🏠 VOLTAR AO MENU
           </button>
         </div>
       </div>
