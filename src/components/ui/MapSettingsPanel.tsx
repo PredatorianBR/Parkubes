@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { GameSettings } from '../../types';
 import {
   computeNormalizedBiomeShares,
@@ -39,6 +39,13 @@ export const MapSettingsPanel: React.FC<MapSettingsPanelProps> = React.memo(
   ({ settings, updateSetting, updateRatio, resetRatios, applyMapPreset }) => {
     const [activeTab, setActiveTab] = useState<WorkshopTab>('scenario');
     const [volumes, setVolumes] = useState<SoundVolumes>(() => soundEffects.getVolumes());
+
+    useEffect(() => {
+      if (activeTab === 'audio') {
+        setVolumes(soundEffects.getVolumes());
+      }
+    }, [activeTab]);
+
     const handleVolumeChange = (channel: keyof SoundVolumes, pct: number) => {
       setVolumes(soundEffects.setVolume(channel, pct / 100));
       soundEffects.playVolumePreview(channel);
@@ -72,7 +79,10 @@ export const MapSettingsPanel: React.FC<MapSettingsPanelProps> = React.memo(
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => setActiveTab(tab.id)}
+                onClick={() => {
+                  if (activeTab !== tab.id) soundEffects.playUi('tab');
+                  setActiveTab(tab.id);
+                }}
                 className={`pixel-font text-[10px] sm:text-xs py-2 px-2 rounded-lg transition-all ${
                   isActive
                     ? 'game-btn game-btn-gold'
@@ -95,7 +105,10 @@ export const MapSettingsPanel: React.FC<MapSettingsPanelProps> = React.memo(
                 </h3>
                 <button
                   type="button"
-                  onClick={resetRatios}
+                  onClick={() => {
+                    soundEffects.playUi('dice');
+                    resetRatios();
+                  }}
                   className="game-btn game-btn-sky pixel-font text-[10px] px-2.5 py-1"
                 >
                   🎲 ALEATÓRIO
@@ -108,7 +121,10 @@ export const MapSettingsPanel: React.FC<MapSettingsPanelProps> = React.memo(
                     <button
                       key={preset.id}
                       type="button"
-                      onClick={() => applyMapPreset?.(preset)}
+                      onClick={() => {
+                        soundEffects.playUi('select');
+                        applyMapPreset?.(preset);
+                      }}
                       title={preset.description}
                       className={`game-btn px-2.5 py-2 text-xs font-bold flex items-center justify-center gap-1.5 ${
                         isSelected ? 'game-btn-gold' : 'game-btn-slate'
@@ -138,7 +154,11 @@ export const MapSettingsPanel: React.FC<MapSettingsPanelProps> = React.memo(
                     max="80"
                     step="10"
                     value={settings.worldSize}
-                    onChange={(e) => updateSetting('worldSize', parseInt(e.target.value))}
+                    onChange={(e) => {
+                      const val = parseInt(e.target.value);
+                      soundEffects.playUi('slider', { pitch: sliderPct(val, 20, 80) / 100 });
+                      updateSetting('worldSize', val);
+                    }}
                     className="game-slider"
                     style={
                       {
@@ -162,7 +182,11 @@ export const MapSettingsPanel: React.FC<MapSettingsPanelProps> = React.memo(
                     max="5"
                     step="1"
                     value={settings.riverWidth}
-                    onChange={(e) => updateSetting('riverWidth', parseInt(e.target.value))}
+                    onChange={(e) => {
+                      const val = parseInt(e.target.value);
+                      soundEffects.playUi('slider', { pitch: sliderPct(val, 0, 5) / 100 });
+                      updateSetting('riverWidth', val);
+                    }}
                     className="game-slider"
                     style={
                       {
@@ -188,7 +212,11 @@ export const MapSettingsPanel: React.FC<MapSettingsPanelProps> = React.memo(
                     max="5"
                     step="1"
                     value={Math.floor(settings.riverFlow)}
-                    onChange={(e) => updateSetting('riverFlow', parseInt(e.target.value))}
+                    onChange={(e) => {
+                      const val = parseInt(e.target.value);
+                      soundEffects.playUi('slider', { pitch: sliderPct(val, 1, 5) / 100 });
+                      updateSetting('riverFlow', val);
+                    }}
                     className="game-slider"
                     disabled={settings.riverWidth === 0}
                     style={
@@ -258,7 +286,11 @@ export const MapSettingsPanel: React.FC<MapSettingsPanelProps> = React.memo(
                       max="60"
                       step="2"
                       value={clampedVal}
-                      onChange={(e) => updateRatio(b.key, parseInt(e.target.value))}
+                      onChange={(e) => {
+                        const val = parseInt(e.target.value);
+                        soundEffects.playUi('slider', { pitch: sliderPct(val, 0, 60) / 100 });
+                        updateRatio(b.key, val);
+                      }}
                       className="game-slider"
                       style={
                         {
@@ -288,7 +320,11 @@ export const MapSettingsPanel: React.FC<MapSettingsPanelProps> = React.memo(
                   max="100"
                   step="5"
                   value={settings.ratios.foliage}
-                  onChange={(e) => updateRatio('foliage', parseInt(e.target.value))}
+                  onChange={(e) => {
+                    const val = parseInt(e.target.value);
+                    soundEffects.playUi('slider', { pitch: sliderPct(val, 0, 100) / 100 });
+                    updateRatio('foliage', val);
+                  }}
                   className="game-slider"
                   style={
                     {
@@ -310,14 +346,38 @@ export const MapSettingsPanel: React.FC<MapSettingsPanelProps> = React.memo(
             </h3>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {[
-                { key: 'master' as const, label: 'Volume Geral', color: '#4ade80' },
-                { key: 'footsteps' as const, label: 'Seus Passos', color: '#38bdf8' },
-                { key: 'opponent' as const, label: 'Adversário', color: '#fb7185' },
-                { key: 'effects' as const, label: 'Efeitos & Portas', color: '#ffd84d' },
+                {
+                  key: 'master' as const,
+                  label: 'Volume Geral',
+                  color: '#4ade80',
+                  spanFull: true,
+                },
+                { key: 'ui' as const, label: 'Interface (UI)', color: '#2dd4bf', spanFull: false },
+                {
+                  key: 'footsteps' as const,
+                  label: 'Seus Passos',
+                  color: '#38bdf8',
+                  spanFull: false,
+                },
+                {
+                  key: 'opponent' as const,
+                  label: 'Adversário',
+                  color: '#fb7185',
+                  spanFull: false,
+                },
+                {
+                  key: 'effects' as const,
+                  label: 'Efeitos & Portas',
+                  color: '#ffd84d',
+                  spanFull: false,
+                },
               ].map((item) => {
                 const pct = Math.round(volumes[item.key] * 100);
                 return (
-                  <div key={item.key} className="flex flex-col gap-1">
+                  <div
+                    key={item.key}
+                    className={`flex flex-col gap-1 ${item.spanFull ? 'sm:col-span-2' : ''}`}
+                  >
                     <label className="game-ui text-xs font-semibold text-[#e2ecf8] flex justify-between">
                       <span>{item.label}</span>
                       <span className="font-bold" style={{ color: item.color }}>

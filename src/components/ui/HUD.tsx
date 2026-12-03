@@ -302,14 +302,23 @@ export const HUD: React.FC<HUDProps> = React.memo(
                 </div>
                 <div className="grid grid-cols-2 gap-x-3 gap-y-2">
                   {[
-                    { key: 'master' as const, label: 'Geral', color: '#4ade80' },
-                    { key: 'footsteps' as const, label: 'Passos', color: '#38bdf8' },
-                    { key: 'opponent' as const, label: 'Adversário', color: '#fb7185' },
-                    { key: 'effects' as const, label: 'Efeitos', color: '#ffd84d' },
+                    { key: 'master' as const, label: 'Geral', color: '#4ade80', spanFull: true },
+                    { key: 'ui' as const, label: 'Interface', color: '#2dd4bf', spanFull: false },
+                    { key: 'footsteps' as const, label: 'Passos', color: '#38bdf8', spanFull: false },
+                    {
+                      key: 'opponent' as const,
+                      label: 'Adversário',
+                      color: '#fb7185',
+                      spanFull: false,
+                    },
+                    { key: 'effects' as const, label: 'Efeitos', color: '#ffd84d', spanFull: false },
                   ].map((item) => {
                     const pct = Math.round(volumes[item.key] * 100);
                     return (
-                      <div key={item.key} className="flex flex-col gap-1">
+                      <div
+                        key={item.key}
+                        className={`flex flex-col gap-1 ${item.spanFull ? 'col-span-2' : ''}`}
+                      >
                         <label className="game-ui text-[11px] font-semibold text-[#e2ecf8] flex justify-between">
                           <span>{item.label}</span>
                           <span className="font-bold" style={{ color: item.color }}>
@@ -354,6 +363,7 @@ export const HUD: React.FC<HUDProps> = React.memo(
                     type="button"
                     onClick={(e) => {
                       e.currentTarget.blur();
+                      soundEffects.playUi('confirm');
                       restartRound?.();
                     }}
                     className="game-btn game-btn-sky py-2 pixel-font text-xs"
@@ -364,6 +374,7 @@ export const HUD: React.FC<HUDProps> = React.memo(
                     type="button"
                     onClick={(e) => {
                       e.currentTarget.blur();
+                      soundEffects.playUi('back');
                       resetToMenu?.();
                     }}
                     className="game-btn game-btn-red py-2 pixel-font text-xs"

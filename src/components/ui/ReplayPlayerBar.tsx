@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { FullReplayController } from '../../types';
+import { soundEffects } from '../../utils/soundEffects';
 
 interface ReplayPlayerBarProps {
   ctrlRef: React.MutableRefObject<FullReplayController>;
@@ -29,6 +30,7 @@ export const ReplayPlayerBar: React.FC<ReplayPlayerBarProps> = ({ ctrlRef, onClo
   }, [ctrlRef]);
 
   const handleTogglePlay = () => {
+    soundEffects.playUi('click');
     const c = ctrlRef.current;
     if (!c.playing && c.duration > 0 && c.time >= c.duration - 0.05) {
       c.seekTo = 0;
@@ -39,6 +41,7 @@ export const ReplayPlayerBar: React.FC<ReplayPlayerBarProps> = ({ ctrlRef, onClo
   };
 
   const handleSkip = (delta: number) => {
+    soundEffects.playUi('click');
     const c = ctrlRef.current;
     const next = Math.max(0, Math.min(c.duration, c.time + delta));
     c.seekTo = next;
@@ -52,9 +55,13 @@ export const ReplayPlayerBar: React.FC<ReplayPlayerBarProps> = ({ ctrlRef, onClo
     c.seekTo = val;
     c.time = val;
     setTime(val);
+    soundEffects.playUi('slider', {
+      pitch: c.duration > 0.01 ? val / c.duration : 0.5,
+    });
   };
 
   const handleSpeed = (s: number) => {
+    soundEffects.playUi('select');
     ctrlRef.current.speed = s;
     setSpeed(s);
   };
@@ -69,14 +76,20 @@ export const ReplayPlayerBar: React.FC<ReplayPlayerBarProps> = ({ ctrlRef, onClo
       >
         <button
           type="button"
-          onClick={() => setHidden(false)}
+          onClick={() => {
+            soundEffects.playUi('toggle');
+            setHidden(false);
+          }}
           className="game-icon-btn bg-[#1f3358] hover:bg-[#2a4575] px-3 py-1.5 text-white pixel-font text-xs"
         >
           🎬 Controles
         </button>
         <button
           type="button"
-          onClick={onClose}
+          onClick={() => {
+            soundEffects.playUi('back');
+            onClose();
+          }}
           className="game-icon-btn bg-[#e11d48] hover:bg-[#f43f5e] px-2.5 py-1.5 text-white text-xs font-bold"
           title="Fechar Replay"
         >
@@ -165,7 +178,10 @@ export const ReplayPlayerBar: React.FC<ReplayPlayerBarProps> = ({ ctrlRef, onClo
         <div className="flex items-center gap-1.5">
           <button
             type="button"
-            onClick={() => setHidden(true)}
+            onClick={() => {
+              soundEffects.playUi('toggle');
+              setHidden(true);
+            }}
             className="game-icon-btn bg-[#1f3358] hover:bg-[#2a4575] px-2.5 py-1.5 text-white text-xs"
             title="Ocultar controles"
           >
@@ -173,7 +189,10 @@ export const ReplayPlayerBar: React.FC<ReplayPlayerBarProps> = ({ ctrlRef, onClo
           </button>
           <button
             type="button"
-            onClick={onClose}
+            onClick={() => {
+              soundEffects.playUi('back');
+              onClose();
+            }}
             className="game-btn game-btn-red px-2.5 py-1.5 pixel-font text-[11px] rounded-xl"
           >
             ✖ Fechar

@@ -39,9 +39,11 @@ import {
   resolveRoundOutcome,
 } from './matchResult';
 import {
+  UiSoundKind,
   advanceMovementAudioTracker,
   createMovementAudioTracker,
   resolveSurfaceKind,
+  soundEffects,
 } from './soundEffects';
 
 function createEmptyGrid(size: number): number[][] {
@@ -3183,6 +3185,42 @@ describe('Building Doors - Entry Detection & Directional Exit Selection', () => 
     expect(pickFarthestExitDoor([doors[0]], doors[0]).doorIndex).toBe(0);
   });
 });
+
+describe('SoundEffectsEngine - UI audio channel & procedural UI sounds', () => {
+  it('exposes the ui volume channel, persists clamped updates, and triggers playUi safely', () => {
+    const initial = soundEffects.getVolumes();
+    expect(initial.ui).toBeGreaterThanOrEqual(0);
+    expect(initial.ui).toBeLessThanOrEqual(1);
+
+    const updated = soundEffects.setVolume('ui', 0.4);
+    expect(updated.ui).toBeCloseTo(0.4, 5);
+    expect(soundEffects.setVolume('ui', 1.5).ui).toBe(1);
+    expect(soundEffects.setVolume('ui', -0.2).ui).toBe(0);
+
+    const kinds: UiSoundKind[] = [
+      'click',
+      'select',
+      'confirm',
+      'back',
+      'tab',
+      'dice',
+      'pause',
+      'resume',
+      'slider',
+      'toggle',
+    ];
+    expect(() => {
+      soundEffects.setVolume('ui', 0.75);
+      for (const k of kinds) {
+        soundEffects.playUi(k, { pitch: 0.5 });
+      }
+      soundEffects.playVolumePreview('ui');
+    }).not.toThrow();
+
+    soundEffects.setVolume('ui', initial.ui);
+  });
+});
+
 
 
 

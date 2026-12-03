@@ -574,6 +574,7 @@ const GameLayout: React.FC<{
     const handleTogglePerfMonitor = useCallback(
       (e: React.MouseEvent<HTMLButtonElement>) => {
         e.currentTarget.blur();
+        soundEffects.playUi('toggle');
         setLevaValues({ showPerfMonitor: !showPerfMonitor });
       },
       [setLevaValues, showPerfMonitor],
@@ -582,6 +583,7 @@ const GameLayout: React.FC<{
     const handleToggleDevTools = useCallback(
       (e: React.MouseEvent<HTMLButtonElement>) => {
         e.currentTarget.blur();
+        soundEffects.playUi('toggle');
         toggleDevTools();
       },
       [toggleDevTools],
@@ -590,7 +592,11 @@ const GameLayout: React.FC<{
     const [isMuted, setIsMuted] = useState<boolean>(() => soundEffects.isMuted());
     const handleToggleSound = useCallback((e: React.MouseEvent<HTMLButtonElement>) => {
       e.currentTarget.blur();
-      setIsMuted(soundEffects.toggleMuted());
+      const nextMuted = soundEffects.toggleMuted();
+      setIsMuted(nextMuted);
+      if (!nextMuted) {
+        soundEffects.playUi('toggle');
+      }
     }, []);
 
     const [catchBanner, setCatchBanner] = useState<{
@@ -630,7 +636,21 @@ const GameLayout: React.FC<{
       setIsFullReplayOpen(false);
     }, []);
 
+    const prevStatusForAudioRef = useRef(status);
     useEffect(() => {
+      const prev = prevStatusForAudioRef.current;
+      prevStatusForAudioRef.current = status;
+      if (
+        status === GameStatus.PAUSED &&
+        (prev === GameStatus.PLAYING || prev === GameStatus.PREP)
+      ) {
+        soundEffects.playUi('pause');
+      } else if (
+        prev === GameStatus.PAUSED &&
+        (status === GameStatus.PLAYING || status === GameStatus.PREP)
+      ) {
+        soundEffects.playUi('resume');
+      }
       if (status !== GameStatus.ROUND_OVER && status !== GameStatus.GAME_OVER) {
         fullReplayCtrlRef.current.active = false;
         fullReplayCtrlRef.current.roundNumber = null;

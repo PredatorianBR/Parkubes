@@ -838,7 +838,10 @@ export const FinalScoreboard: React.FC<FinalScoreboardProps> = React.memo(
                         <button
                           key={idx}
                           type="button"
-                          onClick={() => onOpenFullReplay(roundNum)}
+                          onClick={() => {
+                            soundEffects.playUi('select');
+                            onOpenFullReplay(roundNum);
+                          }}
                           title={`Ver replay do Round ${roundNum}`}
                           className={`game-btn ${btnVariant} pixel-font text-[10px] sm:text-[11px] px-2.5 py-1 rounded-lg`}
                         >
@@ -923,14 +926,20 @@ export const FinalScoreboard: React.FC<FinalScoreboardProps> = React.memo(
         <div className="relative z-20 w-full max-w-sm px-4 pb-4 sm:pb-7 flex flex-col items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={playAgain}
+            onClick={() => {
+              soundEffects.playUi('confirm');
+              playAgain();
+            }}
             className="w-full game-btn game-btn-gold game-btn-sheen pixel-font text-base sm:text-xl px-8 py-3 sm:py-3.5"
           >
             🔄 JOGAR NOVAMENTE
           </button>
           <button
             type="button"
-            onClick={resetToMenu}
+            onClick={() => {
+              soundEffects.playUi('back');
+              resetToMenu();
+            }}
             className="game-btn game-btn-slate pixel-font text-xs sm:text-sm px-6 py-2"
           >
             🏠 VOLTAR AO MENU

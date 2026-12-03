@@ -8,6 +8,7 @@ import {
 } from '../../utils/matchResult';
 import { MapSettingsPanel } from './MapSettingsPanel';
 import { FinalScoreboard } from './FinalScoreboard';
+import { soundEffects } from '../../utils/soundEffects';
 
 interface MainMenuProps {
   gameState: GameState;
@@ -151,7 +152,10 @@ export const MainMenu: React.FC<MainMenuProps> = React.memo(
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
-                    onClick={() => setGameMode(GameMode.HIDE_AND_SEEK)}
+                    onClick={() => {
+                      soundEffects.playUi('select');
+                      setGameMode(GameMode.HIDE_AND_SEEK);
+                    }}
                     className={`game-btn p-2.5 sm:p-3 flex flex-col items-center text-center gap-0.5 ${
                       gameState.mode === GameMode.HIDE_AND_SEEK ? 'game-btn-gold' : 'game-btn-slate'
                     }`}
@@ -175,7 +179,10 @@ export const MainMenu: React.FC<MainMenuProps> = React.memo(
 
                   <button
                     type="button"
-                    onClick={() => setGameMode(GameMode.FREE)}
+                    onClick={() => {
+                      soundEffects.playUi('select');
+                      setGameMode(GameMode.FREE);
+                    }}
                     className={`game-btn p-2.5 sm:p-3 flex flex-col items-center text-center gap-0.5 ${
                       gameState.mode === GameMode.FREE ? 'game-btn-sky' : 'game-btn-slate'
                     }`}
@@ -204,7 +211,10 @@ export const MainMenu: React.FC<MainMenuProps> = React.memo(
                     </span>
                     <button
                       type="button"
-                      onClick={resetRatios}
+                      onClick={() => {
+                        soundEffects.playUi('dice');
+                        resetRatios();
+                      }}
                       title="Gerar mapa aleatório"
                       className="game-btn game-btn-sky px-2 py-0.5 pixel-font text-[10px] rounded-lg"
                     >
@@ -218,7 +228,10 @@ export const MainMenu: React.FC<MainMenuProps> = React.memo(
                         <button
                           key={preset.id}
                           type="button"
-                          onClick={() => applyMapPreset?.(preset)}
+                          onClick={() => {
+                            soundEffects.playUi('select');
+                            applyMapPreset?.(preset);
+                          }}
                           title={preset.description}
                           className={`game-btn px-1.5 py-1.5 flex flex-col items-center justify-center gap-0.5 rounded-xl ${
                             isSelected ? 'game-btn-amber' : 'game-btn-slate'
@@ -238,7 +251,10 @@ export const MainMenu: React.FC<MainMenuProps> = React.memo(
                 <div className="flex items-stretch gap-2">
                   <button
                     type="button"
-                    onClick={startGame}
+                    onClick={() => {
+                      soundEffects.playUi('confirm');
+                      startGame();
+                    }}
                     className="flex-1 game-btn game-btn-gold game-btn-sheen py-3 sm:py-3.5 px-4 flex items-center justify-center gap-2"
                   >
                     <span className="pixel-font text-lg sm:text-2xl tracking-wider leading-none">
@@ -247,7 +263,10 @@ export const MainMenu: React.FC<MainMenuProps> = React.memo(
                   </button>
                   <button
                     type="button"
-                    onClick={() => setShowSettingsModal(true)}
+                    onClick={() => {
+                      soundEffects.playUi('toggle');
+                      setShowSettingsModal(true);
+                    }}
                     title="Configurar mapa e áudio"
                     className="game-btn game-btn-slate px-3.5 sm:px-4 py-3 flex items-center justify-center gap-1.5"
                   >
@@ -262,7 +281,10 @@ export const MainMenu: React.FC<MainMenuProps> = React.memo(
             {showSettingsModal && (
               <div
                 className="fixed inset-0 z-[60] bg-[#070f1e]/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5"
-                onClick={() => setShowSettingsModal(false)}
+                onClick={() => {
+                  soundEffects.playUi('back');
+                  setShowSettingsModal(false);
+                }}
               >
                 <div
                   className="game-panel game-pop-in w-full max-w-lg max-h-[86dvh] flex flex-col p-3.5 sm:p-5 gap-3"
@@ -274,7 +296,10 @@ export const MainMenu: React.FC<MainMenuProps> = React.memo(
                     </h2>
                     <button
                       type="button"
-                      onClick={() => setShowSettingsModal(false)}
+                      onClick={() => {
+                        soundEffects.playUi('back');
+                        setShowSettingsModal(false);
+                      }}
                       className="game-icon-btn bg-[#1f3358] hover:bg-[#2a4575] text-white px-2.5 py-1 text-xs font-bold"
                       aria-label="Fechar oficina"
                     >
@@ -294,7 +319,10 @@ export const MainMenu: React.FC<MainMenuProps> = React.memo(
 
                   <button
                     type="button"
-                    onClick={() => setShowSettingsModal(false)}
+                    onClick={() => {
+                      soundEffects.playUi('confirm');
+                      setShowSettingsModal(false);
+                    }}
                     className="w-full game-btn game-btn-green py-2.5 pixel-font text-sm sm:text-base shrink-0"
                   >
                     ✓ PRONTO
@@ -361,7 +389,10 @@ export const MainMenu: React.FC<MainMenuProps> = React.memo(
             <div className="flex flex-col gap-2.5 w-full mt-1">
               <button
                 type="button"
-                onClick={nextRound}
+                onClick={() => {
+                  soundEffects.playUi('confirm');
+                  nextRound();
+                }}
                 className={`w-full game-btn py-3 sm:py-3.5 px-6 pixel-font text-sm sm:text-lg ${
                   overtimeJustTriggered ? 'game-btn-amber game-btn-sheen' : 'game-btn-sky game-btn-sheen'
                 }`}
@@ -374,7 +405,10 @@ export const MainMenu: React.FC<MainMenuProps> = React.memo(
               {onOpenFullReplay && gameState.mode === GameMode.HIDE_AND_SEEK && (
                 <button
                   type="button"
-                  onClick={() => onOpenFullReplay()}
+                  onClick={() => {
+                    soundEffects.playUi('select');
+                    onOpenFullReplay();
+                  }}
                   className="w-full game-btn game-btn-slate py-2.5 px-5 pixel-font text-xs sm:text-sm"
                 >
                   🎬 REPLAY DA RODADA
@@ -383,7 +417,10 @@ export const MainMenu: React.FC<MainMenuProps> = React.memo(
 
               <button
                 type="button"
-                onClick={resetToMenu}
+                onClick={() => {
+                  soundEffects.playUi('back');
+                  resetToMenu();
+                }}
                 className="game-ui text-xs font-bold text-[#8ba2c7] hover:text-white transition-colors py-1"
               >
                 VOLTAR AO MENU

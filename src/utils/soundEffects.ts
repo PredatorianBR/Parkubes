@@ -190,13 +190,27 @@ const STORAGE_VOLUMES_KEY = 'parkubes_sound_volumes';
 
 export interface SoundVolumes {
   master: number;
+  ui: number;
   footsteps: number;
   opponent: number;
   effects: number;
 }
 
+export type UiSoundKind =
+  | 'click'
+  | 'select'
+  | 'confirm'
+  | 'back'
+  | 'tab'
+  | 'dice'
+  | 'pause'
+  | 'resume'
+  | 'slider'
+  | 'toggle';
+
 const DEFAULT_VOLUMES: SoundVolumes = {
   master: 0.75,
+  ui: 0.75,
   footsteps: 0.45,
   opponent: 0.85,
   effects: 0.85,
@@ -223,6 +237,7 @@ class SoundEffectsEngine {
           const parsed = JSON.parse(rawVol) as Partial<SoundVolumes>;
           this.volumes = {
             master: parsed.master !== undefined ? clamp01(parsed.master) : DEFAULT_VOLUMES.master,
+            ui: parsed.ui !== undefined ? clamp01(parsed.ui) : DEFAULT_VOLUMES.ui,
             footsteps:
               parsed.footsteps !== undefined ? clamp01(parsed.footsteps) : DEFAULT_VOLUMES.footsteps,
             opponent:
@@ -327,6 +342,8 @@ class SoundEffectsEngine {
 
   private lastPreviewAt = 0;
   private previewStepIdx = 0;
+  private lastUiSliderAt = 0;
+  private lastUiClickAt = 0;
 
   /**
    * Plays a short, representative sample sound when adjusting a volume slider
@@ -359,8 +376,132 @@ class SoundEffectsEngine {
       });
     } else if (channel === 'effects') {
       this.playFlagCollect({ collectedCount: 1, totalRequired: 3 });
+    } else if (channel === 'ui') {
+      this.playUi('select');
     } else {
       this.playCountdownTick({ secondsLeft: 3, ignoreEffectsVolume: true });
+    }
+  }
+
+  /**
+   * Plays tactile procedural Web Audio sounds for UI interactions,
+   * scaled independently by the persistent `ui` volume channel (and `master`).
+   */
+  public playUi(kind: UiSoundKind, options?: { pitch?: number }): void {
+    if (this.muted || this.volumes.ui <= 0.001) return;
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (kind === 'slider') {
+      if (nowMs - this.lastUiSliderAt < 75) return;
+      this.lastUiSliderAt = nowMs;
+    } else {
+      if (nowMs - this.lastUiClickAt < 25) return;
+      this.lastUiClickAt = nowMs;
+    }
+
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    const out = this.createDestination(ctx, 0, this.volumes.ui);
+    const now = ctx.currentTime;
+
+    const playTone = (
+      offsetSec: number,
+      type: OscillatorType,
+      freqStart: number,
+      freqEnd: number,
+      durSec: number,
+      peakGain: number,
+    ) => {
+      const t0 = now + offsetSec;
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(Math.max(60, freqStart), t0);
+      if (Math.abs(freqEnd - freqStart) > 0.5) {
+        osc.frequency.exponentialRampToValueAtTime(Math.max(60, freqEnd), t0 + durSec);
+      }
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(peakGain, t0 + 0.006);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + durSec);
+      osc.connect(g);
+      g.connect(out);
+      osc.start(t0);
+      osc.stop(t0 + durSec + 0.015);
+    };
+
+    switch (kind) {
+      case 'click': {
+        playTone(0, 'triangle', 520, 680, 0.045, 0.2);
+        playTone(0.004, 'sine', 1040, 1040, 0.032, 0.08);
+        break;
+      }
+      case 'select': {
+        playTone(0, 'triangle', 523.25, 523.25, 0.055, 0.18);
+        playTone(0.038, 'triangle', 659.25, 659.25, 0.075, 0.22);
+        break;
+      }
+      case 'confirm': {
+        const notes = [523.25, 659.25, 783.99, 1046.5];
+        for (let i = 0; i < notes.length; i++) {
+          playTone(i * 0.042, 'triangle', notes[i], notes[i], i === 3 ? 0.14 : 0.075, 0.2);
+        }
+        break;
+      }
+      case 'back': {
+        playTone(0, 'triangle', 540, 500, 0.055, 0.18);
+        playTone(0.04, 'triangle', 370, 330, 0.085, 0.18);
+        break;
+      }
+      case 'tab': {
+        if (this.noiseBuffer) {
+          const src = ctx.createBufferSource();
+          src.buffer = this.noiseBuffer;
+          const bp = ctx.createBiquadFilter();
+          bp.type = 'bandpass';
+          bp.frequency.setValueAtTime(2400, now);
+          bp.Q.setValueAtTime(2.5, now);
+          const ng = ctx.createGain();
+          ng.gain.setValueAtTime(0.0001, now);
+          ng.gain.linearRampToValueAtTime(0.11, now + 0.003);
+          ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.022);
+          src.connect(bp);
+          bp.connect(ng);
+          ng.connect(out);
+          src.start(now);
+          src.stop(now + 0.03);
+        }
+        playTone(0.006, 'triangle', 740, 820, 0.04, 0.15);
+        break;
+      }
+      case 'dice': {
+        const rattle = [440, 620, 520, 780];
+        const offsets = [0, 0.032, 0.062, 0.095];
+        for (let i = 0; i < rattle.length; i++) {
+          playTone(offsets[i], 'triangle', rattle[i], rattle[i] * 1.06, 0.045, 0.17);
+        }
+        break;
+      }
+      case 'pause': {
+        playTone(0, 'triangle', 660, 660, 0.07, 0.2);
+        playTone(0.055, 'triangle', 493.88, 460, 0.12, 0.2);
+        break;
+      }
+      case 'resume': {
+        playTone(0, 'triangle', 493.88, 493.88, 0.06, 0.18);
+        playTone(0.045, 'triangle', 659.25, 659.25, 0.065, 0.2);
+        playTone(0.09, 'triangle', 783.99, 783.99, 0.11, 0.22);
+        break;
+      }
+      case 'slider': {
+        const pitch = clamp01(options?.pitch ?? 0.5);
+        const freq = 460 + pitch * 460;
+        playTone(0, 'sine', freq, freq * 1.05, 0.025, 0.12);
+        break;
+      }
+      case 'toggle': {
+        playTone(0, 'triangle', 440, 720, 0.055, 0.2);
+        break;
+      }
     }
   }
 
