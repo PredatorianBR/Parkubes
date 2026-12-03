@@ -8,6 +8,7 @@ import {
 } from '../../utils/matchResult';
 import { MapSettingsPanel } from './MapSettingsPanel';
 import { FinalScoreboard } from './FinalScoreboard';
+import { TutorialModal } from './TutorialModal';
 import { soundEffects } from '../../utils/soundEffects';
 
 interface MainMenuProps {
@@ -74,10 +75,12 @@ export const MainMenu: React.FC<MainMenuProps> = React.memo(
     isFullReplayOpen = false,
   }) => {
     const [showSettingsModal, setShowSettingsModal] = useState(false);
+    const [showTutorialModal, setShowTutorialModal] = useState(false);
 
     useEffect(() => {
       if (gameState.status !== GameStatus.IDLE) {
         setShowSettingsModal(false);
+        setShowTutorialModal(false);
       }
     }, [gameState.status]);
 
@@ -274,8 +277,35 @@ export const MainMenu: React.FC<MainMenuProps> = React.memo(
                     <span className="pixel-font text-xs sm:text-sm tracking-wide">MAPA</span>
                   </button>
                 </div>
+
+                {/* Quick How-to-Play Tutorial Button */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundEffects.playUi('toggle');
+                    setShowTutorialModal(true);
+                  }}
+                  className="w-full game-btn game-btn-slate py-2 px-3 flex items-center justify-between gap-2 rounded-xl"
+                >
+                  <span className="pixel-font text-xs sm:text-sm text-[#56ccf2] flex items-center gap-1.5">
+                    <span>📖</span>
+                    <span>COMO JOGAR</span>
+                  </span>
+                  <span
+                    className="text-xs sm:text-sm tracking-widest opacity-90"
+                    aria-hidden="true"
+                  >
+                    🏃 🦘 🪜 🚪 🌾 🚩
+                  </span>
+                </button>
               </div>
             </div>
+
+            {/* TUTORIAL MODAL */}
+            <TutorialModal
+              isOpen={showTutorialModal}
+              onClose={() => setShowTutorialModal(false)}
+            />
 
             {/* MAP & AUDIO WORKSHOP MODAL */}
             {showSettingsModal && (

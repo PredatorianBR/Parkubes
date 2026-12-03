@@ -1,0 +1,311 @@
+import React, { useEffect, useState } from 'react';
+import { soundEffects } from '../../utils/soundEffects';
+
+interface TutorialModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+}
+
+interface TutorialTipCard {
+  icon: string;
+  title: string;
+  accentColor: string;
+  badges?: { label: string; tone?: 'key' | 'sky' | 'gold' }[];
+  body: React.ReactNode;
+}
+
+interface TutorialPage {
+  id: string;
+  tabLabel: string;
+  cards: [TutorialTipCard, TutorialTipCard];
+}
+
+const TUTORIAL_PAGES: readonly TutorialPage[] = [
+  {
+    id: 'basic',
+    tabLabel: '🎮 BÁSICO',
+    cards: [
+      {
+        icon: '🏃',
+        title: 'ANDAR, CORRER & SOM',
+        accentColor: '#56ccf2',
+        badges: [
+          { label: '📱 Joystick (esq.)', tone: 'sky' },
+          { label: 'WASD + SHIFT', tone: 'key' },
+        ],
+        body: (
+          <>
+            Empurre até a borda ou segure <strong className="text-[#ffd84d]">SHIFT</strong> para{' '}
+            <strong className="text-white">correr</strong> (gasta energia). Andar devagar é{' '}
+            <strong className="text-[#4ade80]">silencioso</strong>; correr faz barulho que o rival
+            ouve de longe!
+          </>
+        ),
+      },
+      {
+        icon: '🦘',
+        title: 'PULAR & ROLAR NA QUEDA',
+        accentColor: '#ffd84d',
+        badges: [
+          { label: '📱 Toque (dir.)', tone: 'gold' },
+          { label: 'ESPAÇO', tone: 'key' },
+        ],
+        body: (
+          <>
+            Toque na metade direita (ou <strong className="text-[#ffd84d]">ESPAÇO</strong>) para
+            pular. Ao cair de lugares altos,{' '}
+            <strong className="text-[#ffd84d]">aperte Pular logo antes de tocar o chão</strong>{' '}
+            para <strong className="text-white">rolar</strong> e evitar tontura de queda!
+          </>
+        ),
+      },
+    ],
+  },
+  {
+    id: 'parkour',
+    tabLabel: '🪜 PARKOUR',
+    cards: [
+      {
+        icon: '🪜',
+        title: 'ESCADAS & ESCALAR',
+        accentColor: '#4ade80',
+        badges: [{ label: 'Segure Pular / ESPAÇO', tone: 'gold' }],
+        body: (
+          <>
+            Nas <strong className="text-white">escadas</strong>, segure Pular para agarrar e subir
+            (puxe para baixo para deslizar; solte para largar). Em{' '}
+            <strong className="text-[#4ade80]">muros e beiradas</strong>, pule segurando Pular para{' '}
+            <strong className="text-white">escalar</strong> até o topo!
+          </>
+        ),
+      },
+      {
+        icon: '🚪',
+        title: 'PORTAS & ATALHOS',
+        accentColor: '#f97316',
+        badges: [{ label: 'Empurre na porta + Pular', tone: 'sky' }],
+        body: (
+          <>
+            Entre em casas ou fábricas e aponte para a{' '}
+            <strong className="text-[#ffd84d]">seta amarela</strong> de qualquer saída para escapar
+            por outro lado. Cuidado: ficar muito tempo lá dentro{' '}
+            <strong className="text-[#fb7185]">acende as luzes e irrita o morador</strong>!
+          </>
+        ),
+      },
+    ],
+  },
+  {
+    id: 'tips',
+    tabLabel: '🚩 DICAS',
+    cards: [
+      {
+        icon: '🌾',
+        title: 'PLANTAÇÃO DE TRIGO',
+        accentColor: '#eab308',
+        badges: [
+          { label: 'Furtivo', tone: 'gold' },
+          { label: 'Sem corrida', tone: 'sky' },
+        ],
+        body: (
+          <>
+            Entre no trigo para se <strong className="text-[#ffd84d]">esconder</strong> agachado
+            (não é possível correr lá dentro). Pular ou sair rápido faz pedaços voarem! Para achar
+            quem está escondido, <strong className="text-white">ande devagar</strong> por perto.
+          </>
+        ),
+      },
+      {
+        icon: '🚩',
+        title: 'BANDEIRAS & RIO',
+        accentColor: '#fb7185',
+        badges: [
+          { label: '🚩 3 Bandeiras = Vitória', tone: 'gold' },
+          { label: '🌊 Correnteza', tone: 'sky' },
+        ],
+        body: (
+          <>
+            No Esconde-Esconde, o <strong className="text-[#56ccf2]">Fugitivo</strong> pode pegar as{' '}
+            <strong className="text-[#ffd84d]">3 bandeiras</strong> para vencer{' '}
+            <strong className="text-white">antes do tempo acabar</strong>. Evite cair no{' '}
+            <strong className="text-[#38bdf8]">rio</strong> — a correnteza arrasta e reduz sua
+            velocidade!
+          </>
+        ),
+      },
+    ],
+  },
+];
+
+export const TutorialModal: React.FC<TutorialModalProps> = React.memo(({ isOpen, onClose }) => {
+  const [pageIdx, setPageIdx] = useState(0);
+
+  useEffect(() => {
+    if (isOpen) {
+      setPageIdx(0);
+    }
+  }, [isOpen]);
+
+  if (!isOpen) return null;
+
+  const page = TUTORIAL_PAGES[pageIdx];
+  const isFirst = pageIdx === 0;
+  const isLast = pageIdx === TUTORIAL_PAGES.length - 1;
+
+  const handleCloseBack = () => {
+    soundEffects.playUi('back');
+    onClose();
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-[65] bg-[#070f1e]/78 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5"
+      onClick={handleCloseBack}
+    >
+      <div
+        className="game-panel game-pop-in w-full max-w-lg max-h-[88dvh] flex flex-col p-3.5 sm:p-5 gap-3 text-left"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Header */}
+        <div className="flex items-center justify-between gap-2 shrink-0">
+          <h2 className="pixel-font text-base sm:text-xl text-[#ffd84d] game-title-stroke">
+            📖 COMO JOGAR
+          </h2>
+          <button
+            type="button"
+            onClick={handleCloseBack}
+            className="game-icon-btn bg-[#1f3358] hover:bg-[#2a4575] text-white px-2.5 py-1 text-xs font-bold"
+            aria-label="Fechar tutorial"
+          >
+            ✖
+          </button>
+        </div>
+
+        {/* 3 Quick Topic Tabs */}
+        <div className="grid grid-cols-3 gap-1.5 game-subpanel p-1.5 shrink-0">
+          {TUTORIAL_PAGES.map((p, idx) => {
+            const active = idx === pageIdx;
+            return (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => {
+                  if (idx !== pageIdx) soundEffects.playUi('tab');
+                  setPageIdx(idx);
+                }}
+                className={`pixel-font text-[10px] sm:text-xs py-1.5 px-2 rounded-lg transition-all ${
+                  active
+                    ? 'game-btn game-btn-gold'
+                    : 'text-[#b7c8e6] hover:text-white hover:bg-white/5 border-2 border-transparent'
+                }`}
+              >
+                {p.tabLabel}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Concise Cards for Current Page */}
+        <div className="flex-1 overflow-y-auto game-scroll space-y-2.5 pr-0.5">
+          {page.cards.map((card) => (
+            <div key={card.title} className="game-subpanel p-3 sm:p-3.5 space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="text-xl sm:text-2xl leading-none">{card.icon}</span>
+                  <h3
+                    className="pixel-font text-xs sm:text-sm tracking-wide"
+                    style={{ color: card.accentColor }}
+                  >
+                    {card.title}
+                  </h3>
+                </div>
+                {card.badges && (
+                  <div className="flex flex-wrap items-center gap-1">
+                    {card.badges.map((b) => (
+                      <span
+                        key={b.label}
+                        className={
+                          b.tone === 'key'
+                            ? 'game-keycap pixel-font text-[9px] sm:text-[10px]'
+                            : b.tone === 'gold'
+                              ? 'px-2 py-0.5 rounded-md border border-[#0a1222] bg-[#f59e0b]/25 text-[#ffd84d] game-ui text-[10px] font-bold'
+                              : 'px-2 py-0.5 rounded-md border border-[#0a1222] bg-[#0284c7]/30 text-[#56ccf2] game-ui text-[10px] font-bold'
+                        }
+                      >
+                        {b.label}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <p className="game-ui text-xs sm:text-[13px] leading-relaxed text-[#dbe7fa]">
+                {card.body}
+              </p>
+            </div>
+          ))}
+        </div>
+
+        {/* Footer Pager */}
+        <div className="flex items-center justify-between gap-2 shrink-0 pt-0.5">
+          <button
+            type="button"
+            disabled={isFirst}
+            onClick={() => {
+              soundEffects.playUi('select');
+              setPageIdx((i) => Math.max(0, i - 1));
+            }}
+            className={`game-btn game-btn-slate px-3 py-2 pixel-font text-[11px] sm:text-xs ${
+              isFirst ? 'opacity-40 cursor-not-allowed pointer-events-none' : ''
+            }`}
+          >
+            ◀ ANTERIOR
+          </button>
+
+          <div className="flex items-center gap-1.5" aria-label="Progresso do tutorial">
+            {TUTORIAL_PAGES.map((p, idx) => (
+              <button
+                key={p.id}
+                type="button"
+                aria-label={`Ir para ${p.tabLabel}`}
+                onClick={() => {
+                  if (idx !== pageIdx) soundEffects.playUi('tab');
+                  setPageIdx(idx);
+                }}
+                className={`h-2.5 rounded-full border border-[#0a1222] transition-all cursor-pointer ${
+                  idx === pageIdx ? 'w-6 bg-[#ffd84d]' : 'w-2.5 bg-[#334c75] hover:bg-[#56ccf2]'
+                }`}
+              />
+            ))}
+            <span className="game-ui text-[11px] font-bold text-[#8ba2c7] ml-1">
+              {pageIdx + 1}/{TUTORIAL_PAGES.length}
+            </span>
+          </div>
+
+          {isLast ? (
+            <button
+              type="button"
+              onClick={() => {
+                soundEffects.playUi('confirm');
+                onClose();
+              }}
+              className="game-btn game-btn-green px-3.5 py-2 pixel-font text-xs sm:text-sm"
+            >
+              ✓ ENTENDI!
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                soundEffects.playUi('select');
+                setPageIdx((i) => Math.min(TUTORIAL_PAGES.length - 1, i + 1));
+              }}
+              className="game-btn game-btn-sky px-3.5 py-2 pixel-font text-xs sm:text-sm"
+            >
+              PRÓXIMO ▶
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+});
