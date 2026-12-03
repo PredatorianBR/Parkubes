@@ -742,7 +742,7 @@ const GameLayout: React.FC<{
                 : 'bg-black/60 border-white/15 text-gray-300 hover:bg-black/80'
             }`}
           >
-            🛠️ DevTools
+            🛠️
           </button>
         </div>
         <Leva hidden={!showDevTools} collapsed={false} titleBar={LEVA_TITLE_BAR} theme={levaTheme} />
@@ -1155,7 +1155,7 @@ const App: React.FC = () => {
   );
 
   return (
-    <div className="relative w-full h-screen bg-gray-950 select-none overflow-hidden">
+    <div className="relative w-full h-[100dvh] bg-gray-950 select-none overflow-hidden">
       <GameLayout
         status={gameState.status}
         mode={gameState.mode}

@@ -76,12 +76,12 @@ export const MainMenu: React.FC<MainMenuProps> = React.memo(
 
     return (
       <div
-        className="absolute inset-0 bg-black/75 backdrop-blur-sm flex flex-col items-center justify-center text-white z-50 p-3 pt-12 sm:p-6 text-center overflow-y-auto"
+        className="absolute inset-0 bg-black/75 backdrop-blur-sm flex flex-col items-center text-white z-50 p-3 pt-12 pb-6 sm:p-6 text-center overflow-y-auto"
         onMouseEnter={() => setIsEditing(true)}
         onMouseLeave={() => setIsEditing(false)}
       >
         {gameState.status === GameStatus.IDLE && (
-          <div className="max-w-xl w-full flex flex-col items-center">
+          <div className="max-w-xl w-full flex flex-col items-center my-auto">
             <h2 className="pixel-font text-2xl sm:text-4xl mb-3 sm:mb-6 text-yellow-400 animate-pulse">
               PARKUBES
             </h2>
