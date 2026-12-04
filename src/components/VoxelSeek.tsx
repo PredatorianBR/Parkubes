@@ -99,6 +99,7 @@ interface VoxelSeekProps {
   settings: GameSettings;
   onRoundEnd: (playerWon: boolean) => void;
   onPrepComplete: () => void;
+  prepIntroRef?: React.MutableRefObject<boolean>;
   onFlagsChange?: (collected: number, required: number) => void;
   onReplayActiveChange?: (state: {
     phase: 'none' | 'freeze' | 'rewind' | 'replay';
@@ -166,6 +167,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       status,
       settings,
       onPrepComplete,
+      prepIntroRef,
       onFlagsChange,
       onReplayActiveChange,
       fullReplayCtrlRef,
@@ -2009,7 +2011,8 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
 
       const isPlayerSeeker =
         props.mode === GameMode.HIDE_AND_SEEK && props.match.currentRound % 2 === 0;
-      const playerIsFrozen = status === GameStatus.PREP && isPlayerSeeker;
+      const isPrepIntro = status === GameStatus.PREP && Boolean(prepIntroRef?.current);
+      const playerIsFrozen = status === GameStatus.PREP && (isPlayerSeeker || isPrepIntro);
       const finalPlayerCanMove =
         (status === GameStatus.PLAYING || status === GameStatus.PREP) && !playerIsFrozen;
 
@@ -2439,7 +2442,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
 
       const decision = updateAIDecisionAndInput(aiContext, {
         dt,
-        status,
+        status: isPrepIntro ? GameStatus.PAUSED : status,
         mode: props.mode,
         currentRound: props.match.currentRound,
         worldSize: settings.worldSize,
@@ -4044,6 +4047,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       prev.roundSessionId === next.roundSessionId &&
       prev.onRoundEnd === next.onRoundEnd &&
       prev.onPrepComplete === next.onPrepComplete &&
+      prev.prepIntroRef === next.prepIntroRef &&
       prev.godMode === next.godMode &&
       prev.debugMode === next.debugMode &&
       prev.showGrid === next.showGrid &&

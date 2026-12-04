@@ -8,6 +8,7 @@ interface HUDProps {
   mode: GameMode;
   match: MatchState;
   timer: number;
+  prepPhase?: 'intro' | 'countdown';
   flagsCollected?: number;
   flagsRequired?: number;
   showMission: boolean;
@@ -23,6 +24,7 @@ export const HUD: React.FC<HUDProps> = React.memo(
     mode,
     match,
     timer,
+    prepPhase = 'countdown',
     flagsCollected = 0,
     flagsRequired = 3,
     showMission,
@@ -31,6 +33,7 @@ export const HUD: React.FC<HUDProps> = React.memo(
     restartRound,
     resetToMenu,
   }) => {
+    const isPrepIntro = prepPhase === 'intro';
     const isOvertimeRound =
       mode === GameMode.HIDE_AND_SEEK && match.currentRound > BASE_MAX_ROUNDS;
     const isPlayerSeeker = mode === GameMode.HIDE_AND_SEEK && match.currentRound % 2 === 0;
@@ -376,42 +379,98 @@ export const HUD: React.FC<HUDProps> = React.memo(
           </div>
         )}
 
-        {/* HIDE & SEEK COUNTDOWN OVERLAY (UNIFIED) */}
+        {/* HIDE & SEEK PREP: 3s BRIEFING CENTRO -> ENCOLHE PARA O CANTO NA CONTAGEM */}
         {status === GameStatus.PREP && mode === GameMode.HIDE_AND_SEEK && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none z-30 bg-[#070f1e]/45 backdrop-blur-[2px] px-4 text-center">
+          <>
+            {/* Dimming backdrop visible ONLY during the 3s briefing */}
             <div
-              className={`game-ribbon mb-3 px-4 py-1 pixel-font text-xs sm:text-sm tracking-wider ${
-                isOvertimeRound
-                  ? 'bg-[#f59e0b] text-[#1f1404]'
-                  : 'bg-[#1f3358] text-[#fffdf5]'
+              className={`fixed inset-0 pointer-events-none z-20 bg-[#070f1e]/50 backdrop-blur-[2px] transition-opacity duration-500 ${
+                isPrepIntro ? 'opacity-100' : 'opacity-0'
+              }`}
+            />
+
+            {/* Single animated container transitioning from center (3s) to top-left corner (countdown) */}
+            <div
+              className={`fixed z-30 pointer-events-none transition-all duration-500 ease-out ${
+                isPrepIntro
+                  ? 'top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[90vw] max-w-md flex flex-col items-center text-center'
+                  : 'top-2 left-2 sm:top-3.5 sm:left-3.5 translate-x-0 translate-y-0 max-w-[calc(100vw-100px)] flex items-center gap-1.5 sm:gap-2'
               }`}
             >
-              {isOvertimeRound
-                ? `⚡ DESEMPATE • RODADA ${match.currentRound} DE ${match.maxRounds}`
-                : `RODADA ${match.currentRound} DE ${match.maxRounds}`}
-            </div>
+              {isPrepIntro ? (
+                <>
+                  <div
+                    className={`game-ribbon mb-3 px-4 py-1 pixel-font text-xs sm:text-sm tracking-wider ${
+                      isOvertimeRound
+                        ? 'bg-[#f59e0b] text-[#1f1404]'
+                        : 'bg-[#1f3358] text-[#fffdf5]'
+                    }`}
+                  >
+                    {isOvertimeRound
+                      ? `⚡ DESEMPATE • RODADA ${match.currentRound} DE ${match.maxRounds}`
+                      : `RODADA ${match.currentRound} DE ${match.maxRounds}`}
+                  </div>
 
-            <div
-              className={`text-5xl sm:text-7xl md:text-8xl pixel-font tracking-wide game-title-stroke mb-2 uppercase ${
-                match.currentRound % 2 === 0 ? 'text-[#fb7185]' : 'text-[#56ccf2]'
-              }`}
-            >
-              {match.currentRound % 2 === 0 ? 'PEGAR!' : 'ESCONDA-SE!'}
-            </div>
+                  <div
+                    className={`text-5xl sm:text-7xl md:text-8xl pixel-font tracking-wide game-title-stroke mb-2.5 uppercase ${
+                      match.currentRound % 2 === 0 ? 'text-[#fb7185]' : 'text-[#56ccf2]'
+                    }`}
+                  >
+                    {match.currentRound % 2 === 0 ? 'PEGAR!' : 'ESCONDA-SE!'}
+                  </div>
 
-            <div className="game-hud-pill px-4 py-1.5 text-[#fffdf5] game-ui text-xs sm:text-sm font-semibold mb-2">
-              {match.currentRound % 2 === 0
-                ? `Impeça o fugitivo de pegar ${flagsRequired} bandeiras!`
-                : `🚩 Pegue ${flagsRequired} bandeiras pelo mapa para vencer!`}
-            </div>
+                  <div className="game-hud-pill px-4 py-2 text-[#fffdf5] game-ui text-sm sm:text-base font-semibold">
+                    {match.currentRound % 2 === 0
+                      ? `🚫 Impeça o fugitivo de pegar ${flagsRequired} bandeiras!`
+                      : `🚩 Pegue ${flagsRequired} bandeiras pelo mapa para vencer!`}
+                  </div>
+                </>
+              ) : (
+                <>
+                  {togglePause && (
+                    <button
+                      type="button"
+                      data-no-tap-jump="true"
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        togglePause();
+                      }}
+                      title="Pausar"
+                      className="pointer-events-auto game-icon-btn bg-[#1f3358]/95 hover:bg-[#2a4575] text-xs sm:text-sm px-2 py-1 sm:px-2.5 sm:py-1.5 flex items-center justify-center text-white shrink-0"
+                    >
+                      ⏸️
+                    </button>
+                  )}
 
-            <div
-              key={timer}
-              className="game-pop-in text-[#ffd84d] pixel-font text-7xl sm:text-9xl game-title-3d my-2 sm:my-4"
-            >
-              {timer > 0 ? timer : 'VAI!'}
+                  <div
+                    data-no-tap-jump="true"
+                    className="game-hud-pill game-pop-in px-2.5 py-1 sm:px-3.5 sm:py-1.5 flex items-center gap-2 sm:gap-2.5"
+                  >
+                    <span
+                      key={timer}
+                      className="game-pop-in px-2 py-0.5 rounded-lg bg-[#0a1222] border border-white/10 text-[#ffd84d] pixel-font text-base sm:text-xl leading-none"
+                    >
+                      {timer > 0 ? timer : 'VAI!'}
+                    </span>
+                    <div className="flex flex-col text-left leading-tight">
+                      <span
+                        className={`pixel-font text-[10px] sm:text-xs tracking-wide ${
+                          match.currentRound % 2 === 0 ? 'text-[#fb7185]' : 'text-[#56ccf2]'
+                        }`}
+                      >
+                        {match.currentRound % 2 === 0 ? 'PEGAR!' : 'ESCONDA-SE!'}
+                      </span>
+                      <span className="game-ui text-[10px] sm:text-xs font-semibold text-[#dbe7fa] truncate">
+                        {match.currentRound % 2 === 0
+                          ? `Impeça ${flagsRequired} bandeiras`
+                          : `🚩 Pegue ${flagsRequired} bandeiras`}
+                      </span>
+                    </div>
+                  </div>
+                </>
+              )}
             </div>
-          </div>
+          </>
         )}
 
         {/* MISSION OVERLAY (FREE MODE ONLY) */}

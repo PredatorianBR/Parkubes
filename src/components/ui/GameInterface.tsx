@@ -7,6 +7,7 @@ import { HUD } from './HUD';
 export interface GameInterfaceProps {
   gameState: GameState;
   matchTimer: number;
+  prepPhase?: 'intro' | 'countdown';
   flagsCollected?: number;
   flagsRequired?: number;
   godMode?: boolean;
@@ -34,6 +35,7 @@ export const GameInterface: React.FC<GameInterfaceProps> = React.memo(
   ({
     gameState,
     matchTimer,
+    prepPhase,
     flagsCollected,
     flagsRequired,
     godMode,
@@ -69,6 +71,7 @@ export const GameInterface: React.FC<GameInterfaceProps> = React.memo(
           mode={gameState.mode}
           match={gameState.match}
           timer={matchTimer}
+          prepPhase={prepPhase}
           flagsCollected={flagsCollected}
           flagsRequired={flagsRequired}
           showMission={showMission}

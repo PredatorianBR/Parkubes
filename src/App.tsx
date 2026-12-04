@@ -50,11 +50,12 @@ const MatchTimerLayer: React.FC<{
   roundSessionId: number;
   freezeTimer: boolean;
   godMode: boolean;
+  prepIntroRef: React.MutableRefObject<boolean>;
   handleRoundEnd: (playerWon: boolean) => void;
   handlePrepComplete: () => void;
   gameInterfaceProps: Omit<
     GameInterfaceProps,
-    'matchTimer' | 'godMode' | 'freezeTimer' | 'handleRoundEnd'
+    'matchTimer' | 'godMode' | 'freezeTimer' | 'handleRoundEnd' | 'prepPhase'
   >;
   children: React.ReactNode;
 }> = React.memo(
@@ -65,6 +66,7 @@ const MatchTimerLayer: React.FC<{
     roundSessionId,
     freezeTimer,
     godMode,
+    prepIntroRef,
     handleRoundEnd,
     handlePrepComplete,
     gameInterfaceProps,
@@ -72,6 +74,8 @@ const MatchTimerLayer: React.FC<{
   }) => {
     const [matchTimer, setMatchTimer] = useState(0);
     const matchTimerRef = useRef(0);
+    const [prepPhase, setPrepPhase] = useState<'intro' | 'countdown'>('intro');
+    const prepIntroRemainingRef = useRef(0);
     const lastInitSessionRef = useRef(-1);
 
     const handleRoundEndRef = useRef(handleRoundEnd);
@@ -79,25 +83,56 @@ const MatchTimerLayer: React.FC<{
     const handlePrepCompleteRef = useRef(handlePrepComplete);
     handlePrepCompleteRef.current = handlePrepComplete;
 
-    // Initialize PREP countdown ONLY once per round session (resuming from PAUSED preserves remaining time)
+    // Initialize 3s PREP briefing + 5s countdown ONLY once per round session (pause-safe)
     useEffect(() => {
       if (status === GameStatus.PREP && mode === GameMode.HIDE_AND_SEEK) {
         if (lastInitSessionRef.current !== roundSessionId) {
           lastInitSessionRef.current = roundSessionId;
+          prepIntroRemainingRef.current = 3000;
+          prepIntroRef.current = true;
+          setPrepPhase('intro');
           matchTimerRef.current = 5;
           setMatchTimer(5);
         }
-      } else if (status === GameStatus.IDLE) {
-        lastInitSessionRef.current = -1;
-        matchTimerRef.current = 0;
-        setMatchTimer(0);
+      } else if (status === GameStatus.IDLE || mode !== GameMode.HIDE_AND_SEEK) {
+        prepIntroRef.current = false;
+        prepIntroRemainingRef.current = 0;
+        setPrepPhase('countdown');
+        if (status === GameStatus.IDLE) {
+          lastInitSessionRef.current = -1;
+          matchTimerRef.current = 0;
+          setMatchTimer(0);
+        }
       }
-    }, [status, mode, roundSessionId]);
+    }, [status, mode, roundSessionId, prepIntroRef]);
+
+    // Hold centered round instructions for 3 seconds (pause-safe), then shrink & start countdown
+    useEffect(() => {
+      if (mode !== GameMode.HIDE_AND_SEEK) return;
+      if (status !== GameStatus.PREP || prepPhase !== 'intro') return;
+
+      let lastTick = performance.now();
+      const introInterval = setInterval(() => {
+        const now = performance.now();
+        const elapsed = Math.min(250, now - lastTick);
+        lastTick = now;
+        prepIntroRemainingRef.current = Math.max(0, prepIntroRemainingRef.current - elapsed);
+        if (prepIntroRemainingRef.current <= 0) {
+          clearInterval(introInterval);
+          prepIntroRef.current = false;
+          setPrepPhase('countdown');
+          soundEffects.playCountdownTick({ secondsLeft: matchTimerRef.current });
+        }
+      }, 80);
+
+      return () => clearInterval(introInterval);
+    }, [status, mode, prepPhase, prepIntroRef]);
 
     // Timer decrement: no side-effects inside state updater (StrictMode-safe)
     useEffect(() => {
       if (mode !== GameMode.HIDE_AND_SEEK) return;
       if (status !== GameStatus.PLAYING && status !== GameStatus.PREP) return;
+      if (status === GameStatus.PREP && prepPhase !== 'countdown') return;
 
       const interval = setInterval(() => {
         if (status === GameStatus.PREP) {
@@ -133,7 +168,7 @@ const MatchTimerLayer: React.FC<{
       }, 1000);
 
       return () => clearInterval(interval);
-    }, [status, mode, currentRound, freezeTimer]);
+    }, [status, mode, currentRound, freezeTimer, prepPhase]);
 
     const matchContextValue = useMemo(() => ({ timer: matchTimer }), [matchTimer]);
 
@@ -143,6 +178,7 @@ const MatchTimerLayer: React.FC<{
         <GameInterface
           {...gameInterfaceProps}
           matchTimer={matchTimer}
+          prepPhase={status === GameStatus.PREP ? prepPhase : 'countdown'}
           godMode={godMode}
           freezeTimer={freezeTimer}
           handleRoundEnd={handleRoundEnd}
@@ -167,7 +203,7 @@ const GameLayout: React.FC<{
   nextRound: () => void;
   gameInterfaceProps: Omit<
     GameInterfaceProps,
-    'matchTimer' | 'godMode' | 'freezeTimer' | 'handleRoundEnd'
+    'matchTimer' | 'godMode' | 'freezeTimer' | 'handleRoundEnd' | 'prepPhase'
   >;
 }> = React.memo(
   ({
@@ -206,6 +242,7 @@ const GameLayout: React.FC<{
       };
     }, []);
 
+    const prepIntroRef = useRef(false);
     const setLevaValuesRef = useRef<((values: Record<string, unknown>) => void) | null>(null);
 
     // Centralized DevTools controls via Leva
@@ -773,6 +810,7 @@ const GameLayout: React.FC<{
           roundSessionId={roundSessionId}
           freezeTimer={freezeTimer || catchBanner.phase !== 'none'}
           godMode={godMode}
+          prepIntroRef={prepIntroRef}
           handleRoundEnd={handleRoundEnd}
           handlePrepComplete={handlePrepComplete}
           gameInterfaceProps={enhancedGameInterfaceProps}
@@ -819,6 +857,7 @@ const GameLayout: React.FC<{
               settings={effectiveSettings}
               onRoundEnd={handleRoundEnd}
               onPrepComplete={handlePrepComplete}
+              prepIntroRef={prepIntroRef}
               onFlagsChange={onFlagsChange}
               onReplayActiveChange={setCatchBanner}
               fullReplayCtrlRef={fullReplayCtrlRef}
@@ -1135,7 +1174,12 @@ const App: React.FC = () => {
     );
   }, []);
 
-  const gameInterfaceProps = useMemo(
+  const gameInterfaceProps = useMemo<
+    Omit<
+      GameInterfaceProps,
+      'matchTimer' | 'godMode' | 'freezeTimer' | 'handleRoundEnd' | 'prepPhase'
+    >
+  >(
     () => ({
       gameState,
       flagsCollected: flagsProgress.collected,
