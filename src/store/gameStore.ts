@@ -40,7 +40,7 @@ export const DEFAULT_DEV_SETTINGS: DevSettings = {
   shadowsEnabled: true,
   fogDensity: 0.005,
   showPerfMonitor: false,
-  cameraZoom: 15,
+  cameraZoom: 24,
   cameraFollow: true,
   freeCamera: false,
   showGrid: false,

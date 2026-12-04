@@ -2366,7 +2366,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
             isLadderMounting: false,
             noiseLevel:
               pDoor.phase === 'inside' && homeownerAngerRef.current > 0
-                ? 0.35 + homeownerAngerRef.current * 0.65
+                ? 12.0 + homeownerAngerRef.current * 18.0
                 : 0,
             landingFactor: 0,
             fallDistance: 0,

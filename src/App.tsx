@@ -296,7 +296,7 @@ const GameLayout: React.FC<{
               freezeTimer: false,
               cameraFollow: true,
               freeCamera: false,
-              cameraZoom: 15,
+              cameraZoom: 24,
             });
           }),
           '🤖 Debug IA': button(() => {
