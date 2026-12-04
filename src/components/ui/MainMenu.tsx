@@ -228,7 +228,7 @@ export const MainMenu: React.FC<MainMenuProps> = React.memo(
         <div
           className={`${isCompactUi ? 'mt-1.5 text-[10px]' : 'mt-2 text-[11px] sm:text-xs'} px-3 py-0.5 rounded-full bg-[#0a1222]/80 border-2 border-[#0a1222] shadow-[0_3px_0_#0a1222] game-ui font-semibold tracking-wider text-[#b7c8e6]`}
         >
-          PARKOUR 3D &amp; ESCONDE-ESCONDE
+          PARKOUR E ESCONDE-ESCONDE
         </div>
       </div>
     );
