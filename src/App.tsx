@@ -4,7 +4,7 @@ import { Canvas } from '@react-three/fiber';
 import { OrthographicCamera, Stars, Sky, ContactShadows, OrbitControls } from '@react-three/drei';
 import { Perf } from 'r3f-perf';
 import { Leva, useControls as useLevaControls, folder, button } from 'leva';
-import { useGameStore, DEFAULT_DEV_SETTINGS } from './store/gameStore';
+import { useGameStore, DEFAULT_DEV_SETTINGS, MIN_CAMERA_ZOOM } from './store/gameStore';
 import { VoxelSeek } from './components/VoxelSeek';
 import { GameInterface, GameInterfaceProps } from './components/ui/GameInterface';
 import { OnScreenControls } from './components/ui/OnScreenControls';
@@ -296,7 +296,7 @@ const GameLayout: React.FC<{
               freezeTimer: false,
               cameraFollow: true,
               freeCamera: false,
-              cameraZoom: 24,
+              cameraZoom: DEFAULT_DEV_SETTINGS.cameraZoom,
             });
           }),
           '🤖 Debug IA': button(() => {
@@ -391,9 +391,9 @@ const GameLayout: React.FC<{
         {
           cameraZoom: {
             value: initialDevSettings.cameraZoom,
-            min: 10,
+            min: MIN_CAMERA_ZOOM,
             max: 100,
-            step: 5,
+            step: 1,
             label: 'Zoom da Câmera',
           },
           cameraFollow: {
@@ -758,14 +758,32 @@ const GameLayout: React.FC<{
     const topRightButtonCount = 2 + (fullscreenSupported ? 1 : 0) + (showPerfMonitor ? 1 : 0);
     const topRightReservedPx = computeTopRightReservedWidth(topRightButtonCount, isCompactUi);
 
+    const handleCameraZoomChange = useCallback(
+      (nextZoom: number) => {
+        const clamped = Math.max(MIN_CAMERA_ZOOM, Math.min(100, Math.round(nextZoom)));
+        setLevaValues({ cameraZoom: clamped });
+        setDevSettings({ cameraZoom: clamped });
+      },
+      [setLevaValues, setDevSettings],
+    );
+
     const enhancedGameInterfaceProps = useMemo(
       () => ({
         ...gameInterfaceProps,
+        cameraZoom,
+        onCameraZoomChange: handleCameraZoomChange,
         onOpenFullReplay: handleOpenFullReplay,
         isFullReplayOpen,
         topRightReservedPx,
       }),
-      [gameInterfaceProps, handleOpenFullReplay, isFullReplayOpen, topRightReservedPx],
+      [
+        gameInterfaceProps,
+        cameraZoom,
+        handleCameraZoomChange,
+        handleOpenFullReplay,
+        isFullReplayOpen,
+        topRightReservedPx,
+      ],
     );
 
     // Prevent browser pinch-zoom when using multi-touch on-screen controls (joystick + jump)

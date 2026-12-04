@@ -1,6 +1,17 @@
 import { create } from 'zustand';
 
 const DEV_SETTINGS_STORAGE_KEY = 'parkubes_devtools_settings';
+const ZOOM_DEFAULT_VERSION = 3;
+
+export const DEFAULT_CAMERA_ZOOM = 30;
+export const MIN_CAMERA_ZOOM = 10;
+export const MAX_PAUSE_CAMERA_ZOOM = 60;
+
+export interface MenuMapFrame {
+  topPx: number;
+  bottomPx: number;
+  isStacked: boolean;
+}
 
 export interface DevSettings {
   showDevTools: boolean;
@@ -40,7 +51,7 @@ export const DEFAULT_DEV_SETTINGS: DevSettings = {
   shadowsEnabled: true,
   fogDensity: 0.005,
   showPerfMonitor: false,
-  cameraZoom: 24,
+  cameraZoom: DEFAULT_CAMERA_ZOOM,
   cameraFollow: true,
   freeCamera: false,
   showGrid: false,
@@ -82,6 +93,14 @@ function loadDevSettings(): DevSettings {
         (merged as unknown as Record<string, unknown>)[key] = value;
       }
     }
+    const zoomDefaultVersion =
+      typeof record._zoomDefaultVersion === 'number' ? record._zoomDefaultVersion : 1;
+    if (
+      zoomDefaultVersion < ZOOM_DEFAULT_VERSION &&
+      (merged.cameraZoom === 24 || merged.cameraZoom === 25)
+    ) {
+      merged.cameraZoom = DEFAULT_CAMERA_ZOOM;
+    }
     return merged;
   } catch {
     return defaults;
@@ -91,7 +110,10 @@ function loadDevSettings(): DevSettings {
 function saveDevSettings(settings: DevSettings): void {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return;
-    window.localStorage.setItem(DEV_SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+    window.localStorage.setItem(
+      DEV_SETTINGS_STORAGE_KEY,
+      JSON.stringify({ ...settings, _zoomDefaultVersion: ZOOM_DEFAULT_VERSION }),
+    );
   } catch {
     // Ignore storage quota or private-mode errors safely
   }
@@ -110,6 +132,10 @@ interface GameStoreState {
   sfxVolume: number;
   setSoundEnabled: (enabled: boolean) => void;
   setVolume: (type: 'music' | 'sfx', volume: number) => void;
+
+  // Main menu layout band for centering the background map between title and bottom dock
+  menuMapFrame: MenuMapFrame | null;
+  setMenuMapFrame: (frame: MenuMapFrame | null) => void;
 }
 
 export const useGameStore = create<GameStoreState>((set) => ({
@@ -154,4 +180,21 @@ export const useGameStore = create<GameStoreState>((set) => ({
   setSoundEnabled: (enabled) => set({ soundEnabled: enabled }),
   setVolume: (type, volume) =>
     set({ [type === 'music' ? 'musicVolume' : 'sfxVolume']: volume }),
+
+  menuMapFrame: null,
+  setMenuMapFrame: (frame) =>
+    set((state) => {
+      const prev = state.menuMapFrame;
+      if (prev === frame) return state;
+      if (
+        prev &&
+        frame &&
+        prev.isStacked === frame.isStacked &&
+        Math.abs(prev.topPx - frame.topPx) < 1 &&
+        Math.abs(prev.bottomPx - frame.bottomPx) < 1
+      ) {
+        return state;
+      }
+      return { menuMapFrame: frame };
+    }),
 }));

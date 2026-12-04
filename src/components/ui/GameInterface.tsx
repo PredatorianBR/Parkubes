@@ -14,6 +14,8 @@ export interface GameInterfaceProps {
   topRightReservedPx?: number;
   godMode?: boolean;
   freezeTimer?: boolean;
+  cameraZoom?: number;
+  onCameraZoomChange?: (zoom: number) => void;
   togglePause: () => void;
   startGame: () => void;
   playAgain: () => void;
@@ -43,6 +45,8 @@ export const GameInterface: React.FC<GameInterfaceProps> = React.memo(
     topRightReservedPx,
     godMode,
     freezeTimer,
+    cameraZoom,
+    onCameraZoomChange,
     togglePause,
     startGame,
     playAgain,
@@ -89,6 +93,8 @@ export const GameInterface: React.FC<GameInterfaceProps> = React.memo(
           topRightReservedPx={topRightReservedPx}
           showMission={showMission}
           freezeTimer={freezeTimer}
+          cameraZoom={cameraZoom}
+          onCameraZoomChange={onCameraZoomChange}
           togglePause={togglePause}
           restartRound={restartRound}
           resetToMenu={resetToMenu}

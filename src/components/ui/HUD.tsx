@@ -3,6 +3,11 @@ import { GameStatus, GameMode, MatchState } from '../../types';
 import { BASE_MAX_ROUNDS } from '../../utils/matchResult';
 import { soundEffects, SoundVolumes } from '../../utils/soundEffects';
 import { useViewport } from '../../hooks/useViewport';
+import {
+  DEFAULT_CAMERA_ZOOM,
+  MIN_CAMERA_ZOOM,
+  MAX_PAUSE_CAMERA_ZOOM,
+} from '../../store/gameStore';
 
 interface HUDProps {
   status: GameStatus;
@@ -15,6 +20,8 @@ interface HUDProps {
   topRightReservedPx?: number;
   showMission: boolean;
   freezeTimer?: boolean;
+  cameraZoom?: number;
+  onCameraZoomChange?: (zoom: number) => void;
   togglePause?: () => void;
   restartRound?: () => void;
   resetToMenu?: () => void;
@@ -32,6 +39,8 @@ export const HUD: React.FC<HUDProps> = React.memo(
     topRightReservedPx = 136,
     showMission,
     freezeTimer,
+    cameraZoom = DEFAULT_CAMERA_ZOOM,
+    onCameraZoomChange,
     togglePause,
     restartRound,
     resetToMenu,
@@ -152,6 +161,78 @@ export const HUD: React.FC<HUDProps> = React.memo(
         )}
       </div>
     );
+
+    const clampedSliderZoom = Math.max(
+      MIN_CAMERA_ZOOM,
+      Math.min(MAX_PAUSE_CAMERA_ZOOM, cameraZoom),
+    );
+    const zoomSliderPct = Math.max(
+      0,
+      Math.min(
+        100,
+        ((clampedSliderZoom - MIN_CAMERA_ZOOM) / (MAX_PAUSE_CAMERA_ZOOM - MIN_CAMERA_ZOOM)) * 100,
+      ),
+    );
+
+    const handleZoomSliderChange = (nextZoom: number) => {
+      const pct = Math.max(
+        0,
+        Math.min(1, (nextZoom - MIN_CAMERA_ZOOM) / (MAX_PAUSE_CAMERA_ZOOM - MIN_CAMERA_ZOOM)),
+      );
+      soundEffects.playUi('slider', { pitch: pct });
+      onCameraZoomChange?.(nextZoom);
+    };
+
+    const pauseCameraSettings = onCameraZoomChange ? (
+      <div
+        className={`game-subpanel ${
+          isCompactLandscape || isShortPause ? 'p-2 space-y-1' : 'p-2.5 space-y-1.5'
+        }`}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="pixel-font text-[11px] text-[#56ccf2] tracking-wide">🎥 CÂMERA</div>
+          {cameraZoom !== DEFAULT_CAMERA_ZOOM && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                soundEffects.playUi('select');
+                onCameraZoomChange(DEFAULT_CAMERA_ZOOM);
+              }}
+              className="game-ui text-[10px] font-bold px-2 py-0.5 rounded-md bg-[#1f3358] hover:bg-[#2a4575] border border-[#0a1222] text-[#b7c8e6] hover:text-white transition-colors cursor-pointer"
+              title={`Restaurar zoom padrão (${DEFAULT_CAMERA_ZOOM})`}
+            >
+              ↺ {DEFAULT_CAMERA_ZOOM}
+            </button>
+          )}
+        </div>
+        <div className="flex flex-col gap-0.5">
+          <label
+            htmlFor="pause-camera-zoom"
+            className="game-ui text-[11px] font-semibold text-[#e2ecf8] flex justify-between"
+          >
+            <span>Zoom</span>
+            <span className="font-bold text-[#56ccf2]">{cameraZoom}</span>
+          </label>
+          <input
+            id="pause-camera-zoom"
+            type="range"
+            min={MIN_CAMERA_ZOOM}
+            max={MAX_PAUSE_CAMERA_ZOOM}
+            step={1}
+            value={clampedSliderZoom}
+            onChange={(e) => handleZoomSliderChange(parseInt(e.target.value, 10))}
+            className="game-slider"
+            style={
+              {
+                '--pct': `${zoomSliderPct}%`,
+                '--slider-color': '#56ccf2',
+              } as React.CSSProperties
+            }
+          />
+        </div>
+      </div>
+    ) : null;
 
     const pauseAudioMixer = (
       <div
@@ -459,11 +540,15 @@ export const HUD: React.FC<HUDProps> = React.memo(
                     {pauseStatsStrip}
                     {pauseActionButtons}
                   </div>
-                  {pauseAudioMixer}
+                  <div className="flex flex-col gap-2">
+                    {pauseCameraSettings}
+                    {pauseAudioMixer}
+                  </div>
                 </div>
               ) : (
                 <>
                   {pauseStatsStrip}
+                  {pauseCameraSettings}
                   {pauseAudioMixer}
                   {pauseActionButtons}
                 </>

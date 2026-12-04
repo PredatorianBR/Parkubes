@@ -14,6 +14,7 @@ import {
 } from '../types';
 import { Character } from './Character';
 import { useControls } from '../hooks/useControls';
+import { useGameStore } from '../store/gameStore';
 import { generateCityLevel, findSpawnPos, getSpawnQuadrant } from '../utils/levelGen';
 import {
   BuildingDoorInfo,
@@ -136,6 +137,9 @@ const scratchOverviewCam = new THREE.OrthographicCamera();
 scratchOverviewCam.position.copy(IDLE_CAM_POS);
 scratchOverviewCam.lookAt(IDLE_CAM_TARGET);
 scratchOverviewCam.updateMatrixWorld(true);
+const IDLE_CAM_UP = new THREE.Vector3()
+  .setFromMatrixColumn(scratchOverviewCam.matrixWorld, 1)
+  .normalize();
 const scratchOverviewCorner = new THREE.Vector3();
 const scratchFollowTarget = new THREE.Vector3();
 const scratchOccHead = new THREE.Vector3();
@@ -321,6 +325,12 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
     const lastSpawnedKeyRef = useRef('');
     const prevCameraZoomRef = useRef(settings.cameraZoom);
     const overviewZoomRef = useRef(10);
+    const idleZoomRef = useRef(10);
+    const idleCamTargetRef = useRef(IDLE_CAM_TARGET.clone());
+    const idleCamPosRef = useRef(IDLE_CAM_POS.clone());
+    const menuMapFrame = useGameStore((state) => state.menuMapFrame);
+    const menuMapFrameRef = useRef(menuMapFrame);
+    menuMapFrameRef.current = menuMapFrame;
     const prepZoomAnimRef = useRef({
       active: false,
       elapsed: 0,
@@ -859,10 +869,13 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       (targetWidth: number, targetHeight: number): number | null => {
         const halfSize = settings.worldSize / 2;
         const maxH = 20;
+        const visualH = 10;
         let minX = Infinity;
         let maxX = -Infinity;
         let minY = Infinity;
         let maxY = -Infinity;
+        let visMinY = Infinity;
+        let visMaxY = -Infinity;
         const viewMatrix = scratchOverviewCam.matrixWorldInverse;
 
         for (let sx = -1; sx <= 1; sx += 2) {
@@ -875,17 +888,57 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
               if (scratchOverviewCorner.x > maxX) maxX = scratchOverviewCorner.x;
               if (scratchOverviewCorner.y < minY) minY = scratchOverviewCorner.y;
               if (scratchOverviewCorner.y > maxY) maxY = scratchOverviewCorner.y;
+
+              scratchOverviewCorner
+                .set(sx * halfSize, sy * visualH, sz * halfSize)
+                .applyMatrix4(viewMatrix);
+              if (scratchOverviewCorner.y < visMinY) visMinY = scratchOverviewCorner.y;
+              if (scratchOverviewCorner.y > visMaxY) visMaxY = scratchOverviewCorner.y;
             }
           }
         }
 
         const mapWidth3D = maxX - minX;
         const mapHeight3D = maxY - minY;
+        const visualMapHeight3D = visMaxY - visMinY;
+        const mapCenterViewY = (visMinY + visMaxY) / 2;
+
         if (targetWidth > 0 && targetHeight > 0 && mapWidth3D > 0 && mapHeight3D > 0) {
           const zoomX = targetWidth / mapWidth3D;
           const zoomY = targetHeight / mapHeight3D;
           const fitZoom = Math.min(zoomX, zoomY) * 0.9;
           overviewZoomRef.current = fitZoom;
+
+          const frame = menuMapFrameRef.current;
+          if (frame && frame.isStacked && frame.bottomPx > frame.topPx + 40 && visualMapHeight3D > 0) {
+            const gapPx = frame.bottomPx - frame.topPx;
+            const desiredScreenY = THREE.MathUtils.clamp(
+              (frame.topPx + frame.bottomPx) / 2,
+              targetHeight * 0.2,
+              targetHeight * 0.8,
+            );
+            const effectiveGapHeight = Math.max(gapPx * 1.04, targetHeight * 0.56);
+            const idleZoomY = (effectiveGapHeight / visualMapHeight3D) * 0.92;
+            const idleZoom = Math.min(zoomX * 0.9, idleZoomY, fitZoom);
+            const targetShiftViewY = mapCenterViewY - (targetHeight / 2 - desiredScreenY) / idleZoom;
+
+            idleZoomRef.current = idleZoom;
+            idleCamTargetRef.current
+              .copy(IDLE_CAM_TARGET)
+              .addScaledVector(IDLE_CAM_UP, targetShiftViewY);
+            idleCamPosRef.current
+              .copy(IDLE_CAM_POS)
+              .addScaledVector(IDLE_CAM_UP, targetShiftViewY);
+          } else {
+            idleZoomRef.current = fitZoom;
+            idleCamTargetRef.current
+              .copy(IDLE_CAM_TARGET)
+              .addScaledVector(IDLE_CAM_UP, mapCenterViewY);
+            idleCamPosRef.current
+              .copy(IDLE_CAM_POS)
+              .addScaledVector(IDLE_CAM_UP, mapCenterViewY);
+          }
+
           return fitZoom;
         }
         return null;
@@ -893,31 +946,42 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       [settings.worldSize],
     );
 
-    const fitCameraToMap = React.useCallback(() => {
-      if (!camera || !(camera instanceof THREE.OrthographicCamera)) return;
+    const fitCameraToMap = React.useCallback(
+      (forIdleMenu = false) => {
+        if (!camera || !(camera instanceof THREE.OrthographicCamera)) return;
 
-      camera.position.set(100, 100, 100);
-      camera.lookAt(0, 0, 0);
-      if (controls) {
-        const ctrl = controls as unknown as {
-          target: THREE.Vector3;
-          update: () => void;
-          reset?: () => void;
-        };
-        if (ctrl.reset) ctrl.reset();
-        if (ctrl.target) ctrl.target.set(0, 0, 0);
-        if (ctrl.update) ctrl.update();
-      }
-      camera.updateMatrixWorld(true);
+        const w = viewportSizeRef.current.width || camera.right - camera.left;
+        const h = viewportSizeRef.current.height || camera.top - camera.bottom;
+        const fitZoom = computeOverviewZoom(w, h);
 
-      const w = viewportSizeRef.current.width || camera.right - camera.left;
-      const h = viewportSizeRef.current.height || camera.top - camera.bottom;
-      const fitZoom = computeOverviewZoom(w, h);
-      if (fitZoom !== null) {
-        camera.zoom = fitZoom;
-        camera.updateProjectionMatrix();
-      }
-    }, [camera, controls, computeOverviewZoom]);
+        const targetPos = forIdleMenu ? idleCamPosRef.current : IDLE_CAM_POS;
+        const targetLook = forIdleMenu ? idleCamTargetRef.current : IDLE_CAM_TARGET;
+
+        if (controls) {
+          const ctrl = controls as unknown as {
+            target: THREE.Vector3;
+            update: () => void;
+            reset?: () => void;
+          };
+          if (ctrl.reset) ctrl.reset();
+          camera.position.copy(targetPos);
+          if (ctrl.target) ctrl.target.copy(targetLook);
+          camera.lookAt(targetLook);
+          if (ctrl.update) ctrl.update();
+        } else {
+          camera.position.copy(targetPos);
+          camera.lookAt(targetLook);
+        }
+        camera.updateMatrixWorld(true);
+
+        const targetZoom = forIdleMenu ? idleZoomRef.current : fitZoom;
+        if (targetZoom !== null) {
+          camera.zoom = targetZoom;
+          camera.updateProjectionMatrix();
+        }
+      },
+      [camera, controls, computeOverviewZoom],
+    );
 
     // Apply DevTools cameraZoom slider whenever user adjusts it
     useEffect(() => {
@@ -1108,7 +1172,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       computeOverviewZoom(size.width, size.height);
 
       if (status === GameStatus.IDLE || (!settings.cameraFollow && status === GameStatus.PREP)) {
-        fitCameraToMap();
+        fitCameraToMap(status === GameStatus.IDLE);
       } else if (prepZoomAnimRef.current.active) {
         prepZoomAnimRef.current.startZoom = overviewZoomRef.current;
       } else if (
@@ -1131,6 +1195,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       freeCamera,
       status,
       mapData,
+      menuMapFrame,
       fitCameraToMap,
       computeOverviewZoom,
       camera,
@@ -1195,14 +1260,14 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       const dt = Math.min(delta, 0.1);
       sharedWindowTimeUniform.value = state.clock.elapsedTime;
 
-      // On the main menu (IDLE), only glide the overview camera and clear occluded buildings
+      // On the main menu (IDLE), glide the overview camera centered between title and bottom dock
       if (status === GameStatus.IDLE) {
         if (occludedBuildingIdsRef.current.size > 0) {
           occludedBuildingIdsRef.current.clear();
         }
-        camera.position.lerp(IDLE_CAM_POS, Math.min(1, dt * 2));
+        camera.position.lerp(idleCamPosRef.current, Math.min(1, dt * 3.5));
         if (camera instanceof THREE.OrthographicCamera) {
-          const targetZoom = overviewZoomRef.current;
+          const targetZoom = idleZoomRef.current;
           if (Math.abs(camera.zoom - targetZoom) > 0.01) {
             camera.zoom = THREE.MathUtils.lerp(camera.zoom, targetZoom, Math.min(1, dt * 4));
             camera.updateProjectionMatrix();
@@ -1211,7 +1276,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         if (controls) {
           const ctrl = controls as unknown as { target: THREE.Vector3; update: () => void } | null;
           if (ctrl) {
-            ctrl.target.lerp(IDLE_CAM_TARGET, Math.min(1, dt * 5));
+            ctrl.target.lerp(idleCamTargetRef.current, Math.min(1, dt * 5));
             ctrl.update();
           }
         }

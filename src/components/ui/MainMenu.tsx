@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { GameStatus, GameState, GameSettings, GameMode } from '../../types';
 import { MAP_PRESETS, MapPreset } from '../../utils/mapPresets';
 import {
@@ -11,6 +11,7 @@ import { FinalScoreboard } from './FinalScoreboard';
 import { TutorialModal } from './TutorialModal';
 import { soundEffects } from '../../utils/soundEffects';
 import { useViewport } from '../../hooks/useViewport';
+import { useGameStore } from '../../store/gameStore';
 
 interface MainMenuProps {
   gameState: GameState;
@@ -158,6 +159,9 @@ export const MainMenu: React.FC<MainMenuProps> = React.memo(
 
     const [showSettingsModal, setShowSettingsModal] = useState(false);
     const [showTutorialModal, setShowTutorialModal] = useState(false);
+    const heroCrestRef = useRef<HTMLDivElement | null>(null);
+    const lobbyDockRef = useRef<HTMLDivElement | null>(null);
+    const setMenuMapFrame = useGameStore((state) => state.setMenuMapFrame);
 
     useEffect(() => {
       if (gameState.status !== GameStatus.IDLE) {
@@ -165,6 +169,57 @@ export const MainMenu: React.FC<MainMenuProps> = React.memo(
         setShowTutorialModal(false);
       }
     }, [gameState.status]);
+
+    useLayoutEffect(() => {
+      if (gameState.status !== GameStatus.IDLE || isFullReplayOpen) {
+        setMenuMapFrame(null);
+        return;
+      }
+
+      if (isCompactLandscape) {
+        setMenuMapFrame({ topPx: 0, bottomPx: viewport.height, isStacked: false });
+        return;
+      }
+
+      const measure = () => {
+        const heroEl = heroCrestRef.current;
+        const dockEl = lobbyDockRef.current;
+        if (!heroEl || !dockEl) return;
+        const heroRect = heroEl.getBoundingClientRect();
+        const dockRect = dockEl.getBoundingClientRect();
+        if (heroRect.height <= 0 || dockRect.height <= 0) return;
+        setMenuMapFrame({
+          topPx: heroRect.bottom,
+          bottomPx: dockRect.top,
+          isStacked: true,
+        });
+      };
+
+      measure();
+      const rafId = window.requestAnimationFrame(measure);
+      window.addEventListener('resize', measure);
+
+      let observer: ResizeObserver | null = null;
+      if (typeof ResizeObserver !== 'undefined') {
+        observer = new ResizeObserver(measure);
+        if (heroCrestRef.current) observer.observe(heroCrestRef.current);
+        if (lobbyDockRef.current) observer.observe(lobbyDockRef.current);
+      }
+
+      return () => {
+        window.cancelAnimationFrame(rafId);
+        window.removeEventListener('resize', measure);
+        observer?.disconnect();
+      };
+    }, [
+      gameState.status,
+      isFullReplayOpen,
+      isCompactLandscape,
+      isShortPortrait,
+      viewport.width,
+      viewport.height,
+      setMenuMapFrame,
+    ]);
 
     if (
       isFullReplayOpen ||
@@ -213,28 +268,32 @@ export const MainMenu: React.FC<MainMenuProps> = React.memo(
 
     const heroCrest = (
       <div
+        ref={heroCrestRef}
         className={`flex flex-col items-center select-none ${
           isCompactUi ? 'pt-0' : 'pt-1 sm:pt-2'
-        } game-float`}
+        }`}
       >
-        <VoxelCrestLogo compact={isCompactUi} />
-        <h1
-          className={`pixel-font ${
-            isCompactLandscape || isShortPortrait ? 'text-4xl' : 'text-5xl sm:text-6xl'
-          } leading-none tracking-wide game-title-3d -mt-1`}
-        >
-          PARKUBES
-        </h1>
-        <div
-          className={`${isCompactUi ? 'mt-1.5 text-[10px]' : 'mt-2 text-[11px] sm:text-xs'} px-3 py-0.5 rounded-full bg-[#0a1222]/80 border-2 border-[#0a1222] shadow-[0_3px_0_#0a1222] game-ui font-semibold tracking-wider text-[#b7c8e6]`}
-        >
-          PARKOUR E ESCONDE-ESCONDE
+        <div className="flex flex-col items-center game-float">
+          <VoxelCrestLogo compact={isCompactUi} />
+          <h1
+            className={`pixel-font ${
+              isCompactLandscape || isShortPortrait ? 'text-4xl' : 'text-5xl sm:text-6xl'
+            } leading-none tracking-wide game-title-3d -mt-1`}
+          >
+            PARKUBES
+          </h1>
+          <div
+            className={`${isCompactUi ? 'mt-1.5 text-[10px]' : 'mt-2 text-[11px] sm:text-xs'} px-3 py-0.5 rounded-full bg-[#0a1222]/80 border-2 border-[#0a1222] shadow-[0_3px_0_#0a1222] game-ui font-semibold tracking-wider text-[#b7c8e6]`}
+          >
+            PARKOUR E ESCONDE-ESCONDE
+          </div>
         </div>
       </div>
     );
 
     const lobbyDockPanel = (
       <div
+        ref={lobbyDockRef}
         className={`game-panel w-full ${
           isCompactLandscape || isShortPortrait ? 'p-2.5 gap-2' : 'p-3 sm:p-4 gap-3'
         } flex flex-col`}
@@ -428,7 +487,7 @@ export const MainMenu: React.FC<MainMenuProps> = React.memo(
                 className={`max-w-md w-full flex flex-col items-center my-auto ${
                   isShortPortrait
                     ? 'gap-2.5 py-0.5'
-                    : 'justify-between min-h-[min(100%,600px)] gap-4 py-1 sm:py-3'
+                    : 'justify-between min-h-full gap-4 py-1 sm:py-2'
                 }`}
               >
                 {heroCrest}
