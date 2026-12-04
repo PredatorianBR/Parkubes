@@ -91,7 +91,7 @@ export const HUD: React.FC<HUDProps> = React.memo(
         {/* HUD ARCADIZADO DURANTE A PARTIDA (PLAYING) */}
         {status === GameStatus.PLAYING && (
           <>
-            <div className="absolute top-2 left-2 right-[92px] sm:top-3.5 sm:left-3.5 sm:right-28 flex items-center gap-1.5 sm:gap-2 pointer-events-none z-20">
+            <div className="absolute top-2 left-2 right-[132px] sm:top-3.5 sm:left-3.5 sm:right-36 flex items-center gap-1.5 sm:gap-2 pointer-events-none z-20">
               <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
                 {togglePause && (
                   <button
@@ -394,7 +394,7 @@ export const HUD: React.FC<HUDProps> = React.memo(
               className={`fixed z-30 pointer-events-none transition-all duration-500 ease-out ${
                 isPrepIntro
                   ? 'top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[90vw] max-w-md flex flex-col items-center text-center'
-                  : 'top-2 left-2 sm:top-3.5 sm:left-3.5 translate-x-0 translate-y-0 max-w-[calc(100vw-100px)] flex items-center gap-1.5 sm:gap-2'
+                  : 'top-2 left-2 sm:top-3.5 sm:left-3.5 translate-x-0 translate-y-0 max-w-[calc(100vw-140px)] flex items-center gap-1.5 sm:gap-2'
               }`}
             >
               {isPrepIntro ? (

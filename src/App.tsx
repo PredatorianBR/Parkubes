@@ -20,6 +20,14 @@ import {
 } from './utils/mapPresets';
 import { soundEffects } from './utils/soundEffects';
 import {
+  exitFullscreenSafe,
+  hasUserExitedFullscreen,
+  isFullscreenActive,
+  isFullscreenSupported,
+  requestFullscreenSafe,
+  setUserExitedFullscreen,
+} from './utils/fullscreen';
+import {
   BASE_MAX_ROUNDS,
   advanceToNextRound,
   resolveRoundOutcome,
@@ -636,6 +644,56 @@ const GameLayout: React.FC<{
       }
     }, []);
 
+    const fullscreenSupported = useMemo(() => isFullscreenSupported(), []);
+    const [isFullscreen, setIsFullscreen] = useState<boolean>(() => isFullscreenActive());
+
+    useEffect(() => {
+      if (!fullscreenSupported) return;
+      const syncFs = () => setIsFullscreen(isFullscreenActive());
+      document.addEventListener('fullscreenchange', syncFs);
+      document.addEventListener('webkitfullscreenchange', syncFs);
+
+      const enterOnFirstGesture = () => {
+        window.removeEventListener('pointerdown', enterOnFirstGesture);
+        window.removeEventListener('keydown', enterOnFirstGesture);
+        if (!hasUserExitedFullscreen() && !isFullscreenActive()) {
+          void requestFullscreenSafe();
+        }
+      };
+
+      // Attempt immediate fullscreen if permitted, otherwise auto-enter on first user gesture
+      if (!hasUserExitedFullscreen() && !isFullscreenActive()) {
+        void requestFullscreenSafe().then((entered) => {
+          if (!entered && !hasUserExitedFullscreen()) {
+            window.addEventListener('pointerdown', enterOnFirstGesture, { passive: true });
+            window.addEventListener('keydown', enterOnFirstGesture, { passive: true });
+          }
+        });
+      }
+
+      return () => {
+        document.removeEventListener('fullscreenchange', syncFs);
+        document.removeEventListener('webkitfullscreenchange', syncFs);
+        window.removeEventListener('pointerdown', enterOnFirstGesture);
+        window.removeEventListener('keydown', enterOnFirstGesture);
+      };
+    }, [fullscreenSupported]);
+
+    const handleToggleFullscreen = useCallback(
+      (e: React.MouseEvent<HTMLButtonElement>) => {
+        e.currentTarget.blur();
+        soundEffects.playUi('toggle');
+        if (isFullscreenActive()) {
+          setUserExitedFullscreen(true);
+          void exitFullscreenSafe();
+        } else {
+          setUserExitedFullscreen(false);
+          void requestFullscreenSafe();
+        }
+      },
+      [],
+    );
+
     const [catchBanner, setCatchBanner] = useState<{
       phase: 'none' | 'freeze' | 'rewind' | 'replay';
       playerWon: boolean;
@@ -779,6 +837,35 @@ const GameLayout: React.FC<{
           >
             {isMuted ? '🔇' : '🔊'}
           </button>
+          {fullscreenSupported && (
+            <button
+              type="button"
+              onClick={handleToggleFullscreen}
+              title={isFullscreen ? 'Sair da tela cheia' : 'Tela cheia'}
+              aria-label={isFullscreen ? 'Sair da tela cheia' : 'Tela cheia'}
+              className={`game-icon-btn px-2.5 py-1.5 text-xs font-bold flex items-center justify-center transition-all ${
+                isFullscreen
+                  ? 'bg-[#0284c7] text-white hover:bg-[#0ea5e9]'
+                  : 'bg-[#1f3358]/95 text-[#fffdf5] hover:bg-[#2a4575]'
+              }`}
+            >
+              {isFullscreen ? (
+                <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M8 3v3a2 2 0 0 1-2 2H3" />
+                  <path d="M21 8h-3a2 2 0 0 1-2-2V3" />
+                  <path d="M3 16h3a2 2 0 0 1 2 2v3" />
+                  <path d="M16 21v-3a2 2 0 0 1 2-2h3" />
+                </svg>
+              ) : (
+                <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M3 8V5a2 2 0 0 1 2-2h3" />
+                  <path d="M16 3h3a2 2 0 0 1 2 2v3" />
+                  <path d="M21 16v3a2 2 0 0 1-2 2h-3" />
+                  <path d="M8 21H5a2 2 0 0 1-2-2v-3" />
+                </svg>
+              )}
+            </button>
+          )}
           {showPerfMonitor && (
             <button
               type="button"
@@ -934,6 +1021,9 @@ const App: React.FC = () => {
   const prePauseStatusRef = useRef<GameStatus>(GameStatus.PLAYING);
 
   const startGame = useCallback(() => {
+    if (!hasUserExitedFullscreen() && !isFullscreenActive()) {
+      void requestFullscreenSafe();
+    }
     setRoundSessionId((id) => id + 1);
     setGameState((prev) => ({
       ...prev,
@@ -952,6 +1042,9 @@ const App: React.FC = () => {
   }, []);
 
   const playAgain = useCallback(() => {
+    if (!hasUserExitedFullscreen() && !isFullscreenActive()) {
+      void requestFullscreenSafe();
+    }
     setRoundSessionId((id) => id + 1);
     setGameState((prev) => ({
       ...prev,
