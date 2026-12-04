@@ -88,53 +88,52 @@ export const HUD: React.FC<HUDProps> = React.memo(
         {/* HUD ARCADIZADO DURANTE A PARTIDA (PLAYING) */}
         {status === GameStatus.PLAYING && (
           <>
-            <div className="absolute top-2 left-2 sm:top-3.5 sm:left-3.5 flex items-center gap-2 pointer-events-none z-20">
-              {togglePause && (
-                <button
-                  type="button"
-                  data-no-tap-jump="true"
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    togglePause();
-                  }}
-                  title="Pausar"
-                  className="pointer-events-auto game-icon-btn bg-[#1f3358]/95 hover:bg-[#2a4575] text-xs sm:text-sm px-2.5 py-1.5 flex items-center justify-center text-white"
-                >
-                  ⏸️
-                </button>
-              )}
+            <div className="absolute top-2 left-2 right-[92px] sm:top-3.5 sm:left-3.5 sm:right-28 flex items-center gap-1.5 sm:gap-2 pointer-events-none z-20">
+              <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                {togglePause && (
+                  <button
+                    type="button"
+                    data-no-tap-jump="true"
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      togglePause();
+                    }}
+                    title="Pausar"
+                    className="pointer-events-auto game-icon-btn bg-[#1f3358]/95 hover:bg-[#2a4575] text-xs sm:text-sm px-2 py-1 sm:px-2.5 sm:py-1.5 flex items-center justify-center text-white"
+                  >
+                    ⏸️
+                  </button>
+                )}
+                {mode === GameMode.HIDE_AND_SEEK && (
+                  <div
+                    data-no-tap-jump="true"
+                    className={`pointer-events-auto game-hud-pill px-2 py-1 sm:px-3 flex items-center gap-1 sm:gap-2 game-ui text-xs sm:text-base font-bold ${
+                      timer <= 5 && !freezeTimer ? 'game-urgent-shake border-[#fb7185]' : ''
+                    }`}
+                  >
+                    <span className="text-xs sm:text-base leading-none">⏱️</span>
+                    <span
+                      className={`leading-none ${
+                        timer <= 5 && !freezeTimer ? 'text-[#fb7185]' : 'text-[#4ade80]'
+                      }`}
+                    >
+                      {freezeTimer ? '∞' : `${timer}s`}
+                    </span>
+                    {isOvertimeRound && (
+                      <span className="pixel-font text-[#ffd84d] text-[10px] sm:text-xs border-l-2 border-[#0a1222] pl-1.5 sm:pl-2">
+                        ⚡ {match.currentRound}/{match.maxRounds}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* TOP FLAG TRACKER (ONLY FLAG ICONS, ZERO OVERLAP WITH TIMER) */}
               {mode === GameMode.HIDE_AND_SEEK && (
                 <div
                   data-no-tap-jump="true"
-                  className={`pointer-events-auto game-hud-pill px-3 py-1 flex items-center gap-2 game-ui text-sm sm:text-base font-bold ${
-                    timer <= 5 && !freezeTimer ? 'game-urgent-shake border-[#fb7185]' : ''
-                  }`}
-                >
-                  <span className="text-sm sm:text-base leading-none">⏱️</span>
-                  <span
-                    className={`leading-none ${
-                      timer <= 5 && !freezeTimer ? 'text-[#fb7185]' : 'text-[#4ade80]'
-                    }`}
-                  >
-                    {freezeTimer ? '∞' : `${timer}s`}
-                  </span>
-                  {isOvertimeRound && (
-                    <span className="pixel-font text-[#ffd84d] text-[10px] sm:text-xs border-l-2 border-[#0a1222] pl-2">
-                      ⚡ {match.currentRound}/{match.maxRounds}
-                    </span>
-                  )}
-                </div>
-              )}
-            </div>
-
-            {/* TOP-CENTER FLAG TRACKER (ALWAYS VISIBLE FOR BOTH SEEKER & HIDER) */}
-            {mode === GameMode.HIDE_AND_SEEK && (
-              <div
-                data-no-tap-jump="true"
-                className="absolute top-2 sm:top-3 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1.5 pointer-events-none select-none"
-              >
-                <div
-                  className={`game-hud-pill flex items-center gap-2 px-3 py-1 sm:px-4 sm:py-1.5 transition-all duration-200 ${
+                  aria-label={`Bandeiras: ${flagsCollected} de ${flagsRequired}`}
+                  className={`ml-auto mr-auto sm:ml-0 sm:mr-0 sm:fixed sm:top-3 sm:left-1/2 sm:-translate-x-1/2 game-hud-pill flex items-center gap-1 sm:gap-1.5 px-2 py-1 sm:px-3 sm:py-1.5 select-none transition-all duration-200 ${
                     isLastFlagUrgent
                       ? isPlayerSeeker
                         ? 'border-[#fb7185] shadow-[0_4px_0_#881337,0_0_22px_rgba(251,113,133,0.75)]'
@@ -144,41 +143,32 @@ export const HUD: React.FC<HUDProps> = React.memo(
                         : ''
                   }`}
                 >
-                  <div className="flex items-center gap-1.5">
-                    {Array.from({ length: flagsRequired }, (_, idx) => {
-                      const isCollected = idx < flagsCollected;
-                      return (
-                        <span
-                          key={idx}
-                          className={`inline-flex items-center justify-center w-6 h-6 sm:w-7 sm:h-7 rounded-lg text-xs sm:text-sm border-2 border-[#0a1222] transition-all duration-200 ${
-                            isCollected
-                              ? isLastFlagUrgent && isPlayerSeeker
-                                ? 'bg-[#e11d48] shadow-[0_2px_0_#881337] scale-105'
-                                : 'bg-[#0284c7] shadow-[0_2px_0_#075985] scale-105'
-                              : isLastFlagUrgent
-                                ? 'bg-[#e11d48]/30 animate-pulse'
-                                : 'bg-[#0a1222]/60 opacity-45'
-                          }`}
-                        >
-                          🚩
-                        </span>
-                      );
-                    })}
-                  </div>
-                  <span
-                    className={`pixel-font text-xs sm:text-sm ${
-                      isLastFlagUrgent
-                        ? isPlayerSeeker
-                          ? 'text-[#fb7185]'
-                          : 'text-[#ffd84d]'
-                        : 'text-[#56ccf2]'
-                    }`}
-                  >
-                    {flagsCollected}/{flagsRequired}
-                  </span>
+                  {Array.from({ length: flagsRequired }, (_, idx) => {
+                    const isCollected = idx < flagsCollected;
+                    return (
+                      <span
+                        key={idx}
+                        className={`inline-flex items-center justify-center w-5 h-5 sm:w-7 sm:h-7 rounded-md sm:rounded-lg text-[11px] sm:text-sm border-2 border-[#0a1222] transition-all duration-200 ${
+                          isCollected
+                            ? isLastFlagUrgent && isPlayerSeeker
+                              ? 'bg-[#e11d48] shadow-[0_2px_0_#881337] scale-105'
+                              : 'bg-[#0284c7] shadow-[0_2px_0_#075985] scale-105'
+                            : isLastFlagUrgent
+                              ? 'bg-[#e11d48]/30 animate-pulse'
+                              : 'bg-[#0a1222]/60 opacity-45'
+                        }`}
+                      >
+                        🚩
+                      </span>
+                    );
+                  })}
                 </div>
+              )}
+            </div>
 
-                {/* URGENT LAST-FLAG WARNING */}
+            {/* FLAG WARNINGS & PICKUP TOASTS BELOW TOP HUD */}
+            {mode === GameMode.HIDE_AND_SEEK && (isLastFlagUrgent || flagToast) && (
+              <div className="absolute top-12 sm:top-14 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1.5 pointer-events-none select-none">
                 {isLastFlagUrgent && (
                   <div
                     className={`game-ribbon px-3 py-0.5 pixel-font text-[10px] sm:text-xs tracking-wider whitespace-nowrap animate-pulse ${
@@ -191,7 +181,6 @@ export const HUD: React.FC<HUDProps> = React.memo(
                   </div>
                 )}
 
-                {/* FLAG COLLECTED POPUP TOAST */}
                 {flagToast && (
                   <div
                     key={flagToast.id}
