@@ -5,6 +5,9 @@ import {
   SpatialHashGrid,
   EntityPhysicsState,
   PhysicsInput,
+  STAMINA_EXHAUSTION_RECOVERY_THRESHOLD,
+  STAMINA_EXHAUSTION_THRESHOLD,
+  STAMINA_MAX,
 } from './physics';
 import { LadderState } from '../types';
 
@@ -37,7 +40,7 @@ const scratchState: EntityPhysicsState = {
   isGrounded: false,
   isCharging: false,
   isRolling: false,
-  stamina: 100,
+  stamina: STAMINA_MAX,
   stunned: false,
   stumbleTimer: 0,
   stumbleVel: new THREE.Vector3(),
@@ -191,8 +194,8 @@ export const updatePlayerPhysics = (
         if (keys.current['a'] || keys.current['arrowleft']) inputDir.sub(camRightScratch);
       }
 
-      if (inputDir.lengthSq() > 1) {
-        // Clamp magnitude to 1.0 for analog (so diagonal isn't faster, but partial push is slower)
+      if ((!aiInput && isAnalogRunning && inputDir.lengthSq() > 1e-6) || inputDir.lengthSq() > 1) {
+        // Clamp magnitude to 1.0 (and ensure sprinting beyond 0.9 analog threshold runs at full sprint speed)
         inputDir.normalize();
       }
     }
@@ -238,40 +241,17 @@ export const updatePlayerPhysics = (
 
   const canCoyoteJump = coyoteRemaining > 0 && velocity.y <= 0.5;
   let performJump = false;
-  let isVisualPreJumping = false;
 
-  // --- PRE-JUMP LOGIC ---
-  if (aiInput) {
-    // AI jumps immediately when requesting jump on ground/ledge without 50ms pre-jump delay
-    if (
-      justPressedJump &&
-      (isGrounded.current || canCoyoteJump) &&
-      !stunned &&
-      rollTimer.current <= 0
-    ) {
-      performJump = true;
-      jumpDelayTimer.current = 0;
-    }
-  } else {
-    if (
-      justPressedJump &&
-      (isGrounded.current || canCoyoteJump) &&
-      jumpDelayTimer.current <= 0 &&
-      !stunned &&
-      rollTimer.current <= 0
-    ) {
-      jumpDelayTimer.current = 0.05;
-    }
-
-    if (jumpDelayTimer.current > 0) {
-      isVisualPreJumping = true;
-      jumpDelayTimer.current -= dt;
-      if (jumpDelayTimer.current <= 0) {
-        performJump = true;
-        jumpDelayTimer.current = 0;
-      }
-    }
+  // --- PRE-JUMP LOGIC (Unified immediate jump for player and AI) ---
+  if (
+    justPressedJump &&
+    (isGrounded.current || canCoyoteJump) &&
+    !stunned &&
+    rollTimer.current <= 0
+  ) {
+    performJump = true;
   }
+  jumpDelayTimer.current = 0;
 
   // --- TIMERS ---
   if (rollTimer.current > 0) {
@@ -349,9 +329,9 @@ export const updatePlayerPhysics = (
   scratchInput.world.riverFlow = riverFlow;
 
   // Exhaustion hysteresis: when stamina hits 0, disable sprint until it regenerates to 15%
-  if (stamina.current <= 0.1) {
+  if (stamina.current <= STAMINA_EXHAUSTION_THRESHOLD) {
     exhaustedSprintRefs.add(pos);
-  } else if (stamina.current >= 15.0) {
+  } else if (stamina.current >= STAMINA_EXHAUSTION_RECOVERY_THRESHOLD) {
     exhaustedSprintRefs.delete(pos);
   }
   const isSprintExhausted = exhaustedSprintRefs.has(pos);
@@ -362,7 +342,7 @@ export const updatePlayerPhysics = (
   // 4. Run Physics Engine
   const nextState = updateEntityPhysics(scratchState, scratchInput);
   inWaterStates.set(pos, !!nextState.isInWater);
-  if (nextState.stamina <= 0.1) {
+  if (nextState.stamina <= STAMINA_EXHAUSTION_THRESHOLD) {
     exhaustedSprintRefs.add(pos);
   }
 
@@ -435,9 +415,9 @@ export const updatePlayerPhysics = (
     isRunning:
       scratchActions.run &&
       inputDir.lengthSq() > 0 &&
-      stamina.current > 0.1 &&
+      stamina.current > STAMINA_EXHAUSTION_THRESHOLD &&
       !exhaustedSprintRefs.has(pos),
-    isCharging: nextState.isCharging || isVisualPreJumping,
+    isCharging: nextState.isCharging,
     isRolling: nextState.isRolling,
     pMoving: inputDir.lengthSq() > 0,
     pDir: outDir.set(nextState.lastDir.x, 0, nextState.lastDir.y),

@@ -52,12 +52,15 @@ export const calculateMaxJumpDistance = (heightDiff: number, safetyFactor: numbe
 
 
 // Stamina Costs & Recovery
+export const STAMINA_MAX = 100.0;
 export const STAMINA_JUMP_COST = 15.0;
 export const STAMINA_RUN_COST = 20.0;
 export const STAMINA_CLIMB_COST = 25.0; // Wall climbing / mantling
 export const STAMINA_LADDER_CLIMB_COST = 10.0; // Climbing ladders (much lighter stamina drain)
 export const STAMINA_RECOVERY_IDLE = 25.0;
 export const STAMINA_RECOVERY_WALK = 5.0;
+export const STAMINA_EXHAUSTION_THRESHOLD = 0.1;
+export const STAMINA_EXHAUSTION_RECOVERY_THRESHOLD = 15.0;
 
 // Noise Levels
 export const NOISE_IDLE = 0;
@@ -792,6 +795,64 @@ export interface PhysicsInput {
   };
 }
 
+const isNearAnyLadderZone = (
+  px: number,
+  py: number,
+  pz: number,
+  onLadder: boolean,
+  alreadyOnLadder: boolean,
+  ladderMaxY: number,
+  ladderZones?: PhysicsInput['world']['ladderZones'],
+): boolean => {
+  if ((onLadder && py < ladderMaxY - 1.2) || (alreadyOnLadder && py < ladderMaxY - 1.2)) {
+    return true;
+  }
+  if (!ladderZones || ladderZones.length === 0) return false;
+  for (let i = 0; i < ladderZones.length; i++) {
+    const zone = ladderZones[i];
+    if (
+      px >= zone.minX - 1.5 &&
+      px <= zone.maxX + 1.5 &&
+      pz >= zone.minZ - 1.5 &&
+      pz <= zone.maxZ + 1.5 &&
+      py >= zone.minY - 1.0 &&
+      py < zone.maxY - 1.2
+    ) {
+      return true;
+    }
+  }
+  return false;
+};
+
+const canClimbFrontalWall = (
+  targetX: number,
+  targetZ: number,
+  posY: number,
+  radius: number,
+  isXAxis: boolean,
+  isWaterExit: boolean,
+  isNearLadderArea: boolean,
+  cGrid: SpatialHashGrid,
+  world: PhysicsInput['world'],
+): boolean => {
+  if (isWaterExit || isNearLadderArea) return false;
+  const wallTopHeightRaw = cGrid.getFrontalWallTop(targetX, targetZ, posY, radius, isXAxis);
+  if (wallTopHeightRaw === -Infinity) return false;
+  const wallTopHeight = Math.max(0, wallTopHeightRaw);
+  if (wallTopHeight <= posY + CLIMB_THRESHOLD || wallTopHeight > posY + PLAYER_HEIGHT + 2.5) {
+    return false;
+  }
+  const ceilingAtLedge = getCeilingHeight(
+    targetX,
+    targetZ,
+    wallTopHeight,
+    cGrid,
+    world.bGrid,
+    world.size,
+  );
+  return ceilingAtLedge === Infinity || ceilingAtLedge - wallTopHeight >= PLAYER_HEIGHT;
+};
+
 export const updateEntityPhysics = (
   current: EntityPhysicsState,
   input: PhysicsInput,
@@ -841,7 +902,7 @@ export const updateEntityPhysics = (
 
   // 1. Status Effects (Stun / Stumble)
   if (next.stunned) {
-    next.stamina = Math.min(100, next.stamina + STAMINA_RECOVERY_IDLE * dt);
+    next.stamina = Math.min(STAMINA_MAX, next.stamina + STAMINA_RECOVERY_IDLE * dt);
     const groundH = getTerrainHeight(
       next.pos.x,
       next.pos.z,
@@ -968,10 +1029,84 @@ export const updateEntityPhysics = (
 
   const alreadyOnLadder = current.isClimbing || current.isLadderHanging || current.isLadderSliding;
 
-  // Jump — suppress if player is grabbing a ladder (SPACE to grab instead of jump) or inside water
+  const expectedSprintFactor =
+    actions.run && next.stamina > 0 && !next.isCharging && !next.isRolling
+      ? 1.0 + 0.65 * Math.max(0, Math.min(1, next.stamina / STAMINA_MAX))
+      : 1.0;
+  const expectedGroundStep = stats.speed * MOVE_SPEED_BASE * expectedSprintFactor * dt;
+  const minProbeBound = -halfSize + PLAYER_RADIUS + 0.01;
+  const maxProbeBound = halfSize - PLAYER_RADIUS - 0.01;
+
+  // Suppress ground jump when pressing climb directly against a climbable wall (matches ladder behavior)
+  let suppressJumpForWallClimb = false;
+  if (
+    next.isGrounded &&
+    !next.isRolling &&
+    !isInWater &&
+    !onLadder &&
+    !alreadyOnLadder &&
+    actions.climb &&
+    next.stamina > 0 &&
+    moveDir.lengthSq() > 0.01
+  ) {
+    const nearLadder = isNearAnyLadderZone(
+      next.pos.x,
+      next.pos.y,
+      next.pos.z,
+      onLadder,
+      alreadyOnLadder,
+      ladderMaxY,
+      world.ladderZones,
+    );
+    if (!nearLadder) {
+      if (moveDir.x !== 0) {
+        const tx = next.pos.x + moveDir.x * expectedGroundStep;
+        if (
+          tx >= minProbeBound &&
+          tx <= maxProbeBound &&
+          next.pos.z >= minProbeBound &&
+          next.pos.z <= maxProbeBound &&
+          canClimbFrontalWall(tx, next.pos.z, next.pos.y, radius, true, false, false, cGrid, world)
+        ) {
+          suppressJumpForWallClimb = true;
+        }
+      }
+      if (!suppressJumpForWallClimb && moveDir.z !== 0) {
+        const tz = next.pos.z + moveDir.z * expectedGroundStep;
+        if (
+          next.pos.x >= minProbeBound &&
+          next.pos.x <= maxProbeBound &&
+          tz >= minProbeBound &&
+          tz <= maxProbeBound &&
+          canClimbFrontalWall(
+            next.pos.x,
+            tz,
+            next.pos.y,
+            radius,
+            false,
+            false,
+            false,
+            cGrid,
+            world,
+          )
+        ) {
+          suppressJumpForWallClimb = true;
+        }
+      }
+    }
+  }
+
+  // Jump — suppress if grabbing a ladder or scaling a frontal wall from ground, or inside water
   const suppressJumpForLadder = onLadder && actions.grabLadder && !alreadyOnLadder;
   const canJumpSurface = next.isGrounded || (!!actions.allowCoyoteJump && next.vel.y <= 0.5);
-  if (actions.jump && canJumpSurface && !next.isRolling && !suppressJumpForLadder && !isInWater) {
+  if (
+    actions.jump &&
+    canJumpSurface &&
+    !next.isRolling &&
+    !suppressJumpForLadder &&
+    !suppressJumpForWallClimb &&
+    !isInWater
+  ) {
     if (next.pos.y + PLAYER_HEIGHT + 0.5 < ceilingH) {
       if (next.stamina >= STAMINA_JUMP_COST) {
         const jumpForce = JUMP_FORCE;
@@ -987,7 +1122,7 @@ export const updateEntityPhysics = (
         next.isGrounded = false;
         next.isCharging = false;
         next.noiseLevel = Math.max(next.noiseLevel, NOISE_JUMP);
-        next.stamina -= STAMINA_JUMP_COST;
+        next.stamina = Math.max(0, next.stamina - STAMINA_JUMP_COST);
       }
     }
   }
@@ -1107,7 +1242,7 @@ export const updateEntityPhysics = (
         next.isLadderSliding = false;
         next.isLadderMounting = false;
         next.isGrounded = false;
-        next.stamina = Math.min(100, next.stamina + STAMINA_RECOVERY_WALK * dt);
+        next.stamina = Math.min(STAMINA_MAX, next.stamina + STAMINA_RECOVERY_WALK * dt);
 
         const alignSpeed = Math.min(1.0, 8.0 * dt);
         next.pos.x += (railX - next.pos.x) * alignSpeed;
@@ -1167,25 +1302,26 @@ export const updateEntityPhysics = (
   }
 
   let isRunning = false;
+  let drainedGroundSprint = false;
+  let shouldRecoverStamina = false;
   const isMoving = currentMoveDir.lengthSq() > 0;
   const isLadderState = next.isClimbing || next.isLadderSliding || next.isLadderHanging;
 
-  // Running in water drains stamina but doesn't give much speed boost
+  // Running in water drains stamina but doesn't give much speed boost (actual stamina update is deferred until after wall-climb check)
   if (!isLadderState && !wasWallClimbing) {
     if (actions.run && next.stamina > 0 && isMoving && !next.isCharging && !next.isRolling) {
-      const staminaFactor = Math.max(0, Math.min(1, next.stamina / 100.0));
+      const staminaFactor = Math.max(0, Math.min(1, next.stamina / STAMINA_MAX));
       if (!next.isGrounded) {
         // Scale air sprint speed with stamina (100% -> 1.55x, 0% -> 1.05x) without extra stamina drain
         speed *= 1.05 + 0.5 * staminaFactor;
       } else {
         // Scale ground sprint speed with stamina: 100% -> 1.65x, 50% -> 1.325x, 0% -> 1.0x (fast walk, no sprint)
         speed *= 1.0 + 0.65 * staminaFactor;
-        next.stamina -= STAMINA_RUN_COST * dt;
+        drainedGroundSprint = true;
       }
       isRunning = true;
     } else {
-      const recoveryRate = isMoving ? STAMINA_RECOVERY_WALK : STAMINA_RECOVERY_IDLE;
-      next.stamina = Math.min(100, next.stamina + recoveryRate * dt);
+      shouldRecoverStamina = true;
     }
   }
 
@@ -1261,53 +1397,32 @@ export const updateEntityPhysics = (
         heightDiff = wallTopHeight - next.pos.y;
       }
 
-      let isNearLadderArea =
-        (onLadder && next.pos.y < ladderMaxY - 1.2) ||
-        (alreadyOnLadder && next.pos.y < ladderMaxY - 1.2);
-      if (!isNearLadderArea && world.ladderZones && world.ladderZones.length > 0) {
-        const px = next.pos.x;
-        const py = next.pos.y;
-        const pz = next.pos.z;
-        for (let i = 0; i < world.ladderZones.length; i++) {
-          const zone = world.ladderZones[i];
-          if (
-            px >= zone.minX - 1.5 &&
-            px <= zone.maxX + 1.5 &&
-            pz >= zone.minZ - 1.5 &&
-            pz <= zone.maxZ + 1.5 &&
-            py >= zone.minY - 1.0 &&
-            py < zone.maxY - 1.2
-          ) {
-            isNearLadderArea = true;
-            break;
-          }
-        }
-      }
+      const isNearLadderArea = isNearAnyLadderZone(
+        next.pos.x,
+        next.pos.y,
+        next.pos.z,
+        onLadder,
+        alreadyOnLadder,
+        ladderMaxY,
+        world.ladderZones,
+      );
 
-      let climbingLedge = false;
       // Se o muro for alto o suficiente para bloquear, mas o topo estiver abaixo da cabeça do jogador (pos.y + PLAYER_HEIGHT)
       // Cancela a escalada de borda se o jogador estiver em uma escada ou área de escada (!isNearLadderArea) ou sem stamina
-      if (
-        isBlockedBy3DWall &&
-        wallTopHeight > next.pos.y + CLIMB_THRESHOLD &&
-        wallTopHeight <= next.pos.y + PLAYER_HEIGHT + 2.5 &&
-        !isWaterExit &&
-        !isNearLadderArea &&
+      const climbingLedge =
         actions.climb &&
-        next.stamina > 0
-      ) {
-        const ceilingAtLedge = getCeilingHeight(
+        next.stamina > 0 &&
+        canClimbFrontalWall(
           targetX,
           targetZ,
-          wallTopHeight,
+          next.pos.y,
+          radius,
+          isXAxis,
+          isWaterExit,
+          isNearLadderArea,
           cGrid,
-          world.bGrid,
-          world.size,
+          world,
         );
-        if (ceilingAtLedge === Infinity || ceilingAtLedge - wallTopHeight >= PLAYER_HEIGHT) {
-          climbingLedge = true;
-        }
-      }
 
       if (climbingLedge) {
         next.vel.y = Math.max(next.vel.y, CLIMB_SPEED);
@@ -1402,6 +1517,17 @@ export const updateEntityPhysics = (
         next.vel.y = Math.max(next.vel.y, 8.0);
         next.isGrounded = false;
       }
+    }
+  }
+
+  // Apply sprint drain or idle/walk stamina recovery ONLY on non-ladder, non-wall-climbing frames
+  // so frame 1 of wall-climbing never double-dips sprint cost or adds walk recovery.
+  if (!isLadderState && !wasWallClimbing && !next.isWallClimbing) {
+    if (drainedGroundSprint) {
+      next.stamina = Math.max(0, next.stamina - STAMINA_RUN_COST * dt);
+    } else if (shouldRecoverStamina) {
+      const recoveryRate = isMoving ? STAMINA_RECOVERY_WALK : STAMINA_RECOVERY_IDLE;
+      next.stamina = Math.min(STAMINA_MAX, next.stamina + recoveryRate * dt);
     }
   }
 

@@ -8,8 +8,11 @@ import {
   PLAYER_RADIUS,
   SpatialHashGrid,
   STAMINA_CLIMB_COST,
+  STAMINA_EXHAUSTION_RECOVERY_THRESHOLD,
+  STAMINA_EXHAUSTION_THRESHOLD,
   STAMINA_JUMP_COST,
   STAMINA_LADDER_CLIMB_COST,
+  STAMINA_MAX,
   checkLineOfSight,
   getTerrainHeight,
   isPositionBlocked,
@@ -240,7 +243,8 @@ function getExplorationWaypoint(
   graph: NavigationGraph,
   minDist: number = 10.0,
 ): THREE.Vector3 {
-  const nodesArray = graph.nodesArray.length > 0 ? graph.nodesArray : Array.from(graph.nodes.values());
+  const nodesArray =
+    graph.nodesArray.length > 0 ? graph.nodesArray : Array.from(graph.nodes.values());
   if (nodesArray.length === 0) return new THREE.Vector3(0, 0, 0);
 
   const minDistSq = minDist * minDist;
@@ -304,7 +308,8 @@ export function getRandomWaypoint(
     return new THREE.Vector3(0, 0, 0);
   }
 
-  const nodesArray = graph.nodesArray.length > 0 ? graph.nodesArray : Array.from(graph.nodes.values());
+  const nodesArray =
+    graph.nodesArray.length > 0 ? graph.nodesArray : Array.from(graph.nodes.values());
   const minDistSq = minDist * minDist;
   let chosen: NavNode | null = null;
   let validCount = 0;
@@ -427,7 +432,11 @@ export function buildWaypointsFromNavPath(
     const edgeType: EdgeType = prevNode
       ? (n.edgeType ??
         rawEdgeType ??
-        (diffY < -1.0 ? 'drop' : diffY > CLIMB_THRESHOLD && diffY <= MAX_SCALABLE_HEIGHT ? 'climb' : 'walk'))
+        (diffY < -1.0
+          ? 'drop'
+          : diffY > CLIMB_THRESHOLD && diffY <= MAX_SCALABLE_HEIGHT
+            ? 'climb'
+            : 'walk'))
       : 'walk';
     return { id: n.id, x: n.x, y: n.y, z: n.z, edgeType, isCorner: n.isCorner };
   });
@@ -459,9 +468,7 @@ function castWhisker(
     const pz = pos.z + dirZ * dist;
 
     const outOfBounds = px < -bound || px > bound || pz < -bound || pz > bound;
-    const blocked =
-      outOfBounds ||
-      isPositionBlocked(px, pos.y + 0.15, pz, collisionGrid, probeRad);
+    const blocked = outOfBounds || isPositionBlocked(px, pos.y + 0.15, pz, collisionGrid, probeRad);
 
     let waterBlocked = false;
     if (!blocked && checkWater && pos.y >= -0.3 && pos.y <= 0.6) {
@@ -516,9 +523,39 @@ function updateWhiskerSensors(
   const sLen = ai.whiskerSideLen.current;
   const pos = ai.pos.current;
 
-  const center = castWhisker(pos, nx, nz, cLen, collisionGrid, worldSize, checkWater, wGrid, centerHitBuffer);
-  const left = castWhisker(pos, lx, lz, sLen, collisionGrid, worldSize, checkWater, wGrid, leftHitBuffer);
-  const right = castWhisker(pos, rx, rz, sLen, collisionGrid, worldSize, checkWater, wGrid, rightHitBuffer);
+  const center = castWhisker(
+    pos,
+    nx,
+    nz,
+    cLen,
+    collisionGrid,
+    worldSize,
+    checkWater,
+    wGrid,
+    centerHitBuffer,
+  );
+  const left = castWhisker(
+    pos,
+    lx,
+    lz,
+    sLen,
+    collisionGrid,
+    worldSize,
+    checkWater,
+    wGrid,
+    leftHitBuffer,
+  );
+  const right = castWhisker(
+    pos,
+    rx,
+    rz,
+    sLen,
+    collisionGrid,
+    worldSize,
+    checkWater,
+    wGrid,
+    rightHitBuffer,
+  );
 
   ai.whiskerCenterHit.current = center;
   ai.whiskerLeftHit.current = left;
@@ -661,10 +698,7 @@ export function resetAIStateForRound(
  * Main per-frame AI brain: perception, tactical target selection, A* pathing,
  * whisker obstacle avoidance, and parkour execution.
  */
-export function updateAIDecisionAndInput(
-  ai: AIContext,
-  params: AIUpdateParams,
-): AIFrameDecision {
+export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams): AIFrameDecision {
   const {
     dt,
     status,
@@ -690,8 +724,7 @@ export function updateAIDecisionAndInput(
 
   const isAISeeker = mode === GameMode.HIDE_AND_SEEK && currentRound % 2 !== 0;
   const aiIsFrozen = status === GameStatus.PREP && isAISeeker;
-  const aiCanMove =
-    (status === GameStatus.PLAYING || status === GameStatus.PREP) && !aiIsFrozen;
+  const aiCanMove = (status === GameStatus.PLAYING || status === GameStatus.PREP) && !aiIsFrozen;
 
   reusableAiInput.moveDir.set(0, 0, 0);
   reusableAiInput.jump = false;
@@ -812,7 +845,13 @@ export function updateAIDecisionAndInput(
             ai.path.current[0].z = targetPos.z;
           } else {
             ai.path.current = [
-              { id: 'direct_catch', x: targetPos.x, y: targetPos.y, z: targetPos.z, edgeType: 'walk' },
+              {
+                id: 'direct_catch',
+                x: targetPos.x,
+                y: targetPos.y,
+                z: targetPos.z,
+                edgeType: 'walk',
+              },
             ];
           }
           ai.pathIndex.current = 0;
@@ -825,7 +864,10 @@ export function updateAIDecisionAndInput(
             ai.ladderState.current.isLadderMounting ||
             ai.ladderState.current.isLadderHanging;
 
-          if (!isMidAction && (!ai.wasPursuingPlayer.current || ai.lastPathTarget.current.distanceTo(targetPos) > 2.8)) {
+          if (
+            !isMidAction &&
+            (!ai.wasPursuingPlayer.current || ai.lastPathTarget.current.distanceTo(targetPos) > 2.8)
+          ) {
             ai.pathRecalcTimer.current = 999;
           }
         }
@@ -851,7 +893,10 @@ export function updateAIDecisionAndInput(
           ai.ladderState.current.isLadderMounting ||
           ai.ladderState.current.isLadderHanging;
 
-        if (!isMidAction && (!ai.wasPursuingPlayer.current || ai.lastPathTarget.current.distanceTo(targetPos) > 2.5)) {
+        if (
+          !isMidAction &&
+          (!ai.wasPursuingPlayer.current || ai.lastPathTarget.current.distanceTo(targetPos) > 2.5)
+        ) {
           ai.path.current = [];
           ai.pathIndex.current = 0;
           ai.pathRecalcTimer.current = 999;
@@ -1008,22 +1053,25 @@ export function updateAIDecisionAndInput(
           ai.pos.current.y < 0.6 &&
           Boolean(
             wheatCells &&
-              navGraph &&
-              wheatCells.has(
-                worldToIndex(ai.pos.current.x, Math.floor(navGraph.worldSize / 2), navGraph.worldSize) *
-                  navGraph.worldSize +
-                  worldToIndex(
-                    ai.pos.current.z,
-                    Math.floor(navGraph.worldSize / 2),
-                    navGraph.worldSize,
-                  ),
-              ),
+            navGraph &&
+            wheatCells.has(
+              worldToIndex(
+                ai.pos.current.x,
+                Math.floor(navGraph.worldSize / 2),
+                navGraph.worldSize,
+              ) *
+                navGraph.worldSize +
+                worldToIndex(
+                  ai.pos.current.z,
+                  Math.floor(navGraph.worldSize / 2),
+                  navGraph.worldSize,
+                ),
+            ),
           );
         const aiHiddenInWheatNow =
           status === GameStatus.PLAYING && aiInWheatNow && ai.stillTimer.current >= 2.0;
 
-        const effectivePlayerSpeed =
-          playerSpeed ?? Math.hypot(playerVel.x, playerVel.z);
+        const effectivePlayerSpeed = playerSpeed ?? Math.hypot(playerVel.x, playerVel.z);
         const effectivePlayerIsRunning =
           playerIsRunning ?? effectivePlayerSpeed >= WHEAT_FAST_SPEED_THRESHOLD;
         const seekerWheatRevealDist = getWheatRevealDistance(
@@ -1080,7 +1128,8 @@ export function updateAIDecisionAndInput(
         playerMovingTowardsAi =
           (!aiHiddenInWheatNow || aiHasVisualContact || distToPlayer < 3.4) &&
           (aiHasHeardNoise || (status === GameStatus.PLAYING && distToPlayer < 9.0)) &&
-          (distToPlayer < 4.0 || (playerVel.length() > 0.4 && projectedDistToAi < distToPlayer - 0.35));
+          (distToPlayer < 4.0 ||
+            (playerVel.length() > 0.4 && projectedDistToAi < distToPlayer - 0.35));
 
         const isHiderMidClimb =
           !ai.isGrounded.current ||
@@ -1188,7 +1237,8 @@ export function updateAIDecisionAndInput(
           ai.fleeTimer.current = 0;
           if (!keepCurrentEscapeRoute) {
             // Do not dive into open wheat while actively watched at close range; break LOS behind cover first
-            const canUseWheatEscape = (!aiHasVisualContact || distToPlayer >= 16.0) && Math.random() < 0.35;
+            const canUseWheatEscape =
+              (!aiHasVisualContact || distToPlayer >= 16.0) && Math.random() < 0.35;
             const wheatSpot = canUseWheatEscape ? findSafeWheatSpot() : null;
             const bestSpot =
               wheatSpot ??
@@ -1407,7 +1457,9 @@ export function updateAIDecisionAndInput(
         }
       }
 
-      targetPos.copy(ai.hidingSpot.current.lengthSq() > 0.1 ? ai.hidingSpot.current : ai.pos.current);
+      targetPos.copy(
+        ai.hidingSpot.current.lengthSq() > 0.1 ? ai.hidingSpot.current : ai.pos.current,
+      );
     }
 
     ai.targetPosRef.current.copy(targetPos);
@@ -1662,7 +1714,9 @@ export function updateAIDecisionAndInput(
             computedPath[0].z - ai.pos.current.z,
           );
           const stepNode =
-            p0Dist > 0.65 && computedPath[1].edgeType !== 'walk' ? computedPath[0] : computedPath[1];
+            p0Dist > 0.65 && computedPath[1].edgeType !== 'walk'
+              ? computedPath[0]
+              : computedPath[1];
           const toStepX = stepNode.x - ai.pos.current.x;
           const toStepZ = stepNode.z - ai.pos.current.z;
           const toStepLen = Math.hypot(toStepX, toStepZ);
@@ -1829,7 +1883,12 @@ export function updateAIDecisionAndInput(
               if (p1.edgeType === 'walk' && Math.abs(ai.pos.current.y - p1.y) <= 0.5) {
                 if (
                   (proj > 0.05 || p0CloserToSeeker || p0BehindRelativeToP1) &&
-                  navGraph.isDirectWalkable(ai.pos.current, p1, collisionGrid, PLAYER_RADIUS - 0.04) &&
+                  navGraph.isDirectWalkable(
+                    ai.pos.current,
+                    p1,
+                    collisionGrid,
+                    PLAYER_RADIUS - 0.04,
+                  ) &&
                   (!avoidThreat ||
                     NavigationGraph.isSegmentSafeFromThreat(
                       ai.pos.current.x,
@@ -1886,7 +1945,8 @@ export function updateAIDecisionAndInput(
       const firstId = ai.path.current.length === 1 ? ai.path.current[0].id : undefined;
       const alreadyDirect =
         firstId === 'direct_catch' ||
-        (firstId === 'direct_dest' && ai.lastPathTarget.current.distanceToSquared(targetPos) < 0.04);
+        (firstId === 'direct_dest' &&
+          ai.lastPathTarget.current.distanceToSquared(targetPos) < 0.04);
       const isActivelyPursuing = aiHasVisualContact && isAISeeker;
       if (!alreadyDirect && (isActivelyPursuing || ai.pathRecalcTimer.current >= 0.25)) {
         if (!isActivelyPursuing) ai.pathRecalcTimer.current = 0;
@@ -1975,8 +2035,12 @@ export function updateAIDecisionAndInput(
       // Pre-steer jump/drop landing advance: avoid 1-frame backward nudge toward a landing node already reached
       while (ai.pathIndex.current < ai.path.current.length - 1 && ai.isGrounded.current) {
         const curLanding = ai.path.current[ai.pathIndex.current];
-        const prevLanding = ai.pathIndex.current > 0 ? ai.path.current[ai.pathIndex.current - 1] : null;
-        const curDistXZ = Math.hypot(ai.pos.current.x - curLanding.x, ai.pos.current.z - curLanding.z);
+        const prevLanding =
+          ai.pathIndex.current > 0 ? ai.path.current[ai.pathIndex.current - 1] : null;
+        const curDistXZ = Math.hypot(
+          ai.pos.current.x - curLanding.x,
+          ai.pos.current.z - curLanding.z,
+        );
         if (curLanding.edgeType === 'jump') {
           const distToPrev = prevLanding
             ? Math.hypot(ai.pos.current.x - prevLanding.x, ai.pos.current.z - prevLanding.z)
@@ -2145,7 +2209,13 @@ export function updateAIDecisionAndInput(
       }
 
       // Real-time Frontal Wall Collision Detection (clamped short of activeNode so corner turns don't probe behind the turn)
-      if (isNodeAccessible && ai.isGrounded.current && !isLadderNode && !isJumpNode && distXZ > 0.6) {
+      if (
+        isNodeAccessible &&
+        ai.isGrounded.current &&
+        !isLadderNode &&
+        !isJumpNode &&
+        distXZ > 0.6
+      ) {
         scratchDir.set(activeNode.x - ai.pos.current.x, 0, activeNode.z - ai.pos.current.z);
         if (scratchDir.lengthSq() > 0.01) {
           scratchDir.normalize();
@@ -2161,8 +2231,16 @@ export function updateAIDecisionAndInput(
           );
 
           if (isWallAhead) {
-            const clampedProbeX = THREE.MathUtils.clamp(probeX, -aiHalfSize + 0.1, aiHalfSize - 0.1);
-            const clampedProbeZ = THREE.MathUtils.clamp(probeZ, -aiHalfSize + 0.1, aiHalfSize - 0.1);
+            const clampedProbeX = THREE.MathUtils.clamp(
+              probeX,
+              -aiHalfSize + 0.1,
+              aiHalfSize - 0.1,
+            );
+            const clampedProbeZ = THREE.MathUtils.clamp(
+              probeZ,
+              -aiHalfSize + 0.1,
+              aiHalfSize - 0.1,
+            );
             const obstacleTopH = getTerrainHeight(
               clampedProbeX,
               clampedProbeZ,
@@ -2271,14 +2349,19 @@ export function updateAIDecisionAndInput(
           human.isRestingSprint = false;
         }
 
-        const conserveThreshold = totalUpcomingStaminaNeeded + (human.isRestingSprint ? 18.0 : 10.0);
+        const conserveThreshold =
+          totalUpcomingStaminaNeeded + (human.isRestingSprint ? 18.0 : 10.0);
         const shouldConserveStamina =
           totalUpcomingStaminaNeeded > 0 && ai.stamina.current < conserveThreshold;
         if (shouldConserveStamina) {
           human.isRestingSprint = true;
         }
         const isLowStamina = human.isRestingSprint || shouldConserveStamina;
-        ai.isExhausted.current = ai.stamina.current <= 5.0;
+        if (ai.stamina.current <= STAMINA_EXHAUSTION_THRESHOLD) {
+          ai.isExhausted.current = true;
+        } else if (ai.stamina.current >= STAMINA_EXHAUSTION_RECOVERY_THRESHOLD) {
+          ai.isExhausted.current = false;
+        }
 
         let useDirectSteering = false;
         let isTightCorridor = false;
@@ -2407,7 +2490,10 @@ export function updateAIDecisionAndInput(
                 28.0,
                 (remainingH / CLIMB_SPEED) * STAMINA_LADDER_CLIMB_COST + 6.0,
               );
-              if (ai.stamina.current <= 0 || (ai.stamina.current < 6.0 && !ai.isGrounded.current && !isNearTop)) {
+              if (
+                ai.stamina.current <= 0 ||
+                (ai.stamina.current < 6.0 && !ai.isGrounded.current && !isNearTop)
+              ) {
                 human.isRestingLadder = true;
               } else if (ai.stamina.current >= resumeLadderStamina || isNearTop) {
                 human.isRestingLadder = false;
@@ -2502,7 +2588,8 @@ export function updateAIDecisionAndInput(
           // Standard node movement (walk, jump, climb, drop)
           scratchDir.set(activeNode.x - ai.pos.current.x, 0, activeNode.z - ai.pos.current.z);
           const isWaterBankExit = isAiInOrOnWater && activeNode.y > -0.5 && activeNode.y <= 0.5;
-          const isDropping = activeNode.edgeType === 'drop' || activeNode.y < ai.pos.current.y - 1.2;
+          const isDropping =
+            activeNode.edgeType === 'drop' || activeNode.y < ai.pos.current.y - 1.2;
           const isScalableHeight =
             !isWaterBankExit &&
             !isAiInOrOnWater &&
@@ -2572,7 +2659,12 @@ export function updateAIDecisionAndInput(
               Math.abs(nextWalkNode.y - activeNode.y) <= 0.45 &&
               distXZ < 2.1 &&
               distXZ > 0.15 &&
-              navGraph.isDirectWalkable(ai.pos.current, nextWalkNode, collisionGrid, PLAYER_RADIUS) &&
+              navGraph.isDirectWalkable(
+                ai.pos.current,
+                nextWalkNode,
+                collisionGrid,
+                PLAYER_RADIUS,
+              ) &&
               (!avoidThreat ||
                 NavigationGraph.isSegmentSafeFromThreat(
                   ai.pos.current.x,
@@ -2646,8 +2738,12 @@ export function updateAIDecisionAndInput(
                 whiskers.center.dist < 1.3 &&
                 distXZ > 1.2
               ) {
-                const leftScore = whiskers.left ? whiskers.left.dist : ai.whiskerSideLen.current + 1.0;
-                const rightScore = whiskers.right ? whiskers.right.dist : ai.whiskerSideLen.current + 1.0;
+                const leftScore = whiskers.left
+                  ? whiskers.left.dist
+                  : ai.whiskerSideLen.current + 1.0;
+                const rightScore = whiskers.right
+                  ? whiskers.right.dist
+                  : ai.whiskerSideLen.current + 1.0;
                 rawSteerLateral += leftScore >= rightScore ? 0.5 : -0.5;
               }
 
@@ -2658,7 +2754,8 @@ export function updateAIDecisionAndInput(
 
               // 2. Micro-stuck lateral maneuver (0.75s - 1.6s)
               if (ai.stuckTimer.current > 0.75 && ai.lateralDetourTimer.current <= 0) {
-                const leftFree = !whiskers.left || (whiskers.right && whiskers.left.dist > whiskers.right.dist);
+                const leftFree =
+                  !whiskers.left || (whiskers.right && whiskers.left.dist > whiskers.right.dist);
                 const sideSign = leftFree ? 1 : -1;
                 ai.lateralDetourDir.current.set(perpX * sideSign, 0, perpZ * sideSign).normalize();
                 ai.lateralDetourTimer.current = 0.45;
@@ -2770,7 +2867,8 @@ export function updateAIDecisionAndInput(
             } else if (isAISeeker && aiHasVisualContact && distToPlayer < 5.5) {
               reusableAiInput.run = !ai.isExhausted.current;
             } else {
-              reusableAiInput.run = !shouldConserveStamina && !isLowStamina && !ai.isExhausted.current;
+              reusableAiInput.run =
+                !shouldConserveStamina && !isLowStamina && !ai.isExhausted.current;
             }
           } else if (isHiderInActiveThreat) {
             // Directly over a jump/drop landing node while fleeing: carry escape momentum forward
@@ -2789,7 +2887,10 @@ export function updateAIDecisionAndInput(
 
           if (isDropping) {
             reusableAiInput.run =
-              !shouldConserveStamina && !isLowStamina && !isHiderSneaking && (isUrgent || distXZ > 1.8);
+              !shouldConserveStamina &&
+              !isLowStamina &&
+              !isHiderSneaking &&
+              (isUrgent || distXZ > 1.8);
             reusableAiInput.moveDir.copy(scratchDir);
             reusableAiInput.climb = false;
             reusableAiInput.grabLadder = false;
@@ -3040,7 +3141,9 @@ export function updateAIDecisionAndInput(
                 isFinalWalkNode && distXZ < 1.8
                   ? THREE.MathUtils.clamp(0.58 + (distXZ / 1.8) * 0.42, 0.58, 1.0)
                   : 1.0;
-              reusableAiInput.moveDir.copy(human.smoothedMoveDir).multiplyScalar(cornerEase * arriveEase);
+              reusableAiInput.moveDir
+                .copy(human.smoothedMoveDir)
+                .multiplyScalar(cornerEase * arriveEase);
             }
           }
 
@@ -3081,7 +3184,8 @@ export function updateAIDecisionAndInput(
                   ai.pos.current.x,
                   ai.pos.current.z,
                   activeNode.y + 0.6,
-                ) >= activeNode.y - 0.8;
+                ) >=
+                  activeNode.y - 0.8;
               const hasCrossedToTargetRoof =
                 ai.isGrounded.current &&
                 Math.abs(ai.pos.current.y - activeNode.y) <= 1.0 &&
@@ -3092,8 +3196,7 @@ export function updateAIDecisionAndInput(
                 ai.pathIndex.current++;
               }
             } else if (isDropping) {
-              const isDropLanding =
-                ai.isGrounded.current && ai.pos.current.y <= activeNode.y + 1.2;
+              const isDropLanding = ai.isGrounded.current && ai.pos.current.y <= activeNode.y + 1.2;
               if ((distXZ < 1.0 && distY < 1.2) || (isDropLanding && distXZ < 1.8)) {
                 ai.pathIndex.current++;
               }
@@ -3105,11 +3208,7 @@ export function updateAIDecisionAndInput(
               }
             } else {
               const arriveThreshold =
-                nextWalkNode?.edgeType === 'jump'
-                  ? 0.35
-                  : activeNode.isCorner
-                    ? 0.45
-                    : 0.75;
+                nextWalkNode?.edgeType === 'jump' ? 0.35 : activeNode.isCorner ? 0.45 : 0.75;
               if (distXZ < arriveThreshold && distY < 1.2) {
                 const needsWalkClearanceCheck =
                   !isAiInOrOnWater &&
@@ -3418,9 +3517,8 @@ export function syncAIVisualsAndGaze(
     (aiHasHeardNoise || ai.heardEmojiTimer.current > 0) &&
     distBetween < 22.0
   ) {
-    const soundSource = isAISeeker && ai.hasLastKnownPlayerPos.current
-      ? ai.lastKnownPlayerPos.current
-      : playerPos;
+    const soundSource =
+      isAISeeker && ai.hasLastKnownPlayerPos.current ? ai.lastKnownPlayerPos.current : playerPos;
     human.gazeTarget.set(soundSource.x, soundSource.y + 1.2, soundSource.z);
     ai.lookAtTarget.current = human.gazeTarget;
   } else if (ai.path.current.length > 0 && ai.pathIndex.current < ai.path.current.length) {
@@ -3439,8 +3537,7 @@ export function syncAIVisualsAndGaze(
 
   let playerSeesAi = false;
   const aiInWheat =
-    ai.pos.current.y < 0.6 &&
-    Boolean(wheatCells && wheatCells.has(ix * worldSize + iz));
+    ai.pos.current.y < 0.6 && Boolean(wheatCells && wheatCells.has(ix * worldSize + iz));
   const aiHiddenInWheat = aiInWheat && isAIHiding && !aiPhysicsOutput.pMoving;
   const wheatRevealDist = getWheatRevealDistance(playerSpeed, playerIsRunning, playerIsRolling);
   if (distBetween < 45.0 && !(aiHiddenInWheat && distBetween > wheatRevealDist)) {
@@ -3482,32 +3579,47 @@ export function syncAIVisualsAndGaze(
   }
 
   // Update AI Stamina Bar (only mutate DOM when values actually change)
-  if (aiStaminaFill && aiStaminaGroup) {
-    const s = Math.max(0, ai.stamina.current / 100);
-    const isAiGroupVisible = aiCharacterGroup ? aiCharacterGroup.visible : false;
-    const nextDisplay = isAiGroupVisible && s < 0.99 ? 'block' : 'none';
-    let cached = staminaStyleCache.get(aiStaminaFill);
-    if (!cached) {
-      cached = { width: '', bg: '', display: '' };
-      staminaStyleCache.set(aiStaminaFill, cached);
+  syncCharacterStaminaBar(
+    aiStaminaFill,
+    aiStaminaGroup,
+    ai.stamina.current,
+    aiCharacterGroup ? aiCharacterGroup.visible : false,
+    aiPhysicsOutput.effectiveStunned,
+  );
+}
+
+/**
+ * Updates a character's floating DOM stamina bar without redundant DOM style mutations.
+ */
+export function syncCharacterStaminaBar(
+  fillEl: HTMLDivElement | null,
+  groupEl: HTMLDivElement | null,
+  staminaValue: number,
+  isVisible: boolean,
+  isStunned: boolean,
+): void {
+  if (!fillEl || !groupEl) return;
+  const s = Math.max(0, Math.min(1, staminaValue / STAMINA_MAX));
+  const nextDisplay = isVisible && s < 0.99 ? 'block' : 'none';
+  let cached = staminaStyleCache.get(fillEl);
+  if (!cached) {
+    cached = { width: '', bg: '', display: '' };
+    staminaStyleCache.set(fillEl, cached);
+  }
+  if (cached.display !== nextDisplay) {
+    cached.display = nextDisplay;
+    groupEl.style.display = nextDisplay;
+  }
+  if (nextDisplay === 'block') {
+    const nextWidth = `${(s * 100).toFixed(1)}%`;
+    const nextBg = isStunned ? '#9ca3af' : `hsl(${Math.round(s * 120)}, 100%, 50%)`;
+    if (cached.width !== nextWidth) {
+      cached.width = nextWidth;
+      fillEl.style.width = nextWidth;
     }
-    if (cached.display !== nextDisplay) {
-      cached.display = nextDisplay;
-      aiStaminaGroup.style.display = nextDisplay;
-    }
-    if (nextDisplay === 'block') {
-      const nextWidth = `${(s * 100).toFixed(1)}%`;
-      const nextBg = aiPhysicsOutput.effectiveStunned
-        ? '#9ca3af'
-        : `hsl(${Math.round(s * 120)}, 100%, 50%)`;
-      if (cached.width !== nextWidth) {
-        cached.width = nextWidth;
-        aiStaminaFill.style.width = nextWidth;
-      }
-      if (cached.bg !== nextBg) {
-        cached.bg = nextBg;
-        aiStaminaFill.style.backgroundColor = nextBg;
-      }
+    if (cached.bg !== nextBg) {
+      cached.bg = nextBg;
+      fillEl.style.backgroundColor = nextBg;
     }
   }
 }

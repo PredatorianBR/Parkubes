@@ -22,10 +22,7 @@ import {
   pickFarthestExitDoor,
   selectExitDoor,
 } from '../utils/doors';
-import {
-  ActiveDoorAnimation,
-  DoorInteractionVisuals,
-} from './buildings/DoorInteractionVisuals';
+import { ActiveDoorAnimation, DoorInteractionVisuals } from './buildings/DoorInteractionVisuals';
 import { updatePlayerPhysics } from '../utils/player';
 import {
   worldToIndex,
@@ -33,6 +30,9 @@ import {
   CollisionBox,
   segmentIntersectsAABB3D,
   CLIMB_THRESHOLD,
+  STAMINA_MAX,
+  STAMINA_RECOVERY_IDLE,
+  STAMINA_RECOVERY_WALK,
 } from '../utils/physics';
 import { NavigationGraph, LadderZone } from '../utils/navigation';
 import {
@@ -43,6 +43,7 @@ import {
   getRandomWaypoint,
   resetAIStateForRound,
   syncAIVisualsAndGaze,
+  syncCharacterStaminaBar,
   updateAIDecisionAndInput,
 } from '../utils/aiController';
 import { generateDistributedFlags, REQUIRED_FLAGS, TOTAL_FLAGS } from '../utils/flags';
@@ -327,7 +328,6 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       duration: 2.8,
       startZoom: 10,
     });
-    const playerStaminaStyleCacheRef = useRef({ width: '', bg: '', display: '' });
 
     // AI Physics & Navigation Refs
     const aiPos = useRef(new THREE.Vector3(0, 0, 0));
@@ -646,80 +646,86 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
 
     const buildingDoorsIndex = useMemo(() => {
       if (!mapData) {
-        return { allDoors: [] as BuildingDoorInfo[], doorsByBuilding: new Map<string, BuildingDoorInfo[]>() };
+        return {
+          allDoors: [] as BuildingDoorInfo[],
+          doorsByBuilding: new Map<string, BuildingDoorInfo[]>(),
+        };
       }
       return extractBuildingDoors(mapData.objects);
     }, [mapData]);
 
-    const resetPlayerState = React.useCallback((spawn: THREE.Vector3) => {
-      playerPos.current.copy(spawn);
-      prevPlayerPos.current.copy(spawn);
-      playerVel.current.set(0, 0, 0);
-      isGrounded.current = true;
-      isCharging.current = false;
-      isRolling.current = false;
-      airTimeHighPoint.current = spawn.y;
-      stamina.current = 100;
-      stunTimer.current = 0;
-      jumpDelayTimer.current = 0;
-      jumpPressedPrev.current = false;
-      rollTimer.current = 0;
-      jumpBufferTimer.current = 0;
-      stumbleTimer.current = 0;
-      stumbleVelocity.current.set(0, 0, 0);
-      landingAnimTimer.current = 0;
-      lastFallDist.current = 0;
-      smoothedMoveSpeed.current = 0;
-      playerStillTimer.current = 0;
-      playerLookAtTarget.current = null;
-      playerStreetGlanceRef.current.active = false;
-      playerStreetGlanceRef.current.timer = 0;
-      playerCheckedStreetsRef.current.clear();
-      playerAudioTrackerRef.current = createMovementAudioTracker();
-      aiAudioTrackerRef.current = createMovementAudioTracker();
-      visualStateRef.current.roundOutcome = null;
-      aiVisualStateRef.current.roundOutcome = null;
+    const resetPlayerState = React.useCallback(
+      (spawn: THREE.Vector3) => {
+        playerPos.current.copy(spawn);
+        prevPlayerPos.current.copy(spawn);
+        playerVel.current.set(0, 0, 0);
+        isGrounded.current = true;
+        isCharging.current = false;
+        isRolling.current = false;
+        airTimeHighPoint.current = spawn.y;
+        stamina.current = 100;
+        stunTimer.current = 0;
+        jumpDelayTimer.current = 0;
+        jumpPressedPrev.current = false;
+        rollTimer.current = 0;
+        jumpBufferTimer.current = 0;
+        stumbleTimer.current = 0;
+        stumbleVelocity.current.set(0, 0, 0);
+        landingAnimTimer.current = 0;
+        lastFallDist.current = 0;
+        smoothedMoveSpeed.current = 0;
+        playerStillTimer.current = 0;
+        playerLookAtTarget.current = null;
+        playerStreetGlanceRef.current.active = false;
+        playerStreetGlanceRef.current.timer = 0;
+        playerCheckedStreetsRef.current.clear();
+        playerAudioTrackerRef.current = createMovementAudioTracker();
+        aiAudioTrackerRef.current = createMovementAudioTracker();
+        visualStateRef.current.roundOutcome = null;
+        aiVisualStateRef.current.roundOutcome = null;
 
-      playerDoorStateRef.current = {
-        phase: 'outside',
-        buildingId: null,
-        door: null,
-        timer: 0,
-        enteredDoorIndex: 0,
-      };
-      aiDoorStateRef.current = {
-        phase: 'outside',
-        buildingId: null,
-        door: null,
-        exitDoor: null,
-        timer: 0,
-        holdDuration: 0.25,
-        cooldown: 0,
-      };
-      activeDoorAnimRef.current = null;
-      selectedExitDoorRef.current = null;
-      doorJumpLockRef.current = false;
-      lastPlayerHouseExitRef.current = null;
-      homeownerStateByBuildingRef.current.clear();
-      homeownerAngerRef.current = 0;
-      homeownerGrumbleTimerRef.current = 0;
-      syncLitBuildingId(null);
-      if (characterGroup.current) {
-        characterGroup.current.visible = true;
-      }
-      if (aiCharacterGroup.current) {
-        aiCharacterGroup.current.visible = true;
-      }
+        playerDoorStateRef.current = {
+          phase: 'outside',
+          buildingId: null,
+          door: null,
+          timer: 0,
+          enteredDoorIndex: 0,
+        };
+        aiDoorStateRef.current = {
+          phase: 'outside',
+          buildingId: null,
+          door: null,
+          exitDoor: null,
+          timer: 0,
+          holdDuration: 0.25,
+          cooldown: 0,
+        };
+        activeDoorAnimRef.current = null;
+        selectedExitDoorRef.current = null;
+        doorJumpLockRef.current = false;
+        lastPlayerHouseExitRef.current = null;
+        homeownerStateByBuildingRef.current.clear();
+        homeownerAngerRef.current = 0;
+        homeownerGrumbleTimerRef.current = 0;
+        syncLitBuildingId(null);
+        if (characterGroup.current) {
+          characterGroup.current.visible = true;
+        }
+        if (aiCharacterGroup.current) {
+          aiCharacterGroup.current.visible = true;
+        }
 
-      playerLadderState.current.isClimbing = false;
-      playerLadderState.current.isLadderSliding = false;
-      playerLadderState.current.isLadderHanging = false;
-      playerLadderState.current.isLadderMounting = false;
-      playerLadderState.current.ladderMountTimer = 0;
-      playerLadderState.current.isWallClimbing = false;
-      playerLadderState.current.wallClimbProgress = 0;
-      playerLadderState.current.wallClimbDir.set(0, 0);
-    }, [syncLitBuildingId]);
+        playerLadderState.current.isClimbing = false;
+        playerLadderState.current.isLadderSliding = false;
+        playerLadderState.current.isLadderHanging = false;
+        playerLadderState.current.isLadderMounting = false;
+        playerLadderState.current.ladderMountTimer = 0;
+        playerLadderState.current.isWallClimbing = false;
+        playerLadderState.current.wallClimbProgress = 0;
+        playerLadderState.current.wallClimbDir.set(0, 0);
+      },
+      [syncLitBuildingId],
+    );
 
     // Initialization & Map Regeneration (ONLY when map-generation settings or mapId change)
     useEffect(() => {
@@ -1224,9 +1230,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       // Continuous spatial running-water river ambience
       if (
         riverPoints.length > 0 &&
-        (status === GameStatus.PLAYING ||
-          status === GameStatus.PREP ||
-          isReplayActiveRef.current)
+        (status === GameStatus.PLAYING || status === GameStatus.PREP || isReplayActiveRef.current)
       ) {
         const lx = isReplayActiveRef.current
           ? (playerPos.current.x + aiPos.current.x) * 0.5
@@ -1431,6 +1435,20 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         aiStamina.current = THREE.MathUtils.lerp(f0.aStamina, f1.aStamina, alpha);
         aiStunTimer.current = THREE.MathUtils.lerp(f0.aStunTimer, f1.aStunTimer, alpha);
         aiRollTimer.current = THREE.MathUtils.lerp(f0.aRollTimer, f1.aRollTimer, alpha);
+        syncCharacterStaminaBar(
+          staminaFill.current,
+          staminaGroup.current,
+          stamina.current,
+          true,
+          stunTimer.current > 0,
+        );
+        syncCharacterStaminaBar(
+          aiStaminaFill.current,
+          aiStaminaGroup.current,
+          aiStamina.current,
+          true,
+          aiStunTimer.current > 0,
+        );
         replayFlagsMaskRef.current = f1.collectedFlagsMask;
         if (seq.phase === 'replay') {
           const prevMask = prevReplayFlagsMaskRef.current;
@@ -1641,7 +1659,11 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           const rx = camera.position.x;
           const ry = camera.position.y;
           const rz = camera.position.z;
-          scratchOccTargets[0].set(playerPos.current.x, playerPos.current.y + 1.0, playerPos.current.z);
+          scratchOccTargets[0].set(
+            playerPos.current.x,
+            playerPos.current.y + 1.0,
+            playerPos.current.z,
+          );
           scratchOccTargets[1].set(aiPos.current.x, aiPos.current.y + 1.0, aiPos.current.z);
           for (let t = 0; t < 2; t++) {
             if (t === 0 && characterGroup.current && !characterGroup.current.visible) continue;
@@ -1796,6 +1818,20 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           aiStamina.current = THREE.MathUtils.lerp(f0.aStamina, f1.aStamina, alpha);
           aiStunTimer.current = THREE.MathUtils.lerp(f0.aStunTimer, f1.aStunTimer, alpha);
           aiRollTimer.current = THREE.MathUtils.lerp(f0.aRollTimer, f1.aRollTimer, alpha);
+          syncCharacterStaminaBar(
+            staminaFill.current,
+            staminaGroup.current,
+            stamina.current,
+            true,
+            stunTimer.current > 0,
+          );
+          syncCharacterStaminaBar(
+            aiStaminaFill.current,
+            aiStaminaGroup.current,
+            aiStamina.current,
+            true,
+            aiStunTimer.current > 0,
+          );
           replayFlagsMaskRef.current = f1.collectedFlagsMask;
           if (rCtrl.playing) {
             const prevMask = prevReplayFlagsMaskRef.current;
@@ -1830,8 +1866,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
             if (fullRepLitId && fullRepAnger > 0.01) {
               homeownerGrumbleTimerRef.current -= dt * rCtrl.speed;
               if (homeownerGrumbleTimerRef.current <= 0) {
-                homeownerGrumbleTimerRef.current =
-                  1.55 - fullRepAnger * 1.1 + Math.random() * 0.25;
+                homeownerGrumbleTimerRef.current = 1.55 - fullRepAnger * 1.1 + Math.random() * 0.25;
                 soundEffects.playHomeownerGrumble({ distance: 0, pan: 0, anger: fullRepAnger });
                 homeownerPulseRef.current.seq += 1;
                 homeownerPulseRef.current.anger = fullRepAnger;
@@ -1991,7 +2026,11 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
               Math.max(5.5, overviewZoomRef.current),
               40,
             );
-            const dynamicZoom = THREE.MathUtils.clamp(baseZoom * replayZoomBiasRef.current, 3.0, 70);
+            const dynamicZoom = THREE.MathUtils.clamp(
+              baseZoom * replayZoomBiasRef.current,
+              3.0,
+              70,
+            );
             camera.zoom = THREE.MathUtils.lerp(camera.zoom, dynamicZoom, Math.min(1, dt * 4.5));
             camera.updateProjectionMatrix();
             lastAutoReplayZoomRef.current = camera.zoom;
@@ -2231,8 +2270,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         const t = Math.min(1, pDoor.timer / EXIT_DUR);
         const d = pDoor.door;
 
-        const openAmount =
-          t < 0.3 ? t / 0.3 : t < 0.72 ? 1.0 : Math.max(0, 1 - (t - 0.72) / 0.28);
+        const openAmount = t < 0.3 ? t / 0.3 : t < 0.72 ? 1.0 : Math.max(0, 1 - (t - 0.72) / 0.28);
         activeDoorAnimRef.current = { door: d, openAmount };
 
         const walkT = Math.max(0, Math.min(1, (t - 0.1) / 0.85));
@@ -2287,8 +2325,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           if (homeownerGrumbleTimerRef.current <= 0) {
             // Starts calm (~1.55s) and accelerates to furious (~0.45s)
             homeownerGrumbleTimerRef.current = 1.55 - anger * 1.1 + Math.random() * 0.25;
-            const dist =
-              pDoor.phase === 'inside' ? 0 : playerPos.current.distanceTo(aiPos.current);
+            const dist = pDoor.phase === 'inside' ? 0 : playerPos.current.distanceTo(aiPos.current);
             soundEffects.playHomeownerGrumble({ distance: dist, pan: 0, anger });
             homeownerPulseRef.current.seq += 1;
             homeownerPulseRef.current.anger = anger;
@@ -2305,6 +2342,10 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         homeownerGrumbleTimerRef.current = 0;
       }
 
+      if (doorIntercepted) {
+        const rate = pDoor.phase === 'inside' ? STAMINA_RECOVERY_IDLE : STAMINA_RECOVERY_WALK;
+        stamina.current = Math.min(STAMINA_MAX, stamina.current + rate * dt);
+      }
       const physicsOutput = doorIntercepted
         ? {
             isRunning: false,
@@ -2496,7 +2537,11 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         playerHiddenInWheat:
           playerPos.current.y < 0.6 &&
           wheatCells.has(
-            worldToIndex(playerPos.current.x, Math.floor(settings.worldSize / 2), settings.worldSize) *
+            worldToIndex(
+              playerPos.current.x,
+              Math.floor(settings.worldSize / 2),
+              settings.worldSize,
+            ) *
               settings.worldSize +
               worldToIndex(
                 playerPos.current.z,
@@ -2513,6 +2558,11 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       });
 
       const aiDoorIntercepted = aiDoorStateRef.current.phase !== 'outside';
+      if (aiDoorIntercepted) {
+        const rate =
+          aiDoorStateRef.current.phase === 'inside' ? STAMINA_RECOVERY_IDLE : STAMINA_RECOVERY_WALK;
+        aiStamina.current = Math.min(STAMINA_MAX, aiStamina.current + rate * dt);
+      }
       const aiPhysicsOutput = aiDoorIntercepted
         ? {
             isRunning: false,
@@ -2872,8 +2922,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       const nz = fwdLen > 0.1 ? fwdZ / fwdLen : sg.prevFwdZ;
       // Cross product > 0 => steering left (side 0), < 0 => steering right (side 1)
       const turnCross = sg.prevFwdX * nz - sg.prevFwdZ * nx;
-      const turningIntoSide: -1 | 0 | 1 =
-        turnCross > 0.03 ? 0 : turnCross < -0.03 ? 1 : -1;
+      const turningIntoSide: -1 | 0 | 1 = turnCross > 0.03 ? 0 : turnCross < -0.03 ? 1 : -1;
       if (fwdLen > 0.1) {
         sg.prevFwdX = THREE.MathUtils.lerp(sg.prevFwdX, nx, Math.min(1, dt * 6));
         sg.prevFwdZ = THREE.MathUtils.lerp(sg.prevFwdZ, nz, Math.min(1, dt * 6));
@@ -3038,8 +3087,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         // Anticipate upcoming side streets 4.2m–6.2m ahead, prioritizing the side being entered
         const mapBound = half - 1.5;
         let foundAnticipatedStreet = false;
-        const cooldownOk =
-          turningIntoSide !== -1 || nowClock - sg.lastSwitchTime >= 1.6;
+        const cooldownOk = turningIntoSide !== -1 || nowClock - sg.lastSwitchTime >= 1.6;
         if (cooldownOk) {
           const firstSide: 0 | 1 = turningIntoSide === 1 ? 1 : 0;
           const secondSide: 0 | 1 = firstSide === 0 ? 1 : 0;
@@ -3088,10 +3136,8 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
               const fIx = worldToIndex(farX, half, settings.worldSize);
               const fIz = worldToIndex(farZ, half, settings.worldSize);
 
-              const nearOpen =
-                mapData.bGrid[nIx]?.[nIz] === 0 && mapData.wGrid[nIx]?.[nIz] !== 1;
-              const farOpen =
-                mapData.bGrid[fIx]?.[fIz] === 0 && mapData.wGrid[fIx]?.[fIz] !== 1;
+              const nearOpen = mapData.bGrid[nIx]?.[nIz] === 0 && mapData.wGrid[nIx]?.[nIz] !== 1;
+              const farOpen = mapData.bGrid[fIx]?.[fIz] === 0 && mapData.wGrid[fIx]?.[fIz] !== 1;
 
               if (nearOpen && farOpen) {
                 const key = `${Math.round(nearX / 4)},${Math.round(nearZ / 4)}`;
@@ -3397,7 +3443,8 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
             catchMidX: (playerPos.current.x + aiPos.current.x) * 0.5,
             catchMidY: (playerPos.current.y + aiPos.current.y) * 0.5,
             catchMidZ: (playerPos.current.z + aiPos.current.z) * 0.5,
-            startZoom: camera instanceof THREE.OrthographicCamera ? camera.zoom : settings.cameraZoom,
+            startZoom:
+              camera instanceof THREE.OrthographicCamera ? camera.zoom : settings.cameraZoom,
             frames: snapshot,
           };
           catchImpactRef.current = {
@@ -3414,29 +3461,13 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       }
 
       // Update Player Stamina Bar (only write DOM styles on actual change)
-      if (staminaFill.current && staminaGroup.current) {
-        const s = Math.max(0, stamina.current / 100);
-        const nextDisplay = s < 0.99 ? 'block' : 'none';
-        const cache = playerStaminaStyleCacheRef.current;
-        if (cache.display !== nextDisplay) {
-          cache.display = nextDisplay;
-          staminaGroup.current.style.display = nextDisplay;
-        }
-        if (nextDisplay === 'block') {
-          const nextWidth = `${(s * 100).toFixed(1)}%`;
-          const nextBg = physicsOutput.effectiveStunned
-            ? '#9ca3af'
-            : `hsl(${Math.round(s * 120)}, 100%, 50%)`;
-          if (cache.width !== nextWidth) {
-            cache.width = nextWidth;
-            staminaFill.current.style.width = nextWidth;
-          }
-          if (cache.bg !== nextBg) {
-            cache.bg = nextBg;
-            staminaFill.current.style.backgroundColor = nextBg;
-          }
-        }
-      }
+      syncCharacterStaminaBar(
+        staminaFill.current,
+        staminaGroup.current,
+        stamina.current,
+        true,
+        physicsOutput.effectiveStunned,
+      );
 
       // Determine Player Surface
       let currentSurface = 0;
@@ -3609,8 +3640,8 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
               const invDist = aiDist > 0.01 ? 1 / aiDist : 0;
               const pan =
                 rightLen > 0.01
-                  ? ((dxAi * invDist) * (audioCamRightRef.current.x / rightLen) +
-                      (dzAi * invDist) * (audioCamRightRef.current.z / rightLen)) *
+                  ? (dxAi * invDist * (audioCamRightRef.current.x / rightLen) +
+                      dzAi * invDist * (audioCamRightRef.current.z / rightLen)) *
                     0.85
                   : 0;
 
@@ -3929,7 +3960,13 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
               navGraph.isDirectWalkable(aiPos.current, clickedPoint, mapData.collisionGrid)
             ) {
               aiPath.current = [
-                { id: 'direct_dest', x: clickedPoint.x, y: clickedPoint.y, z: clickedPoint.z, edgeType: 'walk' },
+                {
+                  id: 'direct_dest',
+                  x: clickedPoint.x,
+                  y: clickedPoint.y,
+                  z: clickedPoint.z,
+                  edgeType: 'walk',
+                },
               ];
               aiPathIndex.current = 0;
               aiLastPathTarget.current.copy(clickedPoint);
@@ -3979,11 +4016,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           />
         )}
         {mapData && showOcclusion && (
-          <VisionPointsDebug
-            playerPos={playerPos}
-            playerLastDir={playerLastDir}
-            visible={true}
-          />
+          <VisionPointsDebug playerPos={playerPos} playerLastDir={playerLastDir} visible={true} />
         )}
         {mapData && showAIPath && (
           <AIDebugVisualizer
@@ -4016,7 +4049,9 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
             staminaRef={stamina}
             lookAtPosRef={playerLookAtTarget}
             color="#3b82f6"
-            showOverlays={status === GameStatus.PLAYING || status === GameStatus.PAUSED}
+            showOverlays={
+              status === GameStatus.PLAYING || status === GameStatus.PAUSED || isFullReplayUI
+            }
             overlayContent={null}
           />
         )}
@@ -4024,15 +4059,15 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           status !== GameStatus.IDLE &&
           status !== GameStatus.PREP &&
           (replayDisplayFlags ?? flags).length > 0 && (
-          <CollectibleFlags
-            flags={replayDisplayFlags ?? flags}
-            playerPos={playerPos}
-            collisionGrid={mapData.collisionGrid}
-            alwaysVisible={alwaysShowAI}
-            showAllRef={isReplayActiveRef}
-            replayFlagsMaskRef={replayFlagsMaskRef}
-          />
-        )}
+            <CollectibleFlags
+              flags={replayDisplayFlags ?? flags}
+              playerPos={playerPos}
+              collisionGrid={mapData.collisionGrid}
+              alwaysVisible={alwaysShowAI}
+              showAllRef={isReplayActiveRef}
+              replayFlagsMaskRef={replayFlagsMaskRef}
+            />
+          )}
         <CatchImpactEffect impactRef={catchImpactRef} />
         {status !== GameStatus.IDLE && (
           <SoundDirectionIndicator
@@ -4063,7 +4098,9 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
               }
               overlayContent={
                 aiEmoji &&
-                (status === GameStatus.PLAYING || props.mode === GameMode.FREE || isFullReplayUI) ? (
+                (status === GameStatus.PLAYING ||
+                  props.mode === GameMode.FREE ||
+                  isFullReplayUI) ? (
                   <div className="flex flex-col items-center gap-1">
                     <div
                       className="text-2xl animate-bounce"
@@ -4099,7 +4136,8 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       prev.showAIPath === next.showAIPath &&
       prev.alwaysShowAI === next.alwaysShowAI &&
       prev.addDestinationMode === next.addDestinationMode &&
-      prev.isEditing === next.isEditing
+      prev.isEditing === next.isEditing &&
+      prev.freeCamera === next.freeCamera
     );
   },
 );
