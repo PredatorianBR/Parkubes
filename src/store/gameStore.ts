@@ -1,9 +1,9 @@
 import { create } from 'zustand';
 
 const DEV_SETTINGS_STORAGE_KEY = 'parkubes_devtools_settings';
-const ZOOM_DEFAULT_VERSION = 3;
+const ZOOM_DEFAULT_VERSION = 2;
 
-export const DEFAULT_CAMERA_ZOOM = 30;
+export const DEFAULT_CAMERA_ZOOM = 25;
 export const MIN_CAMERA_ZOOM = 10;
 export const MAX_PAUSE_CAMERA_ZOOM = 60;
 
@@ -95,10 +95,7 @@ function loadDevSettings(): DevSettings {
     }
     const zoomDefaultVersion =
       typeof record._zoomDefaultVersion === 'number' ? record._zoomDefaultVersion : 1;
-    if (
-      zoomDefaultVersion < ZOOM_DEFAULT_VERSION &&
-      (merged.cameraZoom === 24 || merged.cameraZoom === 25)
-    ) {
+    if (zoomDefaultVersion < ZOOM_DEFAULT_VERSION && merged.cameraZoom === 24) {
       merged.cameraZoom = DEFAULT_CAMERA_ZOOM;
     }
     return merged;
