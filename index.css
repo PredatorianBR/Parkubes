@@ -9,6 +9,13 @@
   --text-primary: #fffdf5;
   --text-secondary: #b7c8e6;
   --card-border: #0a1222;
+  --app-w: 100vw;
+  --app-h: 100dvh;
+  --ui-scale: 1;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
 }
 
 * {
@@ -17,13 +24,22 @@
   -moz-osx-font-smoothing: grayscale;
 }
 
-html,
+html {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background-color: var(--bg-color);
+}
+
 body {
   margin: 0;
   padding: 0;
-  width: 100vw;
-  height: 100vh;
-  height: 100dvh;
+  position: fixed;
+  inset: 0;
+  width: var(--app-w, 100vw);
+  height: var(--app-h, 100dvh);
   overflow: hidden;
   touch-action: none;
   overscroll-behavior: none;
@@ -38,6 +54,7 @@ body {
 #root {
   width: 100%;
   height: 100%;
+  overflow: hidden;
   touch-action: none;
 }
 
@@ -467,7 +484,26 @@ div[class*='leva-'] [class*='checkbox'] {
 
 /* Position Leva below the 1-click quick toggle bar and fit small screens */
 div[class*='leva-t'] {
-  top: 46px !important;
-  right: 8px !important;
-  max-width: calc(100vw - 16px) !important;
+  top: calc(var(--safe-top, 0px) + 46px) !important;
+  right: calc(var(--safe-right, 0px) + 8px) !important;
+  max-width: calc(var(--app-w, 100vw) - var(--safe-left, 0px) - var(--safe-right, 0px) - 16px) !important;
+  max-height: calc(var(--app-h, 100dvh) - var(--safe-top, 0px) - var(--safe-bottom, 0px) - 56px) !important;
+  overflow-y: auto !important;
+  overscroll-behavior: contain;
+}
+
+html[data-compact-height='true'] .game-panel {
+  border-radius: 16px;
+  box-shadow:
+    0 4px 0 rgba(7, 13, 25, 0.92),
+    0 12px 24px rgba(0, 0, 0, 0.5),
+    inset 0 2px 0 rgba(255, 255, 255, 0.18);
+}
+
+html[data-compact-height='true'] .game-title-3d {
+  text-shadow:
+    0 2px 0 #b45309,
+    0 4px 0 #78350f,
+    0 6px 0 #0a1222,
+    0 10px 16px rgba(0, 0, 0, 0.6);
 }

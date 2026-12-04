@@ -10,6 +10,7 @@ import { MapSettingsPanel } from './MapSettingsPanel';
 import { FinalScoreboard } from './FinalScoreboard';
 import { TutorialModal } from './TutorialModal';
 import { soundEffects } from '../../utils/soundEffects';
+import { useViewport } from '../../hooks/useViewport';
 
 interface MainMenuProps {
   gameState: GameState;
@@ -28,32 +29,108 @@ interface MainMenuProps {
   isFullReplayOpen?: boolean;
 }
 
-const VoxelCrestLogo: React.FC = () => (
+const VoxelCrestLogo: React.FC<{ compact?: boolean }> = ({ compact = false }) => (
   <svg
     viewBox="0 0 120 76"
-    className="w-20 h-14 sm:w-24 sm:h-16 drop-shadow-[0_6px_10px_rgba(0,0,0,0.55)]"
+    className={`${
+      compact ? 'w-16 h-11' : 'w-20 h-14 sm:w-24 sm:h-16'
+    } drop-shadow-[0_6px_10px_rgba(0,0,0,0.55)]`}
     aria-hidden="true"
   >
     {/* Left Green Meadow Cube */}
     <g transform="translate(8, 22)">
-      <polygon points="20,0 38,9 20,18 2,9" fill="#4ade80" stroke="#0a1222" strokeWidth="2.5" strokeLinejoin="round" />
-      <polygon points="2,9 20,18 20,38 2,29" fill="#16a34a" stroke="#0a1222" strokeWidth="2.5" strokeLinejoin="round" />
-      <polygon points="20,18 38,9 38,29 20,38" fill="#15803d" stroke="#0a1222" strokeWidth="2.5" strokeLinejoin="round" />
+      <polygon
+        points="20,0 38,9 20,18 2,9"
+        fill="#4ade80"
+        stroke="#0a1222"
+        strokeWidth="2.5"
+        strokeLinejoin="round"
+      />
+      <polygon
+        points="2,9 20,18 20,38 2,29"
+        fill="#16a34a"
+        stroke="#0a1222"
+        strokeWidth="2.5"
+        strokeLinejoin="round"
+      />
+      <polygon
+        points="20,18 38,9 38,29 20,38"
+        fill="#15803d"
+        stroke="#0a1222"
+        strokeWidth="2.5"
+        strokeLinejoin="round"
+      />
     </g>
     {/* Right Sky Cube */}
     <g transform="translate(72, 22)">
-      <polygon points="20,0 38,9 20,18 2,9" fill="#56ccf2" stroke="#0a1222" strokeWidth="2.5" strokeLinejoin="round" />
-      <polygon points="2,9 20,18 20,38 2,29" fill="#0284c7" stroke="#0a1222" strokeWidth="2.5" strokeLinejoin="round" />
-      <polygon points="20,18 38,9 38,29 20,38" fill="#0369a1" stroke="#0a1222" strokeWidth="2.5" strokeLinejoin="round" />
+      <polygon
+        points="20,0 38,9 20,18 2,9"
+        fill="#56ccf2"
+        stroke="#0a1222"
+        strokeWidth="2.5"
+        strokeLinejoin="round"
+      />
+      <polygon
+        points="2,9 20,18 20,38 2,29"
+        fill="#0284c7"
+        stroke="#0a1222"
+        strokeWidth="2.5"
+        strokeLinejoin="round"
+      />
+      <polygon
+        points="20,18 38,9 38,29 20,38"
+        fill="#0369a1"
+        stroke="#0a1222"
+        strokeWidth="2.5"
+        strokeLinejoin="round"
+      />
     </g>
     {/* Center Hero Gold Voxel Character Cube */}
     <g transform="translate(36, 4)">
-      <polygon points="24,0 46,11 24,22 2,11" fill="#ffe566" stroke="#0a1222" strokeWidth="2.5" strokeLinejoin="round" />
-      <polygon points="2,11 24,22 24,48 2,37" fill="#f59e0b" stroke="#0a1222" strokeWidth="2.5" strokeLinejoin="round" />
-      <polygon points="24,22 46,11 46,37 24,48" fill="#d97706" stroke="#0a1222" strokeWidth="2.5" strokeLinejoin="round" />
+      <polygon
+        points="24,0 46,11 24,22 2,11"
+        fill="#ffe566"
+        stroke="#0a1222"
+        strokeWidth="2.5"
+        strokeLinejoin="round"
+      />
+      <polygon
+        points="2,11 24,22 24,48 2,37"
+        fill="#f59e0b"
+        stroke="#0a1222"
+        strokeWidth="2.5"
+        strokeLinejoin="round"
+      />
+      <polygon
+        points="24,22 46,11 46,37 24,48"
+        fill="#d97706"
+        stroke="#0a1222"
+        strokeWidth="2.5"
+        strokeLinejoin="round"
+      />
       {/* Tiny Voxel Eyes on right face */}
-      <rect x="28" y="25" width="4.5" height="5" rx="1" fill="#ffffff" stroke="#0a1222" strokeWidth="1.2" transform="skewY(-24)" />
-      <rect x="37" y="25" width="4.5" height="5" rx="1" fill="#ffffff" stroke="#0a1222" strokeWidth="1.2" transform="skewY(-24)" />
+      <rect
+        x="28"
+        y="25"
+        width="4.5"
+        height="5"
+        rx="1"
+        fill="#ffffff"
+        stroke="#0a1222"
+        strokeWidth="1.2"
+        transform="skewY(-24)"
+      />
+      <rect
+        x="37"
+        y="25"
+        width="4.5"
+        height="5"
+        rx="1"
+        fill="#ffffff"
+        stroke="#0a1222"
+        strokeWidth="1.2"
+        transform="skewY(-24)"
+      />
     </g>
   </svg>
 );
@@ -74,6 +151,11 @@ export const MainMenu: React.FC<MainMenuProps> = React.memo(
     onOpenFullReplay,
     isFullReplayOpen = false,
   }) => {
+    const viewport = useViewport();
+    const isCompactLandscape = viewport.isCompactLandscape;
+    const isShortPortrait = !isCompactLandscape && viewport.height < 640;
+    const isCompactUi = isCompactLandscape || isShortPortrait || viewport.isNarrow;
+
     const [showSettingsModal, setShowSettingsModal] = useState(false);
     const [showTutorialModal, setShowTutorialModal] = useState(false);
 
@@ -129,177 +211,228 @@ export const MainMenu: React.FC<MainMenuProps> = React.memo(
     const didPlayerWinRound =
       gameState.lastRoundResult === 'Você pegou!' || gameState.lastRoundResult === 'Você escapou!';
 
+    const heroCrest = (
+      <div
+        className={`flex flex-col items-center select-none ${
+          isCompactUi ? 'pt-0' : 'pt-1 sm:pt-2'
+        } game-float`}
+      >
+        <VoxelCrestLogo compact={isCompactUi} />
+        <h1
+          className={`pixel-font ${
+            isCompactLandscape || isShortPortrait ? 'text-4xl' : 'text-5xl sm:text-6xl'
+          } leading-none tracking-wide game-title-3d -mt-1`}
+        >
+          PARKUBES
+        </h1>
+        <div
+          className={`${isCompactUi ? 'mt-1.5 text-[10px]' : 'mt-2 text-[11px] sm:text-xs'} px-3 py-0.5 rounded-full bg-[#0a1222]/80 border-2 border-[#0a1222] shadow-[0_3px_0_#0a1222] game-ui font-semibold tracking-wider text-[#b7c8e6]`}
+        >
+          PARKOUR 3D &amp; ESCONDE-ESCONDE
+        </div>
+      </div>
+    );
+
+    const lobbyDockPanel = (
+      <div
+        className={`game-panel w-full ${
+          isCompactLandscape || isShortPortrait ? 'p-2.5 gap-2' : 'p-3 sm:p-4 gap-3'
+        } flex flex-col`}
+      >
+        {/* 2 Mode Selector Cards */}
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              soundEffects.playUi('select');
+              setGameMode(GameMode.HIDE_AND_SEEK);
+            }}
+            className={`game-btn ${
+              isCompactUi ? 'p-2' : 'p-2.5 sm:p-3'
+            } flex flex-col items-center text-center gap-0.5 ${
+              gameState.mode === GameMode.HIDE_AND_SEEK ? 'game-btn-gold' : 'game-btn-slate'
+            }`}
+          >
+            <div className="flex items-center gap-1.5">
+              <span className={`${isCompactUi ? 'text-sm' : 'text-base sm:text-lg'} leading-none`}>
+                🚩
+              </span>
+              <span className="pixel-font text-xs sm:text-sm tracking-wide">ESCONDE-ESCONDE</span>
+            </div>
+            <span
+              className={`game-ui text-[10px] sm:text-[11px] font-medium leading-tight ${
+                gameState.mode === GameMode.HIDE_AND_SEEK ? 'text-[#3b2504]' : 'text-[#b7c8e6]'
+              }`}
+            >
+              3 bandeiras ou pega-pega
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              soundEffects.playUi('select');
+              setGameMode(GameMode.FREE);
+            }}
+            className={`game-btn ${
+              isCompactUi ? 'p-2' : 'p-2.5 sm:p-3'
+            } flex flex-col items-center text-center gap-0.5 ${
+              gameState.mode === GameMode.FREE ? 'game-btn-sky' : 'game-btn-slate'
+            }`}
+          >
+            <div className="flex items-center gap-1.5">
+              <span className={`${isCompactUi ? 'text-sm' : 'text-base sm:text-lg'} leading-none`}>
+                🏃
+              </span>
+              <span className="pixel-font text-xs sm:text-sm tracking-wide">MODO LIVRE</span>
+            </div>
+            <span
+              className={`game-ui text-[10px] sm:text-[11px] font-medium leading-tight ${
+                gameState.mode === GameMode.FREE ? 'text-white/90' : 'text-[#b7c8e6]'
+              }`}
+            >
+              Parkour livre pelo mapa
+            </span>
+          </button>
+        </div>
+
+        {/* Quick Live Scenario Switcher */}
+        <div className={`game-subpanel ${isCompactUi ? 'p-1.5' : 'p-2'}`}>
+          <div className={`flex items-center justify-between ${isCompactUi ? 'mb-1' : 'mb-1.5'} px-1`}>
+            <span className="pixel-font text-[10px] text-[#ffd84d] tracking-wider">
+              🗺️ CENÁRIO RÁPIDO
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                soundEffects.playUi('dice');
+                resetRatios();
+              }}
+              title="Gerar mapa aleatório"
+              className="game-btn game-btn-sky px-2 py-0.5 pixel-font text-[10px] rounded-lg"
+            >
+              🎲 ALEATÓRIO
+            </button>
+          </div>
+          <div className="grid grid-cols-4 gap-1.5">
+            {MAP_PRESETS.map((preset) => {
+              const isSelected = activePresetId === preset.id;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => {
+                    soundEffects.playUi('select');
+                    applyMapPreset?.(preset);
+                  }}
+                  title={preset.description}
+                  className={`game-btn px-1.5 ${
+                    isCompactUi ? 'py-1' : 'py-1.5'
+                  } flex flex-col items-center justify-center gap-0.5 rounded-xl ${
+                    isSelected ? 'game-btn-amber' : 'game-btn-slate'
+                  }`}
+                >
+                  <span className={`${isCompactUi ? 'text-xs' : 'text-sm sm:text-base'} leading-none`}>
+                    {preset.emoji}
+                  </span>
+                  <span className="game-ui text-[9px] sm:text-[10px] font-bold truncate w-full text-center">
+                    {preset.label.split(' ')[0]}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Primary Hero CTA Row */}
+        <div className="flex items-stretch gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              soundEffects.playUi('confirm');
+              startGame();
+            }}
+            className={`flex-1 game-btn game-btn-gold game-btn-sheen ${
+              isCompactUi ? 'py-2.5' : 'py-3 sm:py-3.5'
+            } px-4 flex items-center justify-center gap-2`}
+          >
+            <span
+              className={`pixel-font ${
+                isCompactUi ? 'text-base sm:text-lg' : 'text-lg sm:text-2xl'
+              } tracking-wider leading-none`}
+            >
+              ▶ JOGAR
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              soundEffects.playUi('toggle');
+              setShowSettingsModal(true);
+            }}
+            title="Configurar mapa e áudio"
+            className={`game-btn game-btn-slate px-3.5 sm:px-4 ${
+              isCompactUi ? 'py-2.5' : 'py-3'
+            } flex items-center justify-center gap-1.5`}
+          >
+            <span className="text-base sm:text-lg leading-none">⚙️</span>
+            <span className="pixel-font text-xs sm:text-sm tracking-wide">MAPA</span>
+          </button>
+        </div>
+
+        {/* Quick How-to-Play Tutorial Button */}
+        <button
+          type="button"
+          onClick={() => {
+            soundEffects.playUi('toggle');
+            setShowTutorialModal(true);
+          }}
+          className={`w-full game-btn game-btn-slate ${
+            isCompactUi ? 'py-1.5' : 'py-2'
+          } px-3 flex items-center justify-between gap-2 rounded-xl`}
+        >
+          <span className="pixel-font text-xs sm:text-sm text-[#56ccf2] flex items-center gap-1.5">
+            <span>📖</span>
+            <span>COMO JOGAR</span>
+          </span>
+          <span className="text-xs sm:text-sm tracking-widest opacity-90" aria-hidden="true">
+            🏃 🦘 🪜 🚪 🌾 🚩
+          </span>
+        </button>
+      </div>
+    );
+
     return (
       <div
-        className="absolute inset-0 bg-gradient-to-b from-[#081224]/65 via-transparent to-[#081224]/88 flex flex-col items-center text-white z-50 p-3 pt-11 pb-4 sm:p-6 text-center overflow-y-auto game-scroll"
+        className="absolute inset-0 bg-gradient-to-b from-[#081224]/65 via-transparent to-[#081224]/88 flex flex-col items-center text-white z-50 text-center overflow-y-auto game-scroll"
+        style={{
+          paddingTop: `calc(var(--safe-top, 0px) + ${viewport.isCompactHeight ? 38 : 44}px)`,
+          paddingBottom: `calc(var(--safe-bottom, 0px) + ${viewport.isCompactHeight ? 10 : 16}px)`,
+          paddingLeft: `calc(var(--safe-left, 0px) + ${viewport.isNarrow ? 10 : 16}px)`,
+          paddingRight: `calc(var(--safe-right, 0px) + ${viewport.isNarrow ? 10 : 16}px)`,
+        }}
         onMouseEnter={() => setIsEditing(true)}
         onMouseLeave={() => setIsEditing(false)}
       >
         {gameState.status === GameStatus.IDLE && (
           <>
-            <div className="max-w-md w-full flex flex-col items-center justify-between min-h-[min(100%,640px)] my-auto gap-4 py-1 sm:py-3">
-              {/* HERO TITLE CREST — Live 3D City shines below/around */}
-              <div className="flex flex-col items-center select-none pt-1 sm:pt-2 game-float">
-                <VoxelCrestLogo />
-                <h1 className="pixel-font text-5xl sm:text-6xl leading-none tracking-wide game-title-3d -mt-1">
-                  PARKUBES
-                </h1>
-                <div className="mt-2 px-3 py-0.5 rounded-full bg-[#0a1222]/80 border-2 border-[#0a1222] shadow-[0_3px_0_#0a1222] game-ui text-[11px] sm:text-xs font-semibold tracking-wider text-[#b7c8e6]">
-                  PARKOUR 3D &amp; ESCONDE-ESCONDE
-                </div>
+            {isCompactLandscape ? (
+              <div className="max-w-3xl w-full grid grid-cols-[minmax(170px,0.82fr)_minmax(280px,1.18fr)] items-center gap-3 sm:gap-5 my-auto">
+                {heroCrest}
+                {lobbyDockPanel}
               </div>
-
-              {/* TACTILE GAME LOBBY DOCK */}
-              <div className="game-panel w-full p-3 sm:p-4 flex flex-col gap-3">
-                {/* 2 Mode Selector Cards */}
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      soundEffects.playUi('select');
-                      setGameMode(GameMode.HIDE_AND_SEEK);
-                    }}
-                    className={`game-btn p-2.5 sm:p-3 flex flex-col items-center text-center gap-0.5 ${
-                      gameState.mode === GameMode.HIDE_AND_SEEK ? 'game-btn-gold' : 'game-btn-slate'
-                    }`}
-                  >
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-base sm:text-lg leading-none">🚩</span>
-                      <span className="pixel-font text-xs sm:text-sm tracking-wide">
-                        ESCONDE-ESCONDE
-                      </span>
-                    </div>
-                    <span
-                      className={`game-ui text-[10px] sm:text-[11px] font-medium leading-tight ${
-                        gameState.mode === GameMode.HIDE_AND_SEEK
-                          ? 'text-[#3b2504]'
-                          : 'text-[#b7c8e6]'
-                      }`}
-                    >
-                      3 bandeiras ou pega-pega
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      soundEffects.playUi('select');
-                      setGameMode(GameMode.FREE);
-                    }}
-                    className={`game-btn p-2.5 sm:p-3 flex flex-col items-center text-center gap-0.5 ${
-                      gameState.mode === GameMode.FREE ? 'game-btn-sky' : 'game-btn-slate'
-                    }`}
-                  >
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-base sm:text-lg leading-none">🏃</span>
-                      <span className="pixel-font text-xs sm:text-sm tracking-wide">
-                        MODO LIVRE
-                      </span>
-                    </div>
-                    <span
-                      className={`game-ui text-[10px] sm:text-[11px] font-medium leading-tight ${
-                        gameState.mode === GameMode.FREE ? 'text-white/90' : 'text-[#b7c8e6]'
-                      }`}
-                    >
-                      Parkour livre pelo mapa
-                    </span>
-                  </button>
-                </div>
-
-                {/* Quick Live Scenario Switcher */}
-                <div className="game-subpanel p-2">
-                  <div className="flex items-center justify-between mb-1.5 px-1">
-                    <span className="pixel-font text-[10px] text-[#ffd84d] tracking-wider">
-                      🗺️ CENÁRIO RÁPIDO
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        soundEffects.playUi('dice');
-                        resetRatios();
-                      }}
-                      title="Gerar mapa aleatório"
-                      className="game-btn game-btn-sky px-2 py-0.5 pixel-font text-[10px] rounded-lg"
-                    >
-                      🎲 ALEATÓRIO
-                    </button>
-                  </div>
-                  <div className="grid grid-cols-4 gap-1.5">
-                    {MAP_PRESETS.map((preset) => {
-                      const isSelected = activePresetId === preset.id;
-                      return (
-                        <button
-                          key={preset.id}
-                          type="button"
-                          onClick={() => {
-                            soundEffects.playUi('select');
-                            applyMapPreset?.(preset);
-                          }}
-                          title={preset.description}
-                          className={`game-btn px-1.5 py-1.5 flex flex-col items-center justify-center gap-0.5 rounded-xl ${
-                            isSelected ? 'game-btn-amber' : 'game-btn-slate'
-                          }`}
-                        >
-                          <span className="text-sm sm:text-base leading-none">{preset.emoji}</span>
-                          <span className="game-ui text-[9px] sm:text-[10px] font-bold truncate w-full text-center">
-                            {preset.label.split(' ')[0]}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Primary Hero CTA Row */}
-                <div className="flex items-stretch gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      soundEffects.playUi('confirm');
-                      startGame();
-                    }}
-                    className="flex-1 game-btn game-btn-gold game-btn-sheen py-3 sm:py-3.5 px-4 flex items-center justify-center gap-2"
-                  >
-                    <span className="pixel-font text-lg sm:text-2xl tracking-wider leading-none">
-                      ▶ JOGAR
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      soundEffects.playUi('toggle');
-                      setShowSettingsModal(true);
-                    }}
-                    title="Configurar mapa e áudio"
-                    className="game-btn game-btn-slate px-3.5 sm:px-4 py-3 flex items-center justify-center gap-1.5"
-                  >
-                    <span className="text-base sm:text-lg leading-none">⚙️</span>
-                    <span className="pixel-font text-xs sm:text-sm tracking-wide">MAPA</span>
-                  </button>
-                </div>
-
-                {/* Quick How-to-Play Tutorial Button */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundEffects.playUi('toggle');
-                    setShowTutorialModal(true);
-                  }}
-                  className="w-full game-btn game-btn-slate py-2 px-3 flex items-center justify-between gap-2 rounded-xl"
-                >
-                  <span className="pixel-font text-xs sm:text-sm text-[#56ccf2] flex items-center gap-1.5">
-                    <span>📖</span>
-                    <span>COMO JOGAR</span>
-                  </span>
-                  <span
-                    className="text-xs sm:text-sm tracking-widest opacity-90"
-                    aria-hidden="true"
-                  >
-                    🏃 🦘 🪜 🚪 🌾 🚩
-                  </span>
-                </button>
+            ) : (
+              <div
+                className={`max-w-md w-full flex flex-col items-center my-auto ${
+                  isShortPortrait
+                    ? 'gap-2.5 py-0.5'
+                    : 'justify-between min-h-[min(100%,600px)] gap-4 py-1 sm:py-3'
+                }`}
+              >
+                {heroCrest}
+                {lobbyDockPanel}
               </div>
-            </div>
+            )}
 
             {/* TUTORIAL MODAL */}
             <TutorialModal
@@ -310,14 +443,30 @@ export const MainMenu: React.FC<MainMenuProps> = React.memo(
             {/* MAP & AUDIO WORKSHOP MODAL */}
             {showSettingsModal && (
               <div
-                className="fixed inset-0 z-[60] bg-[#070f1e]/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5"
+                className="fixed inset-0 z-[60] bg-[#070f1e]/75 backdrop-blur-sm flex items-center justify-center"
+                style={{
+                  paddingTop: `calc(var(--safe-top, 0px) + ${viewport.isCompactHeight ? 8 : 16}px)`,
+                  paddingBottom: `calc(var(--safe-bottom, 0px) + ${viewport.isCompactHeight ? 8 : 16}px)`,
+                  paddingLeft: `calc(var(--safe-left, 0px) + 12px)`,
+                  paddingRight: `calc(var(--safe-right, 0px) + 12px)`,
+                }}
                 onClick={() => {
                   soundEffects.playUi('back');
                   setShowSettingsModal(false);
                 }}
               >
                 <div
-                  className="game-panel game-pop-in w-full max-w-lg max-h-[86dvh] flex flex-col p-3.5 sm:p-5 gap-3"
+                  className={`game-panel game-pop-in w-full ${
+                    isCompactLandscape
+                      ? 'max-w-2xl p-3 gap-2'
+                      : isCompactUi
+                        ? 'max-w-lg p-3 gap-2.5'
+                        : 'max-w-lg p-3.5 sm:p-5 gap-3'
+                  } flex flex-col`}
+                  style={{
+                    maxHeight:
+                      'calc(var(--app-h, 100dvh) - var(--safe-top, 0px) - var(--safe-bottom, 0px) - 20px)',
+                  }}
                   onClick={(e) => e.stopPropagation()}
                 >
                   <div className="flex items-center justify-between gap-2 shrink-0">
@@ -353,7 +502,9 @@ export const MainMenu: React.FC<MainMenuProps> = React.memo(
                       soundEffects.playUi('confirm');
                       setShowSettingsModal(false);
                     }}
-                    className="w-full game-btn game-btn-green py-2.5 pixel-font text-sm sm:text-base shrink-0"
+                    className={`w-full game-btn game-btn-green ${
+                      isCompactUi ? 'py-2 text-sm' : 'py-2.5 text-sm sm:text-base'
+                    } pixel-font shrink-0`}
                   >
                     ✓ PRONTO
                   </button>
@@ -364,98 +515,218 @@ export const MainMenu: React.FC<MainMenuProps> = React.memo(
         )}
 
         {gameState.status === GameStatus.ROUND_OVER && (
-          <div className="game-panel game-pop-in p-4 sm:p-6 flex flex-col items-center max-w-md w-full my-auto gap-3">
-            {inOvertime && !overtimeJustTriggered && (
-              <div className="game-ribbon bg-[#f59e0b] px-3 py-0.5 pixel-font text-[10px] sm:text-xs text-[#1f1404]">
-                ⚡ PRORROGAÇÃO
-              </div>
-            )}
+          <div
+            className={`game-panel game-pop-in w-full my-auto ${
+              isCompactLandscape
+                ? 'max-w-xl p-3.5 grid grid-cols-2 items-center gap-3'
+                : isCompactUi
+                  ? 'max-w-md p-3.5 flex flex-col items-center gap-2.5'
+                  : 'max-w-md p-4 sm:p-6 flex flex-col items-center gap-3'
+            }`}
+          >
+            {isCompactLandscape ? (
+              <>
+                <div className="flex flex-col items-center gap-2">
+                  {inOvertime && !overtimeJustTriggered && (
+                    <div className="game-ribbon bg-[#f59e0b] px-3 py-0.5 pixel-font text-[10px] text-[#1f1404]">
+                      ⚡ PRORROGAÇÃO
+                    </div>
+                  )}
 
-            {gameState.lastRoundResult && (
-              <div
-                className={`pixel-font text-3xl sm:text-4xl uppercase tracking-wider game-title-stroke ${
-                  didPlayerWinRound ? 'text-[#4ade80]' : 'text-[#fb7185]'
-                }`}
-              >
-                {gameState.lastRoundResult}
-              </div>
-            )}
+                  {gameState.lastRoundResult && (
+                    <div
+                      className={`pixel-font text-2xl sm:text-3xl uppercase tracking-wider game-title-stroke ${
+                        didPlayerWinRound ? 'text-[#4ade80]' : 'text-[#fb7185]'
+                      }`}
+                    >
+                      {gameState.lastRoundResult}
+                    </div>
+                  )}
 
-            <div className="px-3 py-0.5 rounded-full bg-[#0a1222]/80 border-2 border-[#0a1222] game-ui text-xs sm:text-sm font-bold text-[#b7c8e6]">
-              RODADA {gameState.match.currentRound} DE{' '}
-              {overtimeJustTriggered ? gameState.match.currentRound : gameState.match.maxRounds}
-            </div>
+                  <div className="px-3 py-0.5 rounded-full bg-[#0a1222]/80 border-2 border-[#0a1222] game-ui text-xs font-bold text-[#b7c8e6]">
+                    RODADA {gameState.match.currentRound} DE{' '}
+                    {overtimeJustTriggered
+                      ? gameState.match.currentRound
+                      : gameState.match.maxRounds}
+                  </div>
 
-            {gameState.mode === GameMode.HIDE_AND_SEEK && (
-              <div className="game-subpanel w-full max-w-xs px-4 py-2.5 flex items-center justify-between gap-3">
-                <div className="flex-1 flex flex-col items-center">
-                  <span className="pixel-font text-[11px] sm:text-xs text-[#56ccf2]">VOCÊ</span>
-                  <span className="pixel-font text-2xl sm:text-3xl text-white leading-none">
-                    {gameState.match.scorePlayer}
-                  </span>
+                  {gameState.mode === GameMode.HIDE_AND_SEEK && (
+                    <div className="game-subpanel w-full max-w-xs px-3 py-2 flex items-center justify-between gap-3">
+                      <div className="flex-1 flex flex-col items-center">
+                        <span className="pixel-font text-[11px] text-[#56ccf2]">VOCÊ</span>
+                        <span className="pixel-font text-2xl text-white leading-none">
+                          {gameState.match.scorePlayer}
+                        </span>
+                      </div>
+                      <span className="pixel-font text-base text-[#ffd84d]">×</span>
+                      <div className="flex-1 flex flex-col items-center">
+                        <span className="pixel-font text-[11px] text-[#fb7185]">IA</span>
+                        <span className="pixel-font text-2xl text-white leading-none">
+                          {gameState.match.scoreAI}
+                        </span>
+                      </div>
+                    </div>
+                  )}
                 </div>
-                <span className="pixel-font text-lg text-[#ffd84d]">×</span>
-                <div className="flex-1 flex flex-col items-center">
-                  <span className="pixel-font text-[11px] sm:text-xs text-[#fb7185]">IA</span>
-                  <span className="pixel-font text-2xl sm:text-3xl text-white leading-none">
-                    {gameState.match.scoreAI}
-                  </span>
+
+                <div className="flex flex-col gap-2 w-full">
+                  {overtimeJustTriggered && (
+                    <div className="game-subpanel w-full px-2.5 py-1.5 border-[#f59e0b]">
+                      <div className="pixel-font text-[11px] text-[#ffd84d] mb-0.5">
+                        ⚡ {inOvertime ? 'SEGUE EMPATADO!' : 'EMPATE!'} PRORROGAÇÃO
+                      </div>
+                      <div className="game-ui text-[10px] text-[#ffe566]/90">
+                        +{OVERTIME_ROUNDS_STEP} rodadas até desempatar (Rodadas{' '}
+                        {gameState.match.currentRound + 1} e {gameState.match.maxRounds})
+                      </div>
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundEffects.playUi('confirm');
+                      nextRound();
+                    }}
+                    className={`w-full game-btn py-2.5 px-4 pixel-font text-sm ${
+                      overtimeJustTriggered
+                        ? 'game-btn-amber game-btn-sheen'
+                        : 'game-btn-sky game-btn-sheen'
+                    }`}
+                  >
+                    {overtimeJustTriggered
+                      ? `⚡ INICIAR DESEMPATE (+${OVERTIME_ROUNDS_STEP})`
+                      : 'PRÓXIMA RODADA ▶'}
+                  </button>
+
+                  {onOpenFullReplay && gameState.mode === GameMode.HIDE_AND_SEEK && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        soundEffects.playUi('select');
+                        onOpenFullReplay();
+                      }}
+                      className="w-full game-btn game-btn-slate py-2 px-4 pixel-font text-xs"
+                    >
+                      🎬 REPLAY DA RODADA
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundEffects.playUi('back');
+                      resetToMenu();
+                    }}
+                    className="game-ui text-xs font-bold text-[#8ba2c7] hover:text-white transition-colors py-1"
+                  >
+                    VOLTAR AO MENU
+                  </button>
                 </div>
-              </div>
+              </>
+            ) : (
+              <>
+                {inOvertime && !overtimeJustTriggered && (
+                  <div className="game-ribbon bg-[#f59e0b] px-3 py-0.5 pixel-font text-[10px] sm:text-xs text-[#1f1404]">
+                    ⚡ PRORROGAÇÃO
+                  </div>
+                )}
+
+                {gameState.lastRoundResult && (
+                  <div
+                    className={`pixel-font ${
+                      isCompactUi ? 'text-2xl sm:text-3xl' : 'text-3xl sm:text-4xl'
+                    } uppercase tracking-wider game-title-stroke ${
+                      didPlayerWinRound ? 'text-[#4ade80]' : 'text-[#fb7185]'
+                    }`}
+                  >
+                    {gameState.lastRoundResult}
+                  </div>
+                )}
+
+                <div className="px-3 py-0.5 rounded-full bg-[#0a1222]/80 border-2 border-[#0a1222] game-ui text-xs sm:text-sm font-bold text-[#b7c8e6]">
+                  RODADA {gameState.match.currentRound} DE{' '}
+                  {overtimeJustTriggered
+                    ? gameState.match.currentRound
+                    : gameState.match.maxRounds}
+                </div>
+
+                {gameState.mode === GameMode.HIDE_AND_SEEK && (
+                  <div className="game-subpanel w-full max-w-xs px-4 py-2.5 flex items-center justify-between gap-3">
+                    <div className="flex-1 flex flex-col items-center">
+                      <span className="pixel-font text-[11px] sm:text-xs text-[#56ccf2]">VOCÊ</span>
+                      <span className="pixel-font text-2xl sm:text-3xl text-white leading-none">
+                        {gameState.match.scorePlayer}
+                      </span>
+                    </div>
+                    <span className="pixel-font text-lg text-[#ffd84d]">×</span>
+                    <div className="flex-1 flex flex-col items-center">
+                      <span className="pixel-font text-[11px] sm:text-xs text-[#fb7185]">IA</span>
+                      <span className="pixel-font text-2xl sm:text-3xl text-white leading-none">
+                        {gameState.match.scoreAI}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                {overtimeJustTriggered && (
+                  <div className="game-subpanel w-full px-3 py-2 border-[#f59e0b]">
+                    <div className="pixel-font text-xs sm:text-sm text-[#ffd84d] mb-0.5">
+                      ⚡ {inOvertime ? 'SEGUE EMPATADO!' : 'EMPATE!'} PRORROGAÇÃO
+                    </div>
+                    <div className="game-ui text-[11px] sm:text-xs text-[#ffe566]/90">
+                      +{OVERTIME_ROUNDS_STEP} rodadas até desempatar (Rodadas{' '}
+                      {gameState.match.currentRound + 1} e {gameState.match.maxRounds})
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex flex-col gap-2.5 w-full mt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundEffects.playUi('confirm');
+                      nextRound();
+                    }}
+                    className={`w-full game-btn ${
+                      isCompactUi ? 'py-2.5 text-sm' : 'py-3 sm:py-3.5 text-sm sm:text-lg'
+                    } px-6 pixel-font ${
+                      overtimeJustTriggered
+                        ? 'game-btn-amber game-btn-sheen'
+                        : 'game-btn-sky game-btn-sheen'
+                    }`}
+                  >
+                    {overtimeJustTriggered
+                      ? `⚡ INICIAR DESEMPATE (+${OVERTIME_ROUNDS_STEP})`
+                      : 'PRÓXIMA RODADA ▶'}
+                  </button>
+
+                  {onOpenFullReplay && gameState.mode === GameMode.HIDE_AND_SEEK && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        soundEffects.playUi('select');
+                        onOpenFullReplay();
+                      }}
+                      className="w-full game-btn game-btn-slate py-2.5 px-5 pixel-font text-xs sm:text-sm"
+                    >
+                      🎬 REPLAY DA RODADA
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundEffects.playUi('back');
+                      resetToMenu();
+                    }}
+                    className="game-ui text-xs font-bold text-[#8ba2c7] hover:text-white transition-colors py-1"
+                  >
+                    VOLTAR AO MENU
+                  </button>
+                </div>
+              </>
             )}
-
-            {overtimeJustTriggered && (
-              <div className="game-subpanel w-full px-3 py-2 border-[#f59e0b]">
-                <div className="pixel-font text-xs sm:text-sm text-[#ffd84d] mb-0.5">
-                  ⚡ {inOvertime ? 'SEGUE EMPATADO!' : 'EMPATE!'} PRORROGAÇÃO
-                </div>
-                <div className="game-ui text-[11px] sm:text-xs text-[#ffe566]/90">
-                  +{OVERTIME_ROUNDS_STEP} rodadas até desempatar (Rodadas{' '}
-                  {gameState.match.currentRound + 1} e {gameState.match.maxRounds})
-                </div>
-              </div>
-            )}
-
-            <div className="flex flex-col gap-2.5 w-full mt-1">
-              <button
-                type="button"
-                onClick={() => {
-                  soundEffects.playUi('confirm');
-                  nextRound();
-                }}
-                className={`w-full game-btn py-3 sm:py-3.5 px-6 pixel-font text-sm sm:text-lg ${
-                  overtimeJustTriggered ? 'game-btn-amber game-btn-sheen' : 'game-btn-sky game-btn-sheen'
-                }`}
-              >
-                {overtimeJustTriggered
-                  ? `⚡ INICIAR DESEMPATE (+${OVERTIME_ROUNDS_STEP})`
-                  : 'PRÓXIMA RODADA ▶'}
-              </button>
-
-              {onOpenFullReplay && gameState.mode === GameMode.HIDE_AND_SEEK && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundEffects.playUi('select');
-                    onOpenFullReplay();
-                  }}
-                  className="w-full game-btn game-btn-slate py-2.5 px-5 pixel-font text-xs sm:text-sm"
-                >
-                  🎬 REPLAY DA RODADA
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => {
-                  soundEffects.playUi('back');
-                  resetToMenu();
-                }}
-                className="game-ui text-xs font-bold text-[#8ba2c7] hover:text-white transition-colors py-1"
-              >
-                VOLTAR AO MENU
-              </button>
-            </div>
           </div>
         )}
       </div>

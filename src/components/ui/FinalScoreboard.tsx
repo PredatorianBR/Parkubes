@@ -4,6 +4,8 @@ import * as THREE from 'three';
 import { GameMode, MatchState } from '../../types';
 import { BASE_MAX_ROUNDS, MatchWinner, determineMatchWinner } from '../../utils/matchResult';
 import { soundEffects } from '../../utils/soundEffects';
+import { readWindowViewport } from '../../utils/viewport';
+import { useViewport } from '../../hooks/useViewport';
 
 interface FinalScoreboardProps {
   mode: GameMode;
@@ -30,7 +32,7 @@ const AI_COLOR = '#ef4444';
 
 /**
  * Responsive perspective camera framing the celebrating voxel character(s)
- * big and centered across both portrait mobile and widescreen desktop.
+ * big and centered across portrait mobile, compact landscape split, and widescreen desktop.
  */
 const ResponsiveVictoryCamera: React.FC<{ isTie: boolean }> = ({ isTie }) => {
   const { camera, size } = useThree();
@@ -42,7 +44,8 @@ const ResponsiveVictoryCamera: React.FC<{ isTie: boolean }> = ({ isTie }) => {
     // Fit character height (0 -> ~6.3 with jump & crown) and width cleanly in any viewport
     const baseDist = isTie ? 11.4 : 9.2;
     const portraitBoost = aspect < 0.85 ? (0.85 - aspect) * (isTie ? 9.5 : 5.2) : 0;
-    const wideAdjust = aspect > 1.5 ? -0.5 : 0;
+    const wideAdjust =
+      aspect > 1.65 ? Math.min(2.4, (aspect - 1.65) * 1.2) : aspect > 1.4 ? -0.45 : 0;
     const targetZ = baseDist + portraitBoost + wideAdjust;
 
     camera.position.x = Math.sin(t * 0.65) * 0.35;
@@ -545,22 +548,6 @@ const ForegroundConfettiCanvas: React.FC = () => {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    let width = window.innerWidth;
-    let height = window.innerHeight;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-
-    const resize = () => {
-      width = window.innerWidth;
-      height = window.innerHeight;
-      canvas.width = Math.floor(width * dpr);
-      canvas.height = Math.floor(height * dpr);
-      canvas.style.width = `${width}px`;
-      canvas.style.height = `${height}px`;
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    };
-    resize();
-    window.addEventListener('resize', resize);
-
     interface ConfettiPiece {
       x: number;
       y: number;
@@ -577,6 +564,51 @@ const ForegroundConfettiCanvas: React.FC = () => {
     }
 
     const pieces: ConfettiPiece[] = [];
+    let width = window.innerWidth;
+    let height = window.innerHeight;
+    let settleRaf = 0;
+    let settleTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const resize = () => {
+      const vp = readWindowViewport();
+      width = vp.width;
+      height = vp.height;
+      const dpr = Math.min(vp.dpr || 1, 2);
+      canvas.width = Math.floor(width * dpr);
+      canvas.height = Math.floor(height * dpr);
+      canvas.style.width = `${width}px`;
+      canvas.style.height = `${height}px`;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      for (let i = 0; i < pieces.length; i++) {
+        if (pieces[i].x > width) pieces[i].x = width * Math.random();
+        if (pieces[i].y > height + 24) pieces[i].y = -18 - Math.random() * 40;
+      }
+    };
+
+    const handleSettledResize = () => {
+      resize();
+      if (settleRaf) cancelAnimationFrame(settleRaf);
+      if (settleTimer !== null) clearTimeout(settleTimer);
+      settleRaf = requestAnimationFrame(() => {
+        settleRaf = 0;
+        resize();
+      });
+      settleTimer = setTimeout(() => {
+        settleTimer = null;
+        resize();
+      }, 150);
+    };
+
+    resize();
+    window.addEventListener('resize', resize);
+    window.addEventListener('orientationchange', handleSettledResize);
+    document.addEventListener('fullscreenchange', handleSettledResize);
+    document.addEventListener('webkitfullscreenchange', handleSettledResize);
+    const vv = window.visualViewport;
+    if (vv) {
+      vv.addEventListener('resize', resize);
+    }
+
     const spawnCannonBurst = (count: number) => {
       for (let i = 0; i < count; i++) {
         const fromLeft = i % 2 === 0;
@@ -691,7 +723,15 @@ const ForegroundConfettiCanvas: React.FC = () => {
     rafId = requestAnimationFrame(tick);
     return () => {
       cancelAnimationFrame(rafId);
+      if (settleRaf) cancelAnimationFrame(settleRaf);
+      if (settleTimer !== null) clearTimeout(settleTimer);
       window.removeEventListener('resize', resize);
+      window.removeEventListener('orientationchange', handleSettledResize);
+      document.removeEventListener('fullscreenchange', handleSettledResize);
+      document.removeEventListener('webkitfullscreenchange', handleSettledResize);
+      if (vv) {
+        vv.removeEventListener('resize', resize);
+      }
     };
   }, []);
 
@@ -706,6 +746,11 @@ const ForegroundConfettiCanvas: React.FC = () => {
 
 export const FinalScoreboard: React.FC<FinalScoreboardProps> = React.memo(
   ({ mode, match, playAgain, resetToMenu, onOpenFullReplay }) => {
+    const viewport = useViewport();
+    const isCompactLandscape = viewport.isCompactLandscape;
+    const isShortPortrait = !isCompactLandscape && viewport.height < 640;
+    const isCompactUi = isCompactLandscape || isShortPortrait || viewport.isNarrow;
+
     const winner = determineMatchWinner(match.scorePlayer, match.scoreAI, mode);
     const isHideAndSeek = mode === GameMode.HIDE_AND_SEEK;
     const roundWinners = match.roundWinners ?? [];
@@ -751,10 +796,209 @@ export const FinalScoreboard: React.FC<FinalScoreboardProps> = React.memo(
       };
     }, [winner, isHideAndSeek]);
 
+    const scoreboardPanel = isHideAndSeek ? (
+      <div
+        className={`w-full max-w-sm game-panel ${
+          isCompactUi ? 'px-3 py-2' : 'px-3.5 py-2.5 sm:px-5 sm:py-3'
+        }`}
+      >
+        <div className="flex items-center justify-between gap-2.5">
+          {/* Player Score */}
+          <div
+            className={`flex-1 flex flex-col items-center game-subpanel ${
+              isCompactUi ? 'py-1 px-1.5' : 'py-1.5 px-2'
+            } transition-all ${
+              winner === 'player' ? 'border-[#ffd84d] bg-[#0284c7]/35' : ''
+            }`}
+          >
+            <div className="flex items-center gap-1.5 mb-0.5">
+              <span className="w-2.5 h-2.5 rounded-sm bg-[#3b82f6] border border-[#0a1222] inline-block" />
+              <span className="pixel-font text-xs sm:text-sm text-[#56ccf2]">VOCÊ</span>
+              {winner === 'player' && <span className="text-xs">👑</span>}
+            </div>
+            <span
+              className={`pixel-font ${
+                isCompactUi ? 'text-2xl sm:text-3xl' : 'text-3xl sm:text-4xl'
+              } text-white leading-none game-title-stroke`}
+            >
+              {match.scorePlayer}
+            </span>
+          </div>
+
+          <div className="pixel-font text-xl sm:text-2xl text-[#ffd84d] game-title-stroke">×</div>
+
+          {/* AI Score */}
+          <div
+            className={`flex-1 flex flex-col items-center game-subpanel ${
+              isCompactUi ? 'py-1 px-1.5' : 'py-1.5 px-2'
+            } transition-all ${winner === 'ai' ? 'border-[#ffd84d] bg-[#e11d48]/35' : ''}`}
+          >
+            <div className="flex items-center gap-1.5 mb-0.5">
+              {winner === 'ai' && <span className="text-xs">👑</span>}
+              <span className="pixel-font text-xs sm:text-sm text-[#fb7185]">IA</span>
+              <span className="w-2.5 h-2.5 rounded-sm bg-[#ef4444] border border-[#0a1222] inline-block" />
+            </div>
+            <span
+              className={`pixel-font ${
+                isCompactUi ? 'text-2xl sm:text-3xl' : 'text-3xl sm:text-4xl'
+              } text-white leading-none game-title-stroke`}
+            >
+              {match.scoreAI}
+            </span>
+          </div>
+        </div>
+
+        {/* Overtime callout when tiebreak rounds were played */}
+        {roundWinners.length > BASE_MAX_ROUNDS && (
+          <div className="mt-1.5 pixel-font text-[10px] sm:text-xs text-[#ffd84d] tracking-wide">
+            ⚡ PRORROGAÇÃO ({roundWinners.length} RODADAS)
+          </div>
+        )}
+
+        {/* Tactile per-round replay pills */}
+        {roundWinners.length > 0 && (
+          <div
+            className={`flex flex-wrap items-center justify-center gap-1.5 ${
+              isCompactUi ? 'mt-2 pt-1.5 max-h-12' : 'mt-2.5 pt-2 max-h-16'
+            } border-t-2 border-[#0a1222]/80 overflow-y-auto game-scroll`}
+          >
+            {onOpenFullReplay && (
+              <span className="text-xs mr-0.5" title="Ver replay da rodada">
+                🎬
+              </span>
+            )}
+            {roundWinners.map((rw, idx) => {
+              const isOtRound = idx >= BASE_MAX_ROUNDS;
+              const roundNum = idx + 1;
+              const btnVariant = rw === 'player' ? 'game-btn-sky' : 'game-btn-red';
+              if (onOpenFullReplay) {
+                return (
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={() => {
+                      soundEffects.playUi('select');
+                      onOpenFullReplay(roundNum);
+                    }}
+                    title={`Ver replay do Round ${roundNum}`}
+                    className={`game-btn ${btnVariant} pixel-font text-[10px] sm:text-[11px] px-2.5 py-1 rounded-lg`}
+                  >
+                    {isOtRound ? '⚡' : ''}R{roundNum}
+                  </button>
+                );
+              }
+              return (
+                <span
+                  key={idx}
+                  className={`game-btn ${btnVariant} pixel-font text-[10px] sm:text-[11px] px-2.5 py-1 rounded-lg`}
+                >
+                  {isOtRound ? '⚡' : ''}R{roundNum}
+                </span>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    ) : (
+      <div className="game-panel px-5 sm:px-6 py-2">
+        <div className="pixel-font text-sm sm:text-base text-[#ffd84d]">
+          PONTUAÇÃO FINAL: {match.scorePlayer}
+        </div>
+      </div>
+    );
+
+    const victoryCanvas = (
+      <Canvas
+        shadows
+        dpr={[1, 2]}
+        camera={{ position: [0, 3.05, 9.2], fov: 40, near: 0.1, far: 100 }}
+        gl={{ alpha: true, antialias: true, powerPreference: 'high-performance' }}
+        style={{ width: '100%', height: '100%', pointerEvents: 'none' }}
+      >
+        <ResponsiveVictoryCamera isTie={winner === 'tie'} />
+
+        {/* Festive Studio Lighting */}
+        <ambientLight intensity={0.78} />
+        <hemisphereLight args={['#e0f2fe', '#1e293b', 0.65]} />
+        <directionalLight position={[5, 11, 8]} intensity={1.45} castShadow />
+        <directionalLight position={[-6, 6, -5]} intensity={0.9} color={theme.rimLight} />
+        <pointLight position={[0, 1.8, 3.8]} intensity={0.75} color="#fde047" />
+
+        {/* Pedestal */}
+        <CelebrationPedestal winner={winner} />
+
+        {/* Big Celebrating Character(s) */}
+        {winner === 'player' && <CelebratingVoxelCharacter color={PLAYER_COLOR} showCrown />}
+        {winner === 'ai' && <CelebratingVoxelCharacter color={AI_COLOR} showCrown />}
+        {winner === 'tie' && (
+          <>
+            <CelebratingVoxelCharacter
+              color={PLAYER_COLOR}
+              positionX={-1.65}
+              phaseOffset={0}
+              facingAngle={0.22}
+              showCrown
+            />
+            <CelebratingVoxelCharacter
+              color={AI_COLOR}
+              positionX={1.65}
+              phaseOffset={0.48}
+              facingAngle={-0.22}
+              showCrown
+            />
+          </>
+        )}
+
+        {/* 3D Tumbling Voxel Confetti */}
+        <Confetti3D />
+      </Canvas>
+    );
+
+    const actionButtons = (
+      <div className="w-full flex flex-col items-center gap-2">
+        <button
+          type="button"
+          onClick={() => {
+            soundEffects.playUi('confirm');
+            playAgain();
+          }}
+          className={`w-full game-btn game-btn-gold game-btn-sheen pixel-font ${
+            isCompactUi ? 'text-sm sm:text-base px-5 py-2.5' : 'text-base sm:text-xl px-8 py-3 sm:py-3.5'
+          }`}
+        >
+          🔄 JOGAR NOVAMENTE
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            soundEffects.playUi('back');
+            resetToMenu();
+          }}
+          className={`game-btn game-btn-slate pixel-font ${
+            isCompactUi ? 'text-xs px-5 py-1.5' : 'text-xs sm:text-sm px-6 py-2'
+          }`}
+        >
+          🏠 VOLTAR AO MENU
+        </button>
+      </div>
+    );
+
     return (
       <div
-        className="fixed inset-0 h-[100dvh] z-50 flex flex-col items-center justify-between text-white overflow-hidden select-none"
-        style={{ background: theme.bgStyle }}
+        className={`fixed inset-0 z-50 flex ${
+          isCompactLandscape
+            ? 'flex-row items-center justify-center gap-3'
+            : 'flex-col items-center justify-between'
+        } text-white overflow-hidden select-none`}
+        style={{
+          width: 'var(--app-w, 100%)',
+          height: 'var(--app-h, 100dvh)',
+          background: theme.bgStyle,
+          paddingTop: isCompactLandscape ? 'var(--safe-top, 0px)' : undefined,
+          paddingBottom: isCompactLandscape ? 'var(--safe-bottom, 0px)' : undefined,
+          paddingLeft: isCompactLandscape ? 'calc(var(--safe-left, 0px) + 12px)' : undefined,
+          paddingRight: isCompactLandscape ? 'calc(var(--safe-right, 0px) + 12px)' : undefined,
+        }}
       >
         {/* Full-screen foreground 2D confetti cannons */}
         <ForegroundConfettiCanvas />
@@ -765,186 +1009,65 @@ export const FinalScoreboard: React.FC<FinalScoreboardProps> = React.memo(
           style={{ background: theme.haloColor }}
         />
 
-        {/* TOP: Winner Headline + Chunky Arcade Scoreboard */}
-        <div className="relative z-20 w-full max-w-lg px-3 pt-4 sm:pt-7 flex flex-col items-center text-center shrink-0">
-          <h2
-            className={`pixel-font text-4xl sm:text-6xl tracking-wider uppercase leading-none mb-2.5 sm:mb-3.5 game-title-stroke ${theme.titleClass}`}
-          >
-            {theme.title}
-          </h2>
-
-          {/* Arcade Scoreboard Board */}
-          {isHideAndSeek ? (
-            <div className="w-full max-w-sm game-panel px-3.5 py-2.5 sm:px-5 sm:py-3">
-              <div className="flex items-center justify-between gap-2.5">
-                {/* Player Score */}
-                <div
-                  className={`flex-1 flex flex-col items-center game-subpanel py-1.5 px-2 transition-all ${
-                    winner === 'player' ? 'border-[#ffd84d] bg-[#0284c7]/35' : ''
-                  }`}
-                >
-                  <div className="flex items-center gap-1.5 mb-0.5">
-                    <span className="w-2.5 h-2.5 rounded-sm bg-[#3b82f6] border border-[#0a1222] inline-block" />
-                    <span className="pixel-font text-xs sm:text-sm text-[#56ccf2]">VOCÊ</span>
-                    {winner === 'player' && <span className="text-xs">👑</span>}
-                  </div>
-                  <span className="pixel-font text-3xl sm:text-4xl text-white leading-none game-title-stroke">
-                    {match.scorePlayer}
-                  </span>
-                </div>
-
-                <div className="pixel-font text-xl sm:text-2xl text-[#ffd84d] game-title-stroke">
-                  ×
-                </div>
-
-                {/* AI Score */}
-                <div
-                  className={`flex-1 flex flex-col items-center game-subpanel py-1.5 px-2 transition-all ${
-                    winner === 'ai' ? 'border-[#ffd84d] bg-[#e11d48]/35' : ''
-                  }`}
-                >
-                  <div className="flex items-center gap-1.5 mb-0.5">
-                    {winner === 'ai' && <span className="text-xs">👑</span>}
-                    <span className="pixel-font text-xs sm:text-sm text-[#fb7185]">IA</span>
-                    <span className="w-2.5 h-2.5 rounded-sm bg-[#ef4444] border border-[#0a1222] inline-block" />
-                  </div>
-                  <span className="pixel-font text-3xl sm:text-4xl text-white leading-none game-title-stroke">
-                    {match.scoreAI}
-                  </span>
-                </div>
-              </div>
-
-              {/* Overtime callout when tiebreak rounds were played */}
-              {roundWinners.length > BASE_MAX_ROUNDS && (
-                <div className="mt-2 pixel-font text-[10px] sm:text-xs text-[#ffd84d] tracking-wide">
-                  ⚡ PRORROGAÇÃO ({roundWinners.length} RODADAS)
-                </div>
-              )}
-
-              {/* Tactile per-round replay pills */}
-              {roundWinners.length > 0 && (
-                <div className="flex flex-wrap items-center justify-center gap-1.5 mt-2.5 pt-2 border-t-2 border-[#0a1222]/80 max-h-16 overflow-y-auto game-scroll">
-                  {onOpenFullReplay && (
-                    <span className="text-xs mr-0.5" title="Ver replay da rodada">
-                      🎬
-                    </span>
-                  )}
-                  {roundWinners.map((rw, idx) => {
-                    const isOtRound = idx >= BASE_MAX_ROUNDS;
-                    const roundNum = idx + 1;
-                    const btnVariant = rw === 'player' ? 'game-btn-sky' : 'game-btn-red';
-                    if (onOpenFullReplay) {
-                      return (
-                        <button
-                          key={idx}
-                          type="button"
-                          onClick={() => {
-                            soundEffects.playUi('select');
-                            onOpenFullReplay(roundNum);
-                          }}
-                          title={`Ver replay do Round ${roundNum}`}
-                          className={`game-btn ${btnVariant} pixel-font text-[10px] sm:text-[11px] px-2.5 py-1 rounded-lg`}
-                        >
-                          {isOtRound ? '⚡' : ''}R{roundNum}
-                        </button>
-                      );
-                    }
-                    return (
-                      <span
-                        key={idx}
-                        className={`game-btn ${btnVariant} pixel-font text-[10px] sm:text-[11px] px-2.5 py-1 rounded-lg`}
-                      >
-                        {isOtRound ? '⚡' : ''}R{roundNum}
-                      </span>
-                    );
-                  })}
-                </div>
-              )}
+        {isCompactLandscape ? (
+          <>
+            {/* LEFT: 3D Celebrating Character Stage */}
+            <div className="relative z-10 flex-1 h-full min-w-[180px] flex items-center justify-center">
+              {victoryCanvas}
             </div>
-          ) : (
-            <div className="game-panel px-6 py-2.5">
-              <div className="pixel-font text-sm sm:text-base text-[#ffd84d]">
-                PONTUAÇÃO FINAL: {match.scorePlayer}
-              </div>
+
+            {/* RIGHT: Headline, Scoreboard & Actions */}
+            <div className="relative z-20 w-[min(340px,54%)] max-h-full overflow-y-auto game-scroll flex flex-col items-center justify-center gap-2 py-2 pt-9 pr-1 text-center shrink-0">
+              <h2
+                className={`pixel-font text-2xl sm:text-3xl tracking-wider uppercase leading-none game-title-stroke ${theme.titleClass}`}
+              >
+                {theme.title}
+              </h2>
+              {scoreboardPanel}
+              <div className="w-full max-w-xs">{actionButtons}</div>
             </div>
-          )}
-        </div>
+          </>
+        ) : (
+          <>
+            {/* TOP: Winner Headline + Chunky Arcade Scoreboard */}
+            <div
+              className="relative z-20 w-full max-w-lg px-3 flex flex-col items-center text-center shrink-0"
+              style={{
+                paddingTop: `calc(var(--safe-top, 0px) + ${
+                  isShortPortrait || viewport.isNarrow ? 38 : 28
+                }px)`,
+              }}
+            >
+              <h2
+                className={`pixel-font ${
+                  isShortPortrait ? 'text-3xl mb-1.5' : 'text-4xl sm:text-6xl mb-2.5 sm:mb-3.5'
+                } tracking-wider uppercase leading-none game-title-stroke ${theme.titleClass}`}
+              >
+                {theme.title}
+              </h2>
+              {scoreboardPanel}
+            </div>
 
-        {/* CENTER: Big 3D Jumping & Celebrating Voxel Character Stage */}
-        <div className="relative z-10 flex-1 w-full min-h-[200px] flex items-center justify-center">
-          <Canvas
-            shadows
-            dpr={[1, 2]}
-            camera={{ position: [0, 3.05, 9.2], fov: 40, near: 0.1, far: 100 }}
-            gl={{ alpha: true, antialias: true, powerPreference: 'high-performance' }}
-            style={{ width: '100%', height: '100%', pointerEvents: 'none' }}
-          >
-            <ResponsiveVictoryCamera isTie={winner === 'tie'} />
+            {/* CENTER: Big 3D Jumping & Celebrating Voxel Character Stage */}
+            <div
+              className={`relative z-10 flex-1 w-full ${
+                isShortPortrait ? 'min-h-[140px]' : 'min-h-[200px]'
+              } flex items-center justify-center`}
+            >
+              {victoryCanvas}
+            </div>
 
-            {/* Festive Studio Lighting */}
-            <ambientLight intensity={0.78} />
-            <hemisphereLight args={['#e0f2fe', '#1e293b', 0.65]} />
-            <directionalLight position={[5, 11, 8]} intensity={1.45} castShadow />
-            <directionalLight position={[-6, 6, -5]} intensity={0.9} color={theme.rimLight} />
-            <pointLight position={[0, 1.8, 3.8]} intensity={0.75} color="#fde047" />
-
-            {/* Pedestal */}
-            <CelebrationPedestal winner={winner} />
-
-            {/* Big Celebrating Character(s) */}
-            {winner === 'player' && (
-              <CelebratingVoxelCharacter color={PLAYER_COLOR} showCrown />
-            )}
-            {winner === 'ai' && (
-              <CelebratingVoxelCharacter color={AI_COLOR} showCrown />
-            )}
-            {winner === 'tie' && (
-              <>
-                <CelebratingVoxelCharacter
-                  color={PLAYER_COLOR}
-                  positionX={-1.65}
-                  phaseOffset={0}
-                  facingAngle={0.22}
-                  showCrown
-                />
-                <CelebratingVoxelCharacter
-                  color={AI_COLOR}
-                  positionX={1.65}
-                  phaseOffset={0.48}
-                  facingAngle={-0.22}
-                  showCrown
-                />
-              </>
-            )}
-
-            {/* 3D Tumbling Voxel Confetti */}
-            <Confetti3D />
-          </Canvas>
-        </div>
-
-        {/* BOTTOM: Action Buttons */}
-        <div className="relative z-20 w-full max-w-sm px-4 pb-4 sm:pb-7 flex flex-col items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => {
-              soundEffects.playUi('confirm');
-              playAgain();
-            }}
-            className="w-full game-btn game-btn-gold game-btn-sheen pixel-font text-base sm:text-xl px-8 py-3 sm:py-3.5"
-          >
-            🔄 JOGAR NOVAMENTE
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              soundEffects.playUi('back');
-              resetToMenu();
-            }}
-            className="game-btn game-btn-slate pixel-font text-xs sm:text-sm px-6 py-2"
-          >
-            🏠 VOLTAR AO MENU
-          </button>
-        </div>
+            {/* BOTTOM: Action Buttons */}
+            <div
+              className="relative z-20 w-full max-w-sm px-4 flex flex-col items-center shrink-0"
+              style={{
+                paddingBottom: `calc(var(--safe-bottom, 0px) + ${isShortPortrait ? 12 : 24}px)`,
+              }}
+            >
+              {actionButtons}
+            </div>
+          </>
+        )}
       </div>
     );
   },

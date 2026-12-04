@@ -63,6 +63,7 @@ import {
   resolveSurfaceKind,
   soundEffects,
 } from '../utils/soundEffects';
+import { computeResponsiveGameplayZoom } from '../utils/viewport';
 
 interface GeneratedMapData {
   objects: VoxelObject[];
@@ -108,6 +109,7 @@ interface VoxelSeekProps {
   fullReplayCtrlRef?: React.MutableRefObject<FullReplayController>;
   debugMode?: boolean;
   godMode?: boolean;
+  freeCamera?: boolean;
   showGrid?: boolean;
   showCollision?: boolean;
   showWireframe?: boolean;
@@ -129,6 +131,11 @@ interface BuildingOcclusionEntry {
 // Reusable scratch vectors for camera and occlusion ray checks
 const IDLE_CAM_TARGET = new THREE.Vector3(0, 0, 0);
 const IDLE_CAM_POS = new THREE.Vector3(100, 100, 100);
+const scratchOverviewCam = new THREE.OrthographicCamera();
+scratchOverviewCam.position.copy(IDLE_CAM_POS);
+scratchOverviewCam.lookAt(IDLE_CAM_TARGET);
+scratchOverviewCam.updateMatrixWorld(true);
+const scratchOverviewCorner = new THREE.Vector3();
 const scratchFollowTarget = new THREE.Vector3();
 const scratchOccHead = new THREE.Vector3();
 const scratchOccToPlayer = new THREE.Vector3();
@@ -171,6 +178,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       onFlagsChange,
       onReplayActiveChange,
       fullReplayCtrlRef,
+      freeCamera = false,
       showGrid,
       showCollision,
       showWireframe,
@@ -181,7 +189,10 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       mapId,
       roundSessionId = 0,
     } = props;
-    const { camera, controls } = useThree();
+    const { camera, controls, size, gl } = useThree();
+    const viewportSizeRef = useRef({ width: size.width, height: size.height });
+    viewportSizeRef.current.width = size.width;
+    viewportSizeRef.current.height = size.height;
     const keys = useControls();
 
     const settingsRef = useRef(settings);
@@ -838,10 +849,46 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       return entries;
     }, [mapData]);
 
+    const computeOverviewZoom = React.useCallback(
+      (targetWidth: number, targetHeight: number): number | null => {
+        const halfSize = settings.worldSize / 2;
+        const maxH = 20;
+        let minX = Infinity;
+        let maxX = -Infinity;
+        let minY = Infinity;
+        let maxY = -Infinity;
+        const viewMatrix = scratchOverviewCam.matrixWorldInverse;
+
+        for (let sx = -1; sx <= 1; sx += 2) {
+          for (let sy = 0; sy <= 1; sy++) {
+            for (let sz = -1; sz <= 1; sz += 2) {
+              scratchOverviewCorner
+                .set(sx * halfSize, sy * maxH, sz * halfSize)
+                .applyMatrix4(viewMatrix);
+              if (scratchOverviewCorner.x < minX) minX = scratchOverviewCorner.x;
+              if (scratchOverviewCorner.x > maxX) maxX = scratchOverviewCorner.x;
+              if (scratchOverviewCorner.y < minY) minY = scratchOverviewCorner.y;
+              if (scratchOverviewCorner.y > maxY) maxY = scratchOverviewCorner.y;
+            }
+          }
+        }
+
+        const mapWidth3D = maxX - minX;
+        const mapHeight3D = maxY - minY;
+        if (targetWidth > 0 && targetHeight > 0 && mapWidth3D > 0 && mapHeight3D > 0) {
+          const zoomX = targetWidth / mapWidth3D;
+          const zoomY = targetHeight / mapHeight3D;
+          const fitZoom = Math.min(zoomX, zoomY) * 0.9;
+          overviewZoomRef.current = fitZoom;
+          return fitZoom;
+        }
+        return null;
+      },
+      [settings.worldSize],
+    );
+
     const fitCameraToMap = React.useCallback(() => {
       if (!camera || !(camera instanceof THREE.OrthographicCamera)) return;
-      const halfSize = settings.worldSize / 2;
-      const maxH = 20;
 
       camera.position.set(100, 100, 100);
       camera.lookAt(0, 0, 0);
@@ -857,45 +904,14 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       }
       camera.updateMatrixWorld(true);
 
-      const corners = [
-        new THREE.Vector3(-halfSize, 0, -halfSize),
-        new THREE.Vector3(halfSize, 0, -halfSize),
-        new THREE.Vector3(-halfSize, 0, halfSize),
-        new THREE.Vector3(halfSize, 0, halfSize),
-        new THREE.Vector3(-halfSize, maxH, -halfSize),
-        new THREE.Vector3(halfSize, maxH, -halfSize),
-        new THREE.Vector3(-halfSize, maxH, halfSize),
-        new THREE.Vector3(halfSize, maxH, halfSize),
-      ];
-
-      let minX = Infinity;
-      let maxX = -Infinity;
-      let minY = Infinity;
-      let maxY = -Infinity;
-      const viewMatrix = camera.matrixWorldInverse;
-
-      corners.forEach((corner) => {
-        const v = corner.clone().applyMatrix4(viewMatrix);
-        if (v.x < minX) minX = v.x;
-        if (v.x > maxX) maxX = v.x;
-        if (v.y < minY) minY = v.y;
-        if (v.y > maxY) maxY = v.y;
-      });
-
-      const mapWidth3D = maxX - minX;
-      const mapHeight3D = maxY - minY;
-      const frustumWidth = camera.right - camera.left;
-      const frustumHeight = camera.top - camera.bottom;
-
-      if (frustumWidth > 0 && frustumHeight > 0 && mapWidth3D > 0 && mapHeight3D > 0) {
-        const zoomX = frustumWidth / mapWidth3D;
-        const zoomY = frustumHeight / mapHeight3D;
-        const fitZoom = Math.min(zoomX, zoomY) * 0.9;
-        overviewZoomRef.current = fitZoom;
+      const w = viewportSizeRef.current.width || camera.right - camera.left;
+      const h = viewportSizeRef.current.height || camera.top - camera.bottom;
+      const fitZoom = computeOverviewZoom(w, h);
+      if (fitZoom !== null) {
         camera.zoom = fitZoom;
         camera.updateProjectionMatrix();
       }
-    }, [camera, controls, settings.worldSize]);
+    }, [camera, controls, computeOverviewZoom]);
 
     // Apply DevTools cameraZoom slider whenever user adjusts it
     useEffect(() => {
@@ -903,7 +919,9 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         prevCameraZoomRef.current = settings.cameraZoom;
         prepZoomAnimRef.current.active = false;
         if (camera instanceof THREE.OrthographicCamera && status !== GameStatus.IDLE) {
-          camera.zoom = settings.cameraZoom;
+          const w = viewportSizeRef.current.width || window.innerWidth;
+          const h = viewportSizeRef.current.height || window.innerHeight;
+          camera.zoom = computeResponsiveGameplayZoom(settings.cameraZoom, w, h);
           camera.updateProjectionMatrix();
         }
       }
@@ -1076,24 +1094,40 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       camera,
     ]);
 
-    // Handle Camera Fitting on App Load (IDLE), Prep Phase & Window Resize
+    // Handle Camera Fitting & Responsive Zoom on R3F Viewport Resize, Fullscreen, or Mode Change
     useEffect(() => {
-      if (
-        mapData &&
-        (status === GameStatus.IDLE || (!settings.cameraFollow && status === GameStatus.PREP))
-      ) {
+      if (!mapData || size.width <= 0 || size.height <= 0) return;
+
+      gl.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      computeOverviewZoom(size.width, size.height);
+
+      if (status === GameStatus.IDLE || (!settings.cameraFollow && status === GameStatus.PREP)) {
         fitCameraToMap();
+      } else if (prepZoomAnimRef.current.active) {
+        prepZoomAnimRef.current.startZoom = overviewZoomRef.current;
+      } else if (
+        camera instanceof THREE.OrthographicCamera &&
+        settings.cameraFollow &&
+        !freeCamera &&
+        !isReplayActiveRef.current
+      ) {
+        camera.zoom = computeResponsiveGameplayZoom(settings.cameraZoom, size.width, size.height);
+        camera.updateProjectionMatrix();
       }
-
-      const handleResize = () => {
-        if (status === GameStatus.IDLE || (!settings.cameraFollow && status === GameStatus.PREP)) {
-          fitCameraToMap();
-        }
-      };
-
-      window.addEventListener('resize', handleResize);
-      return () => window.removeEventListener('resize', handleResize);
-    }, [fitCameraToMap, settings.cameraFollow, status, mapData]);
+    }, [
+      size.width,
+      size.height,
+      settings.worldSize,
+      settings.cameraZoom,
+      settings.cameraFollow,
+      freeCamera,
+      status,
+      mapData,
+      fitCameraToMap,
+      computeOverviewZoom,
+      camera,
+      gl,
+    ]);
 
     // Listen to DevTools AI Waypath actions
     useEffect(() => {
@@ -3644,7 +3678,12 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           } else {
             const t = Math.min(1, (anim.elapsed - anim.delay) / anim.duration);
             const eased = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
-            camera.zoom = THREE.MathUtils.lerp(anim.startZoom, settings.cameraZoom, eased);
+            const targetGameplayZoom = computeResponsiveGameplayZoom(
+              settings.cameraZoom,
+              viewportSizeRef.current.width || window.innerWidth,
+              viewportSizeRef.current.height || window.innerHeight,
+            );
+            camera.zoom = THREE.MathUtils.lerp(anim.startZoom, targetGameplayZoom, eased);
             camera.updateProjectionMatrix();
             if (t >= 1) {
               anim.active = false;

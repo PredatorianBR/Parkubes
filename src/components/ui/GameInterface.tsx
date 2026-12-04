@@ -1,6 +1,7 @@
 import React from 'react';
 import { GameStatus, GameState, GameSettings, GameMode } from '../../types';
 import { MapPreset } from '../../utils/mapPresets';
+import { useViewport } from '../../hooks/useViewport';
 import { MainMenu } from './MainMenu';
 import { HUD } from './HUD';
 
@@ -10,6 +11,7 @@ export interface GameInterfaceProps {
   prepPhase?: 'intro' | 'countdown';
   flagsCollected?: number;
   flagsRequired?: number;
+  topRightReservedPx?: number;
   godMode?: boolean;
   freezeTimer?: boolean;
   togglePause: () => void;
@@ -38,6 +40,7 @@ export const GameInterface: React.FC<GameInterfaceProps> = React.memo(
     prepPhase,
     flagsCollected,
     flagsRequired,
+    topRightReservedPx,
     godMode,
     freezeTimer,
     togglePause,
@@ -56,10 +59,19 @@ export const GameInterface: React.FC<GameInterfaceProps> = React.memo(
     onOpenFullReplay,
     isFullReplayOpen,
   }) => {
+    const viewport = useViewport();
+    const isCompact = viewport.isCompactHeight || viewport.isNarrow;
+
     return (
       <>
         {godMode && gameState.status === GameStatus.PLAYING && (
-          <div className="absolute top-12 right-2.5 sm:top-16 sm:right-3 pointer-events-none z-20">
+          <div
+            className="absolute pointer-events-none z-20"
+            style={{
+              top: `calc(var(--safe-top, 0px) + ${isCompact ? 40 : 52}px)`,
+              right: `calc(var(--safe-right, 0px) + 10px)`,
+            }}
+          >
             <div className="game-ribbon bg-[#e11d48] text-white text-[10px] sm:text-xs pixel-font px-2.5 py-0.5 animate-pulse">
               ⚡ MODO DEUS
             </div>
@@ -74,6 +86,7 @@ export const GameInterface: React.FC<GameInterfaceProps> = React.memo(
           prepPhase={prepPhase}
           flagsCollected={flagsCollected}
           flagsRequired={flagsRequired}
+          topRightReservedPx={topRightReservedPx}
           showMission={showMission}
           freezeTimer={freezeTimer}
           togglePause={togglePause}

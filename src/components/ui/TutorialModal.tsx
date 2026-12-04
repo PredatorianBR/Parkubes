@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { soundEffects } from '../../utils/soundEffects';
+import { useViewport } from '../../hooks/useViewport';
 
 interface TutorialModalProps {
   isOpen: boolean;
@@ -139,6 +140,7 @@ const TUTORIAL_PAGES: readonly TutorialPage[] = [
 
 export const TutorialModal: React.FC<TutorialModalProps> = React.memo(({ isOpen, onClose }) => {
   const [pageIdx, setPageIdx] = useState(0);
+  const viewport = useViewport();
 
   useEffect(() => {
     if (isOpen) {
@@ -147,6 +149,9 @@ export const TutorialModal: React.FC<TutorialModalProps> = React.memo(({ isOpen,
   }, [isOpen]);
 
   if (!isOpen) return null;
+
+  const isCompactLandscape = viewport.isCompactLandscape;
+  const isCompactUi = isCompactLandscape || viewport.isCompactHeight || viewport.isNarrow;
 
   const page = TUTORIAL_PAGES[pageIdx];
   const isFirst = pageIdx === 0;
@@ -159,11 +164,27 @@ export const TutorialModal: React.FC<TutorialModalProps> = React.memo(({ isOpen,
 
   return (
     <div
-      className="fixed inset-0 z-[65] bg-[#070f1e]/78 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5"
+      className="fixed inset-0 z-[65] bg-[#070f1e]/78 backdrop-blur-sm flex items-center justify-center"
+      style={{
+        paddingTop: `calc(var(--safe-top, 0px) + ${isCompactUi ? 8 : 16}px)`,
+        paddingBottom: `calc(var(--safe-bottom, 0px) + ${isCompactUi ? 8 : 16}px)`,
+        paddingLeft: `calc(var(--safe-left, 0px) + 12px)`,
+        paddingRight: `calc(var(--safe-right, 0px) + 12px)`,
+      }}
       onClick={handleCloseBack}
     >
       <div
-        className="game-panel game-pop-in w-full max-w-lg max-h-[88dvh] flex flex-col p-3.5 sm:p-5 gap-3 text-left"
+        className={`game-panel game-pop-in w-full ${
+          isCompactLandscape
+            ? 'max-w-3xl p-3 gap-2'
+            : isCompactUi
+              ? 'max-w-lg p-3 gap-2.5'
+              : 'max-w-lg p-3.5 sm:p-5 gap-3'
+        } flex flex-col text-left`}
+        style={{
+          maxHeight:
+            'calc(var(--app-h, 100dvh) - var(--safe-top, 0px) - var(--safe-bottom, 0px) - 20px)',
+        }}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -206,12 +227,23 @@ export const TutorialModal: React.FC<TutorialModalProps> = React.memo(({ isOpen,
         </div>
 
         {/* Concise Cards for Current Page */}
-        <div className="flex-1 overflow-y-auto game-scroll space-y-2.5 pr-0.5">
+        <div
+          className={`flex-1 overflow-y-auto game-scroll pr-0.5 ${
+            isCompactLandscape ? 'grid grid-cols-2 gap-2' : 'space-y-2.5'
+          }`}
+        >
           {page.cards.map((card) => (
-            <div key={card.title} className="game-subpanel p-3 sm:p-3.5 space-y-1.5">
+            <div
+              key={card.title}
+              className={`game-subpanel ${
+                isCompactUi ? 'p-2.5 space-y-1' : 'p-3 sm:p-3.5 space-y-1.5'
+              }`}
+            >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <span className="text-xl sm:text-2xl leading-none">{card.icon}</span>
+                  <span className={`${isCompactUi ? 'text-lg' : 'text-xl sm:text-2xl'} leading-none`}>
+                    {card.icon}
+                  </span>
                   <h3
                     className="pixel-font text-xs sm:text-sm tracking-wide"
                     style={{ color: card.accentColor }}
@@ -238,7 +270,13 @@ export const TutorialModal: React.FC<TutorialModalProps> = React.memo(({ isOpen,
                   </div>
                 )}
               </div>
-              <p className="game-ui text-xs sm:text-[13px] leading-relaxed text-[#dbe7fa]">
+              <p
+                className={`game-ui ${
+                  isCompactUi
+                    ? 'text-[11px] leading-snug'
+                    : 'text-xs sm:text-[13px] leading-relaxed'
+                } text-[#dbe7fa]`}
+              >
                 {card.body}
               </p>
             </div>

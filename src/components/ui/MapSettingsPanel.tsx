@@ -7,6 +7,7 @@ import {
   StructuralBiomeKey,
 } from '../../utils/mapPresets';
 import { soundEffects, SoundVolumes } from '../../utils/soundEffects';
+import { useViewport } from '../../hooks/useViewport';
 
 interface MapSettingsPanelProps {
   settings: GameSettings;
@@ -37,6 +38,9 @@ const sliderPct = (value: number, min: number, max: number): number => {
 
 export const MapSettingsPanel: React.FC<MapSettingsPanelProps> = React.memo(
   ({ settings, updateSetting, updateRatio, resetRatios, applyMapPreset }) => {
+    const viewport = useViewport();
+    const isCompactLandscape = viewport.isCompactLandscape;
+
     const [activeTab, setActiveTab] = useState<WorkshopTab>('scenario');
     const [volumes, setVolumes] = useState<SoundVolumes>(() => soundEffects.getVolumes());
 
@@ -64,7 +68,7 @@ export const MapSettingsPanel: React.FC<MapSettingsPanelProps> = React.memo(
     )?.id;
 
     return (
-      <div className="w-full text-left flex flex-col gap-3">
+      <div className={`w-full text-left flex flex-col ${isCompactLandscape ? 'gap-2' : 'gap-3'}`}>
         {/* TACTILE TAB BAR */}
         <div className="grid grid-cols-3 gap-1.5 game-subpanel p-1.5">
           {(
@@ -83,7 +87,9 @@ export const MapSettingsPanel: React.FC<MapSettingsPanelProps> = React.memo(
                   if (activeTab !== tab.id) soundEffects.playUi('tab');
                   setActiveTab(tab.id);
                 }}
-                className={`pixel-font text-[10px] sm:text-xs py-2 px-2 rounded-lg transition-all ${
+                className={`pixel-font text-[10px] sm:text-xs ${
+                  isCompactLandscape ? 'py-1.5' : 'py-2'
+                } px-2 rounded-lg transition-all ${
                   isActive
                     ? 'game-btn game-btn-gold'
                     : 'text-[#b7c8e6] hover:text-white hover:bg-white/5 border-2 border-transparent'
@@ -97,9 +103,9 @@ export const MapSettingsPanel: React.FC<MapSettingsPanelProps> = React.memo(
 
         {/* TAB 1: CENÁRIO & MAPA/RIO */}
         {activeTab === 'scenario' && (
-          <div className="space-y-3">
-            <div className="game-subpanel p-3">
-              <div className="flex justify-between items-center mb-2.5">
+          <div className={isCompactLandscape ? 'grid grid-cols-2 gap-2.5 items-start' : 'space-y-3'}>
+            <div className={`game-subpanel ${isCompactLandscape ? 'p-2.5' : 'p-3'}`}>
+              <div className="flex justify-between items-center mb-2">
                 <h3 className="pixel-font text-xs sm:text-sm text-[#ffd84d] tracking-wide">
                   CENÁRIOS PRONTOS
                 </h3>
@@ -126,7 +132,7 @@ export const MapSettingsPanel: React.FC<MapSettingsPanelProps> = React.memo(
                         applyMapPreset?.(preset);
                       }}
                       title={preset.description}
-                      className={`game-btn px-2.5 py-2 text-xs font-bold flex items-center justify-center gap-1.5 ${
+                      className={`game-btn px-2 py-2 text-xs font-bold flex items-center justify-center gap-1.5 ${
                         isSelected ? 'game-btn-gold' : 'game-btn-slate'
                       }`}
                     >
@@ -138,11 +144,11 @@ export const MapSettingsPanel: React.FC<MapSettingsPanelProps> = React.memo(
               </div>
             </div>
 
-            <div className="game-subpanel p-3 space-y-3">
+            <div className={`game-subpanel ${isCompactLandscape ? 'p-2.5 space-y-2' : 'p-3 space-y-3'}`}>
               <h3 className="pixel-font text-xs sm:text-sm text-[#56ccf2] tracking-wide">
                 🌊 TAMANHO & RIO
               </h3>
-              <div className="space-y-2.5">
+              <div className={isCompactLandscape ? 'space-y-2' : 'space-y-2.5'}>
                 <div className="flex flex-col gap-1">
                   <label className="game-ui text-xs font-semibold text-[#b7c8e6] flex justify-between">
                     <span>Tamanho do Mapa</span>
@@ -234,7 +240,7 @@ export const MapSettingsPanel: React.FC<MapSettingsPanelProps> = React.memo(
 
         {/* TAB 2: TERRENO & CONSTRUÇÕES */}
         {activeTab === 'terrain' && (
-          <div className="game-subpanel p-3 space-y-3">
+          <div className={`game-subpanel ${isCompactLandscape ? 'p-2.5 space-y-2' : 'p-3 space-y-3'}`}>
             <div className="flex justify-between items-center">
               <h3 className="pixel-font text-xs sm:text-sm text-[#56ccf2] tracking-wide">
                 PROPORÇÃO DE CONSTRUÇÕES
@@ -260,7 +266,11 @@ export const MapSettingsPanel: React.FC<MapSettingsPanelProps> = React.memo(
               })}
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2.5">
+            <div
+              className={`grid ${
+                isCompactLandscape ? 'grid-cols-2 gap-x-3 gap-y-2' : 'grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2.5'
+              }`}
+            >
               {BIOME_META.map((b) => {
                 const rawVal = settings.ratios[b.key];
                 const clampedVal = Math.min(60, rawVal);
@@ -340,11 +350,15 @@ export const MapSettingsPanel: React.FC<MapSettingsPanelProps> = React.memo(
 
         {/* TAB 3: ÁUDIO & VOLUMES */}
         {activeTab === 'audio' && (
-          <div className="game-subpanel p-3 space-y-3">
+          <div className={`game-subpanel ${isCompactLandscape ? 'p-2.5 space-y-2' : 'p-3 space-y-3'}`}>
             <h3 className="pixel-font text-xs sm:text-sm text-[#4ade80] tracking-wide">
               🔊 MIXER DE ÁUDIO
             </h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div
+              className={`grid ${
+                isCompactLandscape ? 'grid-cols-2 gap-x-3 gap-y-2' : 'grid-cols-1 sm:grid-cols-2 gap-3'
+              }`}
+            >
               {[
                 {
                   key: 'master' as const,
@@ -376,7 +390,9 @@ export const MapSettingsPanel: React.FC<MapSettingsPanelProps> = React.memo(
                 return (
                   <div
                     key={item.key}
-                    className={`flex flex-col gap-1 ${item.spanFull ? 'sm:col-span-2' : ''}`}
+                    className={`flex flex-col gap-1 ${
+                      item.spanFull ? (isCompactLandscape ? 'col-span-2' : 'sm:col-span-2') : ''
+                    }`}
                   >
                     <label className="game-ui text-xs font-semibold text-[#e2ecf8] flex justify-between">
                       <span>{item.label}</span>

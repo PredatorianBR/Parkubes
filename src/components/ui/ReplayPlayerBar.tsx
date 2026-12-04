@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { FullReplayController } from '../../types';
 import { soundEffects } from '../../utils/soundEffects';
+import { useViewport } from '../../hooks/useViewport';
 
 interface ReplayPlayerBarProps {
   ctrlRef: React.MutableRefObject<FullReplayController>;
@@ -10,6 +11,9 @@ interface ReplayPlayerBarProps {
 const SPEEDS = [0.25, 0.5, 1, 2] as const;
 
 export const ReplayPlayerBar: React.FC<ReplayPlayerBarProps> = ({ ctrlRef, onClose }) => {
+  const viewport = useViewport();
+  const isCompact = viewport.isCompactHeight || viewport.isNarrow;
+
   const [time, setTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [playing, setPlaying] = useState(true);
@@ -72,7 +76,11 @@ export const ReplayPlayerBar: React.FC<ReplayPlayerBarProps> = ({ ctrlRef, onClo
     return (
       <div
         data-no-tap-jump="true"
-        className="fixed bottom-3 right-3 z-[1002] flex items-center gap-2 pointer-events-auto select-none"
+        className="fixed z-[1002] flex items-center gap-2 pointer-events-auto select-none"
+        style={{
+          bottom: `calc(var(--safe-bottom, 0px) + ${isCompact ? 8 : 12}px)`,
+          right: `calc(var(--safe-right, 0px) + ${isCompact ? 8 : 12}px)`,
+        }}
       >
         <button
           type="button"
@@ -102,10 +110,17 @@ export const ReplayPlayerBar: React.FC<ReplayPlayerBarProps> = ({ ctrlRef, onClo
   return (
     <div
       data-no-tap-jump="true"
-      className="fixed bottom-3 left-1/2 -translate-x-1/2 z-[1002] w-[94vw] max-w-lg game-panel px-3.5 py-2.5 sm:px-5 sm:py-3 pointer-events-auto select-none"
+      className={`fixed left-1/2 -translate-x-1/2 z-[1002] w-[94vw] max-w-lg game-panel ${
+        isCompact ? 'px-2.5 py-2' : 'px-3.5 py-2.5 sm:px-5 sm:py-3'
+      } pointer-events-auto select-none`}
+      style={{
+        bottom: `calc(var(--safe-bottom, 0px) + ${isCompact ? 8 : 12}px)`,
+        maxWidth:
+          'calc(var(--app-w, 100vw) - var(--safe-left, 0px) - var(--safe-right, 0px) - 16px)',
+      }}
     >
       {/* Timeline scrubber */}
-      <div className="flex items-center gap-2.5 mb-2.5">
+      <div className={`flex items-center gap-2.5 ${isCompact ? 'mb-1.5' : 'mb-2.5'}`}>
         <span className="game-ui text-xs font-bold text-[#56ccf2] min-w-[40px]">
           {time.toFixed(1)}s
         </span>

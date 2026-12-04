@@ -27,6 +27,8 @@ import {
   requestFullscreenSafe,
   setUserExitedFullscreen,
 } from './utils/fullscreen';
+import { clampDevToolsWidth, computeTopRightReservedWidth } from './utils/viewport';
+import { useViewport } from './hooks/useViewport';
 import {
   BASE_MAX_ROUNDS,
   advanceToNextRound,
@@ -568,14 +570,18 @@ const GameLayout: React.FC<{
       ];
     }, [sunAzimuth, sunElevation]);
 
+    const viewport = useViewport();
+    const isCompactUi = viewport.isCompactHeight || viewport.isNarrow;
+    const clampedDevToolsWidth = clampDevToolsWidth(devToolsWidth, viewport.width);
+
     const levaTheme = useMemo(
       () => ({
         sizes: {
-          rootWidth: `${devToolsWidth}px`,
-          controlWidth: '110px',
+          rootWidth: `${clampedDevToolsWidth}px`,
+          controlWidth: viewport.isNarrow ? '96px' : '110px',
           numberInputMinWidth: '40px',
           scrubberWidth: '12px',
-          rowHeight: '26px',
+          rowHeight: isCompactUi ? '24px' : '26px',
         },
         space: {
           rowGap: '4px',
@@ -591,7 +597,7 @@ const GameLayout: React.FC<{
           toolTipBackground: `rgba(10, 10, 14, ${devToolsOpacity})`,
         },
       }),
-      [devToolsWidth, devToolsOpacity],
+      [clampedDevToolsWidth, devToolsOpacity, viewport.isNarrow, isCompactUi],
     );
 
     const handleCanvasContextMenu = useCallback((e: React.MouseEvent) => {
@@ -645,13 +651,10 @@ const GameLayout: React.FC<{
     }, []);
 
     const fullscreenSupported = useMemo(() => isFullscreenSupported(), []);
-    const [isFullscreen, setIsFullscreen] = useState<boolean>(() => isFullscreenActive());
+    const isFullscreen = viewport.isFullscreen;
 
     useEffect(() => {
       if (!fullscreenSupported) return;
-      const syncFs = () => setIsFullscreen(isFullscreenActive());
-      document.addEventListener('fullscreenchange', syncFs);
-      document.addEventListener('webkitfullscreenchange', syncFs);
 
       const enterOnFirstGesture = () => {
         window.removeEventListener('pointerdown', enterOnFirstGesture);
@@ -672,8 +675,6 @@ const GameLayout: React.FC<{
       }
 
       return () => {
-        document.removeEventListener('fullscreenchange', syncFs);
-        document.removeEventListener('webkitfullscreenchange', syncFs);
         window.removeEventListener('pointerdown', enterOnFirstGesture);
         window.removeEventListener('keydown', enterOnFirstGesture);
       };
@@ -754,13 +755,17 @@ const GameLayout: React.FC<{
       }
     }, [status]);
 
+    const topRightButtonCount = 2 + (fullscreenSupported ? 1 : 0) + (showPerfMonitor ? 1 : 0);
+    const topRightReservedPx = computeTopRightReservedWidth(topRightButtonCount, isCompactUi);
+
     const enhancedGameInterfaceProps = useMemo(
       () => ({
         ...gameInterfaceProps,
         onOpenFullReplay: handleOpenFullReplay,
         isFullReplayOpen,
+        topRightReservedPx,
       }),
-      [gameInterfaceProps, handleOpenFullReplay, isFullReplayOpen],
+      [gameInterfaceProps, handleOpenFullReplay, isFullReplayOpen, topRightReservedPx],
     );
 
     // Prevent browser pinch-zoom when using multi-touch on-screen controls (joystick + jump)
@@ -787,33 +792,74 @@ const GameLayout: React.FC<{
       };
     }, []);
 
+    const utilBtnPad = isCompactUi ? 'px-2 py-1 text-[11px]' : 'px-2.5 py-1.5 text-xs';
+
     return (
       <>
         {catchBanner.phase === 'freeze' && (
           <div
-            className={`fixed top-5 left-1/2 -translate-x-1/2 z-[1001] pointer-events-none select-none`}
+            className="fixed left-1/2 -translate-x-1/2 z-[1001] pointer-events-none select-none"
+            style={{
+              top: `calc(var(--safe-top, 0px) + ${isCompactUi ? 8 : 14}px)`,
+              maxWidth: 'calc(100% - 24px)',
+            }}
           >
             <div
-              className={`game-ribbon game-pop-in px-7 py-2.5 ${
+              className={`game-ribbon game-pop-in ${isCompactUi ? 'px-4 py-1.5' : 'px-7 py-2.5'} ${
                 catchBanner.playerWon ? 'bg-[#16a34a]' : 'bg-[#e11d48]'
               }`}
             >
-              <span className="pixel-font text-3xl sm:text-5xl tracking-wider uppercase whitespace-nowrap text-white game-title-stroke">
+              <span
+                className={`pixel-font ${
+                  isCompactUi ? 'text-xl sm:text-3xl' : 'text-3xl sm:text-5xl'
+                } tracking-wider uppercase whitespace-nowrap text-white game-title-stroke`}
+              >
                 {catchBanner.playerWon ? 'VOCÊ PEGOU!' : 'VOCÊ FOI PEGO!'}
               </span>
             </div>
           </div>
         )}
         {(catchBanner.phase === 'rewind' || catchBanner.phase === 'replay' || isFullReplayOpen) && (
-          <div className="fixed top-3.5 left-1/2 -translate-x-1/2 z-[1001] pointer-events-none select-none game-hud-pill flex items-center gap-2.5 px-5 py-1.5 border-[#e11d48]">
+          <div
+            className={`fixed ${
+              viewport.width < 520 ? '' : 'left-1/2 -translate-x-1/2'
+            } z-[1001] pointer-events-none select-none game-hud-pill flex items-center ${
+              isCompactUi ? 'gap-1.5 px-3 py-1' : 'gap-2.5 px-5 py-1.5'
+            } border-[#e11d48]`}
+            style={{
+              top: `calc(var(--safe-top, 0px) + ${isCompactUi ? 8 : 14}px)`,
+              ...(viewport.width < 520
+                ? {
+                    left: 'calc(var(--safe-left, 0px) + 8px)',
+                    maxWidth: `calc(var(--app-w, 100vw) - var(--safe-left, 0px) - var(--safe-right, 0px) - ${
+                      topRightReservedPx + 16
+                    }px)`,
+                  }
+                : {
+                    maxWidth: `calc(var(--app-w, 100vw) - var(--safe-left, 0px) - var(--safe-right, 0px) - ${
+                      topRightReservedPx * 2
+                    }px)`,
+                  }),
+            }}
+          >
             {catchBanner.phase === 'rewind' ? (
-              <span className="text-xl sm:text-3xl text-[#ffd84d] animate-pulse leading-none">
+              <span
+                className={`${
+                  isCompactUi ? 'text-base sm:text-xl' : 'text-xl sm:text-3xl'
+                } text-[#ffd84d] animate-pulse leading-none shrink-0`}
+              >
                 ⏪
               </span>
             ) : (
-              <span className="w-3 h-3 rounded-full bg-[#fb7185] border border-[#0a1222] animate-pulse shadow-[0_0_10px_#fb7185]" />
+              <span className="w-3 h-3 rounded-full bg-[#fb7185] border border-[#0a1222] animate-pulse shadow-[0_0_10px_#fb7185] shrink-0" />
             )}
-            <span className="pixel-font text-2xl sm:text-4xl tracking-[0.16em] text-white game-title-stroke">
+            <span
+              className={`pixel-font ${
+                isCompactUi
+                  ? 'text-base sm:text-xl tracking-[0.12em]'
+                  : 'text-2xl sm:text-4xl tracking-[0.16em]'
+              } text-white game-title-stroke truncate`}
+            >
               {selectedReplayRound ? `REPLAY • R${selectedReplayRound}` : 'REPLAY'}
             </span>
           </div>
@@ -823,13 +869,17 @@ const GameLayout: React.FC<{
         )}
         <div
           data-no-tap-jump="true"
-          className="fixed top-2 right-2 sm:top-3 sm:right-3 z-[1002] flex items-center gap-1.5 pointer-events-auto"
+          className="fixed z-[1002] flex items-center gap-1.5 pointer-events-auto"
+          style={{
+            top: `calc(var(--safe-top, 0px) + ${isCompactUi ? 6 : 12}px)`,
+            right: `calc(var(--safe-right, 0px) + ${isCompactUi ? 8 : 12}px)`,
+          }}
         >
           <button
             type="button"
             onClick={handleToggleSound}
             title={isMuted ? 'Ativar sons' : 'Silenciar sons'}
-            className={`game-icon-btn px-2.5 py-1.5 text-xs font-bold transition-all ${
+            className={`game-icon-btn ${utilBtnPad} font-bold transition-all ${
               isMuted
                 ? 'bg-[#e11d48] text-white'
                 : 'bg-[#1f3358]/95 text-[#fffdf5] hover:bg-[#2a4575]'
@@ -843,7 +893,7 @@ const GameLayout: React.FC<{
               onClick={handleToggleFullscreen}
               title={isFullscreen ? 'Sair da tela cheia' : 'Tela cheia'}
               aria-label={isFullscreen ? 'Sair da tela cheia' : 'Tela cheia'}
-              className={`game-icon-btn px-2.5 py-1.5 text-xs font-bold flex items-center justify-center transition-all ${
+              className={`game-icon-btn ${utilBtnPad} font-bold flex items-center justify-center transition-all ${
                 isFullscreen
                   ? 'bg-[#0284c7] text-white hover:bg-[#0ea5e9]'
                   : 'bg-[#1f3358]/95 text-[#fffdf5] hover:bg-[#2a4575]'
@@ -871,7 +921,7 @@ const GameLayout: React.FC<{
               type="button"
               onClick={handleTogglePerfMonitor}
               title="Ocultar gráficos de performance"
-              className="game-icon-btn px-2.5 py-1.5 text-xs font-bold bg-[#0284c7] text-white hover:bg-[#0ea5e9]"
+              className={`game-icon-btn ${utilBtnPad} font-bold bg-[#0284c7] text-white hover:bg-[#0ea5e9]`}
             >
               📊
             </button>
@@ -880,7 +930,7 @@ const GameLayout: React.FC<{
             type="button"
             onClick={handleToggleDevTools}
             title={showDevTools ? 'Ocultar barra DevTools' : 'Mostrar barra DevTools'}
-            className={`game-icon-btn px-2.5 py-1.5 text-xs font-bold transition-all ${
+            className={`game-icon-btn ${utilBtnPad} font-bold transition-all ${
               showDevTools
                 ? 'bg-[#ffd84d] text-[#1f1404]'
                 : 'bg-[#1f3358]/95 text-[#e2ecf8] hover:bg-[#2a4575]'
@@ -904,6 +954,7 @@ const GameLayout: React.FC<{
         >
           <Canvas
             shadows
+            dpr={[1, 2]}
             frameloop={status === GameStatus.GAME_OVER && !isFullReplayOpen ? 'demand' : 'always'}
             gl={CANVAS_GL_CONFIG}
             onContextMenu={handleCanvasContextMenu}
@@ -949,6 +1000,7 @@ const GameLayout: React.FC<{
               onReplayActiveChange={setCatchBanner}
               fullReplayCtrlRef={fullReplayCtrlRef}
               godMode={godMode}
+              freeCamera={freeCamera}
               showGrid={showGrid}
               showCollision={showCollision}
               showWireframe={showWireframe}
@@ -985,6 +1037,7 @@ const GameLayout: React.FC<{
 );
 
 const App: React.FC = () => {
+  useViewport();
   const [gameState, setGameState] = useState<GameState>(() => {
     const initialDev = useGameStore.getState().devSettings;
     return {
@@ -1312,7 +1365,10 @@ const App: React.FC = () => {
   );
 
   return (
-    <div className="relative w-full h-[100dvh] bg-gray-950 select-none overflow-hidden">
+    <div
+      className="relative w-full h-full bg-gray-950 select-none overflow-hidden"
+      style={{ width: 'var(--app-w, 100%)', height: 'var(--app-h, 100dvh)' }}
+    >
       <GameLayout
         status={gameState.status}
         mode={gameState.mode}

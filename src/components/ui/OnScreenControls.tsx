@@ -1,4 +1,6 @@
 import React, { useEffect, useState, useRef, useCallback } from 'react';
+import { useViewport } from '../../hooks/useViewport';
+import { computeJoystickMetrics } from '../../utils/viewport';
 
 const INTERACTIVE_SELECTOR =
   'button, a, input, select, textarea, label, [role="button"], [role="slider"], [contenteditable="true"], [data-no-tap-jump], [class*="leva-"], [class*="leva__"], #leva__root';
@@ -15,6 +17,13 @@ export interface OnScreenControlsProps {
 
 export const OnScreenControls: React.FC<OnScreenControlsProps> = React.memo(
   ({ visible, disableTapJump = false }) => {
+    const viewport = useViewport();
+    const joy = computeJoystickMetrics(viewport.width, viewport.height);
+    const viewportWidthRef = useRef(viewport.width);
+    viewportWidthRef.current = viewport.width;
+    const joyRadiusRef = useRef(joy.diameter / 2);
+    joyRadiusRef.current = joy.diameter / 2;
+
     const joystickRef = useRef<HTMLDivElement>(null);
     const joystickPointerIdRef = useRef<number | null>(null);
     const joystickOriginRef = useRef<{ x: number; y: number } | null>(null);
@@ -74,6 +83,13 @@ export const OnScreenControls: React.FC<OnScreenControlsProps> = React.memo(
       };
     }, [visible, dispatchAnalogEnd, dispatchKey]);
 
+    // Reset active touch/joystick pointers if screen size, orientation, or fullscreen changes
+    useEffect(() => {
+      clearJoystick();
+      releaseAllJumps();
+      setTapRipple(null);
+    }, [viewport.width, viewport.height, viewport.isFullscreen, clearJoystick, releaseAllJumps]);
+
     // Release jump if tap-to-jump becomes temporarily disabled (e.g. DevTools free camera / replay)
     useEffect(() => {
       if (disableTapJump) {
@@ -93,7 +109,7 @@ export const OnScreenControls: React.FC<OnScreenControlsProps> = React.memo(
         const origin = joystickOriginRef.current;
         if (!origin) return;
         const rect = joystickRef.current?.getBoundingClientRect();
-        const radius = rect && rect.width > 0 ? rect.width / 2 : 56;
+        const radius = rect && rect.width > 0 ? rect.width / 2 : joyRadiusRef.current;
 
         const dx = clientX - origin.x;
         const dy = clientY - origin.y;
@@ -123,7 +139,7 @@ export const OnScreenControls: React.FC<OnScreenControlsProps> = React.memo(
         if (e.pointerType === 'mouse' && e.button !== 0) return;
         if (isInteractiveTarget(e.target)) return;
 
-        const screenMidX = window.innerWidth / 2;
+        const screenMidX = viewportWidthRef.current / 2;
         if (e.clientX < screenMidX) {
           // Floating joystick on left half: align center right where the finger lands
           if (joystickPointerIdRef.current === null) {
@@ -226,9 +242,18 @@ export const OnScreenControls: React.FC<OnScreenControlsProps> = React.memo(
           className={`${
             isActive
               ? 'fixed -translate-x-1/2 -translate-y-1/2 border-[#56ccf2]/80 bg-[#0d1930]/60 opacity-95 shadow-[0_6px_20px_rgba(0,0,0,0.45),inset_0_2px_6px_rgba(0,0,0,0.45)]'
-              : 'absolute bottom-4 left-4 sm:bottom-10 sm:left-10 border-white/25 bg-[#0d1930]/35 opacity-45'
-          } w-28 h-28 sm:w-40 sm:h-40 border-[3px] sm:border-4 rounded-full pointer-events-none backdrop-blur-sm flex items-center justify-center transition-opacity touch-none`}
-          style={isActive ? { left: joystickOrigin.x, top: joystickOrigin.y } : undefined}
+              : 'absolute border-white/25 bg-[#0d1930]/35 opacity-45'
+          } border-[3px] sm:border-4 rounded-full pointer-events-none backdrop-blur-sm flex items-center justify-center transition-opacity touch-none`}
+          style={{
+            width: joy.diameter,
+            height: joy.diameter,
+            ...(isActive
+              ? { left: joystickOrigin.x, top: joystickOrigin.y }
+              : {
+                  left: `calc(var(--safe-left, 0px) + ${joy.marginX}px)`,
+                  bottom: `calc(var(--safe-bottom, 0px) + ${joy.marginY}px)`,
+                }),
+          }}
         >
           {/* Subtle cardinal directional ticks */}
           <span className="absolute top-1.5 w-1.5 h-1.5 rounded-full bg-white/30" />
@@ -238,12 +263,16 @@ export const OnScreenControls: React.FC<OnScreenControlsProps> = React.memo(
 
           {/* Beveled Analog Puck */}
           <div
-            className={`w-11 h-11 sm:w-16 sm:h-16 rounded-full border-[3px] border-[#0a1222] absolute pointer-events-none shadow-[0_4px_0_#0a1222,inset_0_3px_0_rgba(255,255,255,0.55)] ${
+            className={`rounded-full border-[3px] border-[#0a1222] absolute pointer-events-none shadow-[0_4px_0_#0a1222,inset_0_3px_0_rgba(255,255,255,0.55)] ${
               isActive
                 ? 'bg-gradient-to-b from-[#56ccf2] to-[#0284c7]'
                 : 'bg-gradient-to-b from-white/55 to-white/25'
             }`}
-            style={{ transform: `translate(${knobPos.x}px, ${knobPos.y}px)` }}
+            style={{
+              width: joy.knobSize,
+              height: joy.knobSize,
+              transform: `translate(${knobPos.x}px, ${knobPos.y}px)`,
+            }}
           />
         </div>
       </div>
