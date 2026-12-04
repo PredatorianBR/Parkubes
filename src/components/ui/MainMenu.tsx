@@ -404,7 +404,9 @@ export const MainMenu: React.FC<MainMenuProps> = React.memo(
 
     return (
       <div
-        className="absolute inset-0 bg-gradient-to-b from-[#081224]/65 via-transparent to-[#081224]/88 flex flex-col items-center text-white z-50 text-center overflow-y-auto game-scroll"
+        className={`absolute inset-0 bg-gradient-to-b ${
+          gameState.status === GameStatus.ROUND_OVER ? 'from-transparent' : 'from-[#081224]/65'
+        } via-transparent to-[#081224]/88 flex flex-col items-center text-white z-50 text-center overflow-y-auto game-scroll`}
         style={{
           paddingTop: `calc(var(--safe-top, 0px) + ${viewport.isCompactHeight ? 38 : 44}px)`,
           paddingBottom: `calc(var(--safe-bottom, 0px) + ${viewport.isCompactHeight ? 10 : 16}px)`,
@@ -516,7 +518,7 @@ export const MainMenu: React.FC<MainMenuProps> = React.memo(
 
         {gameState.status === GameStatus.ROUND_OVER && (
           <div
-            className={`game-panel game-pop-in w-full my-auto ${
+            className={`game-panel game-pop-in w-full mt-auto ${
               isCompactLandscape
                 ? 'max-w-xl p-3.5 grid grid-cols-2 items-center gap-3'
                 : isCompactUi
