@@ -1115,7 +1115,9 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         camera instanceof THREE.OrthographicCamera &&
         settings.cameraFollow &&
         !freeCamera &&
-        !isReplayActiveRef.current
+        !isReplayActiveRef.current &&
+        status !== GameStatus.ROUND_OVER &&
+        status !== GameStatus.GAME_OVER
       ) {
         camera.zoom = computeResponsiveGameplayZoom(settings.cameraZoom, size.width, size.height);
         camera.updateProjectionMatrix();
@@ -3726,6 +3728,10 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         if (ctrl) {
           if (isHoldingOverview) {
             ctrl.target.set(0, 0, 0);
+          } else if (status === GameStatus.ROUND_OVER || status === GameStatus.GAME_OVER) {
+            scratchFollowTarget.copy(playerPos.current).add(aiPos.current).multiplyScalar(0.5);
+            scratchFollowTarget.y += 0.8;
+            ctrl.target.lerp(scratchFollowTarget, Math.min(1, dt * 3.0));
           } else {
             scratchFollowTarget.copy(playerPos.current);
             ctrl.target.lerp(scratchFollowTarget, Math.min(1, dt * 3.0));
