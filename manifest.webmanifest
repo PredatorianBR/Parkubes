@@ -1,0 +1,10 @@
+{
+  "name": "Parkubes",
+  "short_name": "Parkubes",
+  "description": "Parkour 3D e Esconde-Esconde em blocos voxel",
+  "start_url": "./",
+  "display": "fullscreen",
+  "orientation": "any",
+  "background_color": "#0b1528",
+  "theme_color": "#0b1528"
+}
