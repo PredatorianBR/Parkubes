@@ -3343,38 +3343,22 @@ export function syncAIVisualsAndGaze(
   vs.isWallClimbing = aiPhysicsOutput.isWallClimbing;
   vs.wallClimbProgress = aiPhysicsOutput.wallClimbProgress;
 
-  // Floating status emoji
-  let nextEmoji = '🤖';
+  // Floating status emoji (only meaningful alerts/states — omit simple walking, running, jumping, climbing)
+  let nextEmoji = '';
   if (ai.stunTimer.current > 0) {
     nextEmoji = '💫';
   } else if (ai.isExhausted.current || ai.stamina.current < 15.0) {
     nextEmoji = '😮‍💨';
-  } else if (
-    aiPhysicsOutput.isClimbing ||
-    aiPhysicsOutput.isWallClimbing ||
-    aiPhysicsOutput.isLadderSliding ||
-    aiPhysicsOutput.isNearLadder ||
-    aiPhysicsOutput.isLadderHanging ||
-    aiPhysicsOutput.isLadderMounting
-  ) {
-    nextEmoji = '🧗';
-  } else if (!ai.isGrounded.current && Math.abs(ai.vel.current.y) > 2.0) {
-    nextEmoji = '🦘';
   } else if (mode === GameMode.HIDE_AND_SEEK) {
     if (isAISeeker) {
       if (aiHasVisualContact) nextEmoji = '🎯';
       else if (aiHasHeardNoise || ai.heardEmojiTimer.current > 0) nextEmoji = '👂';
       else if (ai.hasLastKnownPlayerPos.current) nextEmoji = '🔎';
-      else nextEmoji = '🔍';
     } else {
       if (aiHasVisualContact) nextEmoji = '😱';
       else if (aiHasHeardNoise || ai.heardEmojiTimer.current > 0) nextEmoji = '👂';
       else if (isAIHiding) nextEmoji = '🤫';
-      else if (isAIStandingStill) nextEmoji = '👀';
-      else nextEmoji = '🏃';
     }
-  } else if (mode === GameMode.FREE) {
-    nextEmoji = aiInput.moveDir.lengthSq() > 0.01 ? '🚶' : '🤖';
   }
 
   if (ai.emojiRef.current !== nextEmoji) {

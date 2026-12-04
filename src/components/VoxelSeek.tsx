@@ -187,8 +187,8 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
     const settingsRef = useRef(settings);
     settingsRef.current = settings;
 
-    const [aiEmoji, setAiEmoji] = useState('❓');
-    const aiEmojiRef = useRef('❓');
+    const [aiEmoji, setAiEmoji] = useState('');
+    const aiEmojiRef = useRef('');
     const [flags, setFlags] = useState<FlagObjective[]>([]);
     const flagsRef = useRef<FlagObjective[]>([]);
 
@@ -1419,9 +1419,10 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         syncLitBuildingId(repLitId);
         const repAnger = f1.homeownerAnger ?? 0;
         homeownerAngerRef.current = repAnger;
-        if (f1.aiEmoji && f1.aiEmoji !== aiEmojiRef.current) {
-          aiEmojiRef.current = f1.aiEmoji;
-          setAiEmoji(f1.aiEmoji);
+        const repEmoji = f1.aiEmoji ?? '';
+        if (repEmoji !== aiEmojiRef.current) {
+          aiEmojiRef.current = repEmoji;
+          setAiEmoji(repEmoji);
         }
         if (characterGroup.current) characterGroup.current.visible = true;
         if (aiCharacterGroup.current) aiCharacterGroup.current.visible = true;
@@ -1778,9 +1779,10 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           syncLitBuildingId(fullRepLitId);
           const fullRepAnger = f1.homeownerAnger ?? 0;
           homeownerAngerRef.current = fullRepAnger;
-          if (f1.aiEmoji && f1.aiEmoji !== aiEmojiRef.current) {
-            aiEmojiRef.current = f1.aiEmoji;
-            setAiEmoji(f1.aiEmoji);
+          const fullRepEmoji = f1.aiEmoji ?? '';
+          if (fullRepEmoji !== aiEmojiRef.current) {
+            aiEmojiRef.current = fullRepEmoji;
+            setAiEmoji(fullRepEmoji);
           }
           if (characterGroup.current) characterGroup.current.visible = true;
           if (aiCharacterGroup.current) aiCharacterGroup.current.visible = true;
@@ -4021,7 +4023,8 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
                 status === GameStatus.PLAYING || status === GameStatus.PAUSED || isFullReplayUI
               }
               overlayContent={
-                status === GameStatus.PLAYING || props.mode === GameMode.FREE || isFullReplayUI ? (
+                aiEmoji &&
+                (status === GameStatus.PLAYING || props.mode === GameMode.FREE || isFullReplayUI) ? (
                   <div className="flex flex-col items-center gap-1">
                     <div
                       className="text-2xl animate-bounce"
