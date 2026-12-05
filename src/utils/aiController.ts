@@ -157,6 +157,11 @@ interface AIHumanState {
   wheatSpotReactionTimer: number;
   committedFlagId: string | null;
   gazeTarget: THREE.Vector3;
+  sightTimer: number;
+  rollDecided: boolean;
+  rollMiss: boolean;
+  ledgeWait: number;
+  ledgeWaitTarget: number;
 }
 
 export const WHEAT_REVEAL_DIST_FAST = 2.8;
@@ -215,10 +220,37 @@ function getHumanState(ai: AIContext): AIHumanState {
       wheatSpotReactionTimer: 0,
       committedFlagId: null,
       gazeTarget: new THREE.Vector3(),
+      sightTimer: 0,
+      rollDecided: false,
+      rollMiss: false,
+      ledgeWait: 0,
+      ledgeWaitTarget: 0,
     };
     humanStates.set(ai, state);
   }
   return state;
+}
+
+/**
+ * Delays acknowledging a fresh sighting by up to ~0.5s scaled by `assist` (0 = instant).
+ * Once acknowledged, contact is kept until the target is lost, so it just looks like a slow reflex.
+ */
+function applyReactionDelay(
+  human: AIHumanState,
+  rawContact: boolean,
+  dt: number,
+  assist: number,
+): boolean {
+  if (assist <= 0) {
+    human.sightTimer = 0;
+    return rawContact;
+  }
+  if (rawContact) {
+    human.sightTimer += dt;
+    return human.sightTimer >= assist * 0.5;
+  }
+  human.sightTimer = Math.max(0, human.sightTimer - dt * 2);
+  return false;
 }
 
 const centerHitBuffer: WhiskerHit = { isBlocked: false, hitPoint: new THREE.Vector3(), dist: 0 };
@@ -586,6 +618,8 @@ export interface AIUpdateParams {
   playerSpeed?: number;
   playerIsRunning?: boolean;
   playerIsRolling?: boolean;
+  /** 0..1 hidden difficulty relief after the player lost previous rounds (slower reactions, mistimed rolls/jumps). */
+  assist?: number;
 }
 
 export interface AIFrameDecision {
@@ -720,6 +754,7 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
     playerSpeed,
     playerIsRunning,
     playerIsRolling = false,
+    assist = 0,
   } = params;
 
   const isAISeeker = mode === GameMode.HIDE_AND_SEEK && currentRound % 2 !== 0;
@@ -788,6 +823,7 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
         (checkLineOfSight(scratchEyeA, scratchHead, collisionGrid) ||
           checkLineOfSight(scratchEyeA, scratchTorso, collisionGrid));
 
+      aiHasVisualContact = applyReactionDelay(human, aiHasVisualContact, dt, assist);
       aiHasHeardNoise = playerNoiseLevel > 0 && distToPlayer <= playerNoiseLevel;
       if (aiHasHeardNoise) {
         ai.heardEmojiTimer.current = 1.8;
@@ -1118,6 +1154,7 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
           human.wheatSpotReactionTimer = 0;
         }
 
+        aiHasVisualContact = applyReactionDelay(human, aiHasVisualContact, dt, assist);
         aiHasHeardNoise = playerNoiseLevel > 0 && distToPlayer <= playerNoiseLevel;
         if (aiHasHeardNoise) {
           ai.heardEmojiTimer.current = 1.8;
@@ -3001,7 +3038,15 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
                 // Pulse jump cleanly when reaching the exact ledge/water edge
                 const isMovingForward = reusableAiInput.moveDir.lengthSq() > 0.1;
                 if (isAtLedgeOrWater && isMovingForward) {
-                  reusableAiInput.jump = !ai.jumpPressedPrev.current;
+                  if (human.ledgeWait <= 0) {
+                    human.ledgeWaitTarget = assist > 0 ? Math.random() * assist * 0.16 : 0;
+                  }
+                  human.ledgeWait += dt;
+                  if (human.ledgeWait >= human.ledgeWaitTarget) {
+                    reusableAiInput.jump = !ai.jumpPressedPrev.current;
+                  }
+                } else {
+                  human.ledgeWait = 0;
                 }
               }
             } else {
@@ -3298,6 +3343,18 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
   const aiCurrentFallDist = ai.airTimeHighPoint.current - ai.pos.current.y;
   if (!ai.isGrounded.current && (aiCurrentFallDist >= 2.0 || ai.vel.current.y < -3.0)) {
     reusableAiInput.attemptRoll = true;
+  }
+
+  // Dynamic assist: decide once per airborne event whether the roll is mistimed
+  if (ai.isGrounded.current) {
+    human.rollDecided = false;
+    human.rollMiss = false;
+  } else if (!human.rollDecided) {
+    human.rollDecided = true;
+    human.rollMiss = assist > 0 && Math.random() < assist * 0.4;
+  }
+  if (human.rollMiss) {
+    reusableAiInput.attemptRoll = false;
   }
 
   return {

@@ -280,6 +280,8 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       >
     >(new Map());
     const lastRoundPlayerWonRef = useRef<boolean | null>(null);
+    const playerRoundWonRef = useRef<Map<number, boolean>>(new Map());
+    const aiAssistRef = useRef(0);
     const [replayDisplayFlags, setReplayDisplayFlags] = useState<FlagObjective[] | null>(null);
     const activeReplayFlagsRoundRef = useRef<number | null>(null);
     const replaySampleAccRef = useRef(0);
@@ -910,7 +912,12 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           overviewZoomRef.current = fitZoom;
 
           const frame = menuMapFrameRef.current;
-          if (frame && frame.isStacked && frame.bottomPx > frame.topPx + 40 && visualMapHeight3D > 0) {
+          if (
+            frame &&
+            frame.isStacked &&
+            frame.bottomPx > frame.topPx + 40 &&
+            visualMapHeight3D > 0
+          ) {
             const gapPx = frame.bottomPx - frame.topPx;
             const desiredScreenY = THREE.MathUtils.clamp(
               (frame.topPx + frame.bottomPx) / 2,
@@ -920,23 +927,20 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
             const effectiveGapHeight = Math.max(gapPx * 1.04, targetHeight * 0.56);
             const idleZoomY = (effectiveGapHeight / visualMapHeight3D) * 0.92;
             const idleZoom = Math.min(zoomX * 0.9, idleZoomY, fitZoom);
-            const targetShiftViewY = mapCenterViewY - (targetHeight / 2 - desiredScreenY) / idleZoom;
+            const targetShiftViewY =
+              mapCenterViewY - (targetHeight / 2 - desiredScreenY) / idleZoom;
 
             idleZoomRef.current = idleZoom;
             idleCamTargetRef.current
               .copy(IDLE_CAM_TARGET)
               .addScaledVector(IDLE_CAM_UP, targetShiftViewY);
-            idleCamPosRef.current
-              .copy(IDLE_CAM_POS)
-              .addScaledVector(IDLE_CAM_UP, targetShiftViewY);
+            idleCamPosRef.current.copy(IDLE_CAM_POS).addScaledVector(IDLE_CAM_UP, targetShiftViewY);
           } else {
             idleZoomRef.current = fitZoom;
             idleCamTargetRef.current
               .copy(IDLE_CAM_TARGET)
               .addScaledVector(IDLE_CAM_UP, mapCenterViewY);
-            idleCamPosRef.current
-              .copy(IDLE_CAM_POS)
-              .addScaledVector(IDLE_CAM_UP, mapCenterViewY);
+            idleCamPosRef.current.copy(IDLE_CAM_POS).addScaledVector(IDLE_CAM_UP, mapCenterViewY);
           }
 
           return fitZoom;
@@ -1011,6 +1015,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       }
       if (status === GameStatus.ROUND_OVER || status === GameStatus.GAME_OVER) {
         const pWon = lastRoundPlayerWonRef.current ?? props.match.currentRound % 2 !== 0;
+        playerRoundWonRef.current.set(props.match.currentRound, pWon);
         if (replayBufferRef.current.length >= 2) {
           roundReplaysRef.current.set(props.match.currentRound, {
             frames: replayBufferRef.current.slice(),
@@ -1032,6 +1037,8 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           (status === GameStatus.PREP && props.match.currentRound === 1)
         ) {
           roundReplaysRef.current.clear();
+          playerRoundWonRef.current.clear();
+          aiAssistRef.current = 0;
         }
         lastRoundPlayerWonRef.current = null;
         visualStateRef.current.roundOutcome = null;
@@ -1057,6 +1064,17 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         if (lastSpawnedKeyRef.current === spawnKey) return;
         lastSpawnedKeyRef.current = spawnKey;
         roundEndedRef.current = false;
+
+        // Hidden difficulty relief: scales with consecutive player losses immediately before this round
+        let lossStreak = 0;
+        for (let r = props.match.currentRound - 1; r >= 1; r--) {
+          if (playerRoundWonRef.current.get(r) === false) lossStreak++;
+          else break;
+        }
+        aiAssistRef.current =
+          props.mode === GameMode.HIDE_AND_SEEK && lossStreak > 0
+            ? Math.min(1, 0.45 + 0.25 * (lossStreak - 1))
+            : 0;
 
         if (props.mode === GameMode.HIDE_AND_SEEK) {
           const pQuad = (Math.floor(Math.random() * 4) + 1) as 1 | 2 | 3 | 4;
@@ -2622,6 +2640,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         playerSpeed: smoothedMoveSpeed.current,
         playerIsRunning: physicsOutput.isRunning,
         playerIsRolling: physicsOutput.isRolling,
+        assist: aiAssistRef.current,
       });
 
       const aiDoorIntercepted = aiDoorStateRef.current.phase !== 'outside';
