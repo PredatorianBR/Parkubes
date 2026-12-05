@@ -1,9 +1,9 @@
 import { create } from 'zustand';
 
 const DEV_SETTINGS_STORAGE_KEY = 'parkubes_devtools_settings';
-const ZOOM_DEFAULT_VERSION = 2;
+const ZOOM_DEFAULT_VERSION = 3;
 
-export const DEFAULT_CAMERA_ZOOM = 25;
+export const DEFAULT_CAMERA_ZOOM = 22;
 export const MIN_CAMERA_ZOOM = 10;
 export const MAX_PAUSE_CAMERA_ZOOM = 60;
 
@@ -89,13 +89,19 @@ function loadDevSettings(): DevSettings {
     for (const key of Object.keys(DEFAULT_DEV_SETTINGS) as (keyof DevSettings)[]) {
       const value = record[key];
       const defaultValue = DEFAULT_DEV_SETTINGS[key];
-      if (typeof value === typeof defaultValue && (typeof value !== 'number' || Number.isFinite(value))) {
+      if (
+        typeof value === typeof defaultValue &&
+        (typeof value !== 'number' || Number.isFinite(value))
+      ) {
         (merged as unknown as Record<string, unknown>)[key] = value;
       }
     }
     const zoomDefaultVersion =
       typeof record._zoomDefaultVersion === 'number' ? record._zoomDefaultVersion : 1;
-    if (zoomDefaultVersion < ZOOM_DEFAULT_VERSION && merged.cameraZoom === 24) {
+    if (
+      zoomDefaultVersion < ZOOM_DEFAULT_VERSION &&
+      (merged.cameraZoom === 24 || merged.cameraZoom === 25)
+    ) {
       merged.cameraZoom = DEFAULT_CAMERA_ZOOM;
     }
     return merged;
@@ -175,8 +181,7 @@ export const useGameStore = create<GameStoreState>((set) => ({
   musicVolume: 0.7,
   sfxVolume: 0.8,
   setSoundEnabled: (enabled) => set({ soundEnabled: enabled }),
-  setVolume: (type, volume) =>
-    set({ [type === 'music' ? 'musicVolume' : 'sfxVolume']: volume }),
+  setVolume: (type, volume) => set({ [type === 'music' ? 'musicVolume' : 'sfxVolume']: volume }),
 
   menuMapFrame: null,
   setMenuMapFrame: (frame) =>
