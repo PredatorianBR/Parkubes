@@ -162,6 +162,9 @@ interface AIHumanState {
   rollMiss: boolean;
   ledgeWait: number;
   ledgeWaitTarget: number;
+  ladderRetreat: boolean;
+  retreatAvoidId: string | null;
+  retreatAvoidTimer: number;
 }
 
 export const WHEAT_REVEAL_DIST_FAST = 2.8;
@@ -225,6 +228,9 @@ function getHumanState(ai: AIContext): AIHumanState {
       rollMiss: false,
       ledgeWait: 0,
       ledgeWaitTarget: 0,
+      ladderRetreat: false,
+      retreatAvoidId: null,
+      retreatAvoidTimer: 0,
     };
     humanStates.set(ai, state);
   }
@@ -782,6 +788,13 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
   let aiHasVisualContact = false;
   let aiHasHeardNoise = false;
 
+  if (human.retreatAvoidTimer > 0) {
+    human.retreatAvoidTimer -= dt;
+    if (human.retreatAvoidTimer <= 0 && human.retreatAvoidId) {
+      ai.avoidNodeIds.current.delete(human.retreatAvoidId);
+      human.retreatAvoidId = null;
+    }
+  }
   if (ai.heardEmojiTimer.current > 0) {
     ai.heardEmojiTimer.current = Math.max(0, ai.heardEmojiTimer.current - dt);
   }
@@ -2439,7 +2452,72 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
                   (!!nextWalkNode && nextWalkNode.y > activeNode.y + 0.5))) ||
               (!!prevNode?.id?.includes('foot') && !!activeNode.id?.includes('top')));
 
-          if (activeNode.id?.includes('ladder_ground')) {
+          const isOnLadderNow =
+            ai.ladderState.current.isClimbing ||
+            ai.ladderState.current.isLadderMounting ||
+            ai.ladderState.current.isLadderHanging ||
+            ai.ladderState.current.isLadderSliding;
+          const isHiderNow = mode === GameMode.HIDE_AND_SEEK && !isAISeeker;
+
+          // Seeker spotted waiting at the bottom while descending: abort and climb back up
+          if (
+            isHiderNow &&
+            isGoingDown &&
+            isOnLadderNow &&
+            !human.ladderRetreat &&
+            aiHasVisualContact &&
+            playerPos.y < ai.pos.current.y - 2.0 &&
+            Math.hypot(playerPos.x - zone.railX, playerPos.z - zone.railZ) < 12.0
+          ) {
+            human.ladderRetreat = true;
+            if (activeNode.id) {
+              ai.avoidNodeIds.current.add(activeNode.id);
+              human.retreatAvoidId = activeNode.id;
+              human.retreatAvoidTimer = 10.0;
+            }
+          }
+
+          if (human.ladderRetreat) {
+            human.isRestingLadder = false;
+            const reachedTop =
+              (ai.pos.current.y >= zone.maxY - 0.35 && ai.isGrounded.current) ||
+              ai.pos.current.y >= zone.maxY - 0.05;
+            if (reachedTop || !isHiderNow) {
+              human.ladderRetreat = false;
+              reusableAiInput.grabLadder = false;
+              reusableAiInput.ladderUp = false;
+              const escapeSpot = navGraph.evaluateHidingSpots(
+                playerPos,
+                ai.pos.current,
+                collisionGrid,
+                playerVel,
+                ai.stamina.current,
+              );
+              if (escapeSpot) {
+                ai.hidingSpot.current.set(escapeSpot.x, escapeSpot.y, escapeSpot.z);
+              }
+              ai.path.current = [];
+              ai.pathIndex.current = 0;
+              ai.pathRecalcTimer.current = 999;
+              ai.fleeTimer.current = 0;
+            } else {
+              reusableAiInput.grabLadder = true;
+              reusableAiInput.ladderUp = true;
+              reusableAiInput.ladderDown = false;
+              if (
+                !ai.ladderState.current.isClimbing &&
+                !ai.ladderState.current.isLadderMounting &&
+                distToRail > 0.45
+              ) {
+                scratchDir.set(zone.railX - ai.pos.current.x, 0, zone.railZ - ai.pos.current.z);
+                if (scratchDir.lengthSq() > 0.01) {
+                  reusableAiInput.moveDir.copy(scratchDir.normalize());
+                }
+              } else {
+                reusableAiInput.moveDir.set(forwardX, 0, forwardZ).normalize();
+              }
+            }
+          } else if (activeNode.id?.includes('ladder_ground')) {
             human.isRestingLadder = false;
             scratchDir.set(activeNode.x - ai.pos.current.x, 0, activeNode.z - ai.pos.current.z);
             if (scratchDir.lengthSq() > 0.01) {
