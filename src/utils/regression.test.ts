@@ -18,7 +18,7 @@ import {
   selectExitDoor,
 } from './doors';
 import { computeNormalizedBiomeShares, DEFAULT_MAP_PRESET } from './mapPresets';
-import { NavigationGraph } from './navigation';
+import { NavigationGraph, getMapCornerFactor } from './navigation';
 import {
   AIContext,
   AIWaypoint,
@@ -3691,5 +3691,265 @@ describe('AIController - Hider Ladder Descent Ambush Retreat', () => {
 
     expect(landedGround).toBe(true);
     expect(ai.avoidNodeIds.current.has('ladder_top_0')).toBe(false);
+  });
+});
+
+describe('AIController - Map Border Corner Avoidance & Breakout', () => {
+  it('evaluateHidingSpots avoids map border corners when chased diagonally toward a corner', () => {
+    const worldSize = 60;
+    const halfSize = worldSize / 2;
+    const collisionGrid = new SpatialHashGrid(worldSize);
+    const empty = createEmptyGrid(worldSize);
+    const graph = new NavigationGraph({
+      objects: [],
+      collisionGrid,
+      bGrid: empty,
+      wGrid: empty,
+      sGrid: empty,
+      tGrid: empty,
+      ladderZones: [],
+      worldSize,
+    });
+
+    const seekerPos = new THREE.Vector3(4, 0, 4);
+    const aiPos = new THREE.Vector3(12, 0, 12);
+    const seekerVel = new THREE.Vector3(5, 0, 5);
+
+    for (let trial = 0; trial < 10; trial++) {
+      const spot = graph.evaluateHidingSpots(seekerPos, aiPos, collisionGrid, seekerVel, 100);
+      expect(spot).not.toBeNull();
+      expect(getMapCornerFactor(spot!.x, spot!.z, halfSize)).toBeLessThan(0.12);
+    }
+  });
+
+  it('evaluateHidingSpots breaks out laterally when already pinned near a map corner', () => {
+    const worldSize = 60;
+    const halfSize = worldSize / 2;
+    const collisionGrid = new SpatialHashGrid(worldSize);
+    const empty = createEmptyGrid(worldSize);
+    const graph = new NavigationGraph({
+      objects: [],
+      collisionGrid,
+      bGrid: empty,
+      wGrid: empty,
+      sGrid: empty,
+      tGrid: empty,
+      ladderZones: [],
+      worldSize,
+    });
+
+    const seekerPos = new THREE.Vector3(15, 0, 15);
+    const aiPos = new THREE.Vector3(23, 0, 23);
+    const seekerVel = new THREE.Vector3(4, 0, 4);
+
+    for (let trial = 0; trial < 10; trial++) {
+      const spot = graph.evaluateHidingSpots(seekerPos, aiPos, collisionGrid, seekerVel, 100);
+      expect(spot).not.toBeNull();
+      expect(getMapCornerFactor(spot!.x, spot!.z, halfSize)).toBeLessThan(0.12);
+    }
+  });
+
+  it('end-to-end chase curves laterally away from (+25, +25) instead of running into the corner', () => {
+    const worldSize = 50;
+    const collisionGrid = new SpatialHashGrid(worldSize);
+    const empty = createEmptyGrid(worldSize);
+    const graph = new NavigationGraph({
+      objects: [],
+      collisionGrid,
+      bGrid: empty,
+      wGrid: empty,
+      sGrid: empty,
+      tGrid: empty,
+      ladderZones: [],
+      worldSize,
+    });
+
+    const spawn = new THREE.Vector3(14, 0, 14);
+    const ai = createTestAIContext(spawn);
+    resetAIStateForRound(ai, spawn, graph);
+    ai.fleeTimer.current = 5.0;
+
+    const seekerPos = new THREE.Vector3(5, 0, 5);
+    const seekerVel = new THREE.Vector3(0, 0, 0);
+    const camera = new THREE.PerspectiveCamera();
+    const keys = { current: {} };
+    const dt = 1 / 60;
+
+    let enteredDeepCorner = false;
+    let minDist = Infinity;
+
+    for (let f = 0; f < 240; f++) {
+      const toHiderX = ai.pos.current.x - seekerPos.x;
+      const toHiderZ = ai.pos.current.z - seekerPos.z;
+      const len = Math.hypot(toHiderX, toHiderZ) || 1;
+      seekerVel.set((toHiderX / len) * 7.5, 0, (toHiderZ / len) * 7.5);
+      seekerPos.x += seekerVel.x * dt;
+      seekerPos.z += seekerVel.z * dt;
+
+      const decision = updateAIDecisionAndInput(ai, {
+        dt,
+        status: GameStatus.PLAYING,
+        mode: GameMode.HIDE_AND_SEEK,
+        currentRound: 2,
+        worldSize,
+        addDestinationMode: false,
+        playerPos: seekerPos,
+        playerVel: seekerVel,
+        playerNoiseLevel: 0,
+        collisionGrid,
+        bGrid: empty,
+        wGrid: empty,
+        ladderZones: [],
+        navGraph: graph,
+        onEmojiChange: () => {},
+      });
+
+      updatePlayerPhysics(
+        dt,
+        ai.pos.current,
+        ai.vel.current,
+        ai.isGrounded,
+        ai.isCharging,
+        ai.landingAnimTimer,
+        ai.jumpDelayTimer,
+        ai.airTimeHighPoint,
+        ai.stamina,
+        ai.stunTimer,
+        ai.stunTimer.current > 0,
+        keys,
+        ai.lastDir,
+        ai.jumpPressedPrev,
+        1.0,
+        collisionGrid,
+        empty,
+        empty,
+        worldSize,
+        decision.aiCanMove,
+        ai.rollTimer,
+        ai.jumpBufferTimer,
+        ai.isRolling,
+        ai.stumbleTimer,
+        ai.stumbleVelocity,
+        camera,
+        ai.lastFallDist,
+        -1,
+        0,
+        [],
+        decision.aiInput,
+        ai.ladderState,
+      );
+
+      if (ai.pos.current.x > 21.5 && ai.pos.current.z > 21.5) {
+        enteredDeepCorner = true;
+      }
+      const dist = Math.hypot(ai.pos.current.x - seekerPos.x, ai.pos.current.z - seekerPos.z);
+      if (dist < minDist) minDist = dist;
+    }
+
+    expect(enteredDeepCorner).toBe(false);
+    expect(minDist).toBeGreaterThan(1.5);
+  });
+
+  it('end-to-end corner breakout escapes cleanly when Hider starts near a map corner', () => {
+    const worldSize = 50;
+    const halfSize = worldSize / 2;
+    const collisionGrid = new SpatialHashGrid(worldSize);
+    const empty = createEmptyGrid(worldSize);
+    const graph = new NavigationGraph({
+      objects: [],
+      collisionGrid,
+      bGrid: empty,
+      wGrid: empty,
+      sGrid: empty,
+      tGrid: empty,
+      ladderZones: [],
+      worldSize,
+    });
+
+    const spawn = new THREE.Vector3(20, 0, 20);
+    const ai = createTestAIContext(spawn);
+    resetAIStateForRound(ai, spawn, graph);
+    ai.fleeTimer.current = 5.0;
+
+    const seekerPos = new THREE.Vector3(11, 0, 11);
+    const seekerVel = new THREE.Vector3(0, 0, 0);
+    const camera = new THREE.PerspectiveCamera();
+    const keys = { current: {} };
+    const dt = 1 / 60;
+
+    let retreatedIntoTip = false;
+    let minDist = Infinity;
+
+    for (let f = 0; f < 180; f++) {
+      const toHiderX = ai.pos.current.x - seekerPos.x;
+      const toHiderZ = ai.pos.current.z - seekerPos.z;
+      const len = Math.hypot(toHiderX, toHiderZ) || 1;
+      seekerVel.set((toHiderX / len) * 7.0, 0, (toHiderZ / len) * 7.0);
+      seekerPos.x += seekerVel.x * dt;
+      seekerPos.z += seekerVel.z * dt;
+
+      const decision = updateAIDecisionAndInput(ai, {
+        dt,
+        status: GameStatus.PLAYING,
+        mode: GameMode.HIDE_AND_SEEK,
+        currentRound: 2,
+        worldSize,
+        addDestinationMode: false,
+        playerPos: seekerPos,
+        playerVel: seekerVel,
+        playerNoiseLevel: 0,
+        collisionGrid,
+        bGrid: empty,
+        wGrid: empty,
+        ladderZones: [],
+        navGraph: graph,
+        onEmojiChange: () => {},
+      });
+
+      updatePlayerPhysics(
+        dt,
+        ai.pos.current,
+        ai.vel.current,
+        ai.isGrounded,
+        ai.isCharging,
+        ai.landingAnimTimer,
+        ai.jumpDelayTimer,
+        ai.airTimeHighPoint,
+        ai.stamina,
+        ai.stunTimer,
+        ai.stunTimer.current > 0,
+        keys,
+        ai.lastDir,
+        ai.jumpPressedPrev,
+        1.0,
+        collisionGrid,
+        empty,
+        empty,
+        worldSize,
+        decision.aiCanMove,
+        ai.rollTimer,
+        ai.jumpBufferTimer,
+        ai.isRolling,
+        ai.stumbleTimer,
+        ai.stumbleVelocity,
+        camera,
+        ai.lastFallDist,
+        -1,
+        0,
+        [],
+        decision.aiInput,
+        ai.ladderState,
+      );
+
+      if (ai.pos.current.x > 23.2 && ai.pos.current.z > 23.2) {
+        retreatedIntoTip = true;
+      }
+      const dist = Math.hypot(ai.pos.current.x - seekerPos.x, ai.pos.current.z - seekerPos.z);
+      if (dist < minDist) minDist = dist;
+    }
+
+    expect(retreatedIntoTip).toBe(false);
+    expect(getMapCornerFactor(ai.pos.current.x, ai.pos.current.z, halfSize)).toBeLessThan(0.08);
+    expect(minDist).toBeGreaterThan(1.5);
   });
 });

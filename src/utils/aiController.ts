@@ -18,7 +18,17 @@ import {
   isPositionBlocked,
   worldToIndex,
 } from './physics';
-import { EdgeType, LadderZone, MAX_SCALABLE_HEIGHT, NavNode, NavigationGraph } from './navigation';
+import {
+  EdgeType,
+  LadderZone,
+  MAX_SCALABLE_HEIGHT,
+  NavNode,
+  NavigationGraph,
+  getMapCornerFactor,
+  getSegmentClearanceFromPoint,
+  isPointInMapCorner,
+  isSeekerPinningCorner,
+} from './navigation';
 
 export interface AIWaypoint {
   id?: string;
@@ -294,6 +304,7 @@ function getExplorationWaypoint(
   const dirToAvoidZ = distToAvoid > 0.01 ? toAvoidZ / distToAvoid : 0;
   let best: NavNode | null = null;
   let bestScore = -Infinity;
+  const halfSize = Math.floor(graph.worldSize / 2);
 
   // Reservoir-sample up to 120 candidate nodes for O(N) scan with natural human exploration variety
   const stride = Math.max(1, Math.floor(nodesArray.length / 120));
@@ -324,6 +335,8 @@ function getExplorationWaypoint(
     if (quad === avoidQuad) score -= 18.0;
     if (node.y < 0.8) score += 8.0;
     if (node.isCorner) score += 6.0;
+    const cf = getMapCornerFactor(node.x, node.z, halfSize);
+    if (cf > 0) score -= cf * 140.0;
 
     if (score > bestScore) {
       bestScore = score;
@@ -372,12 +385,13 @@ export function getRandomWaypoint(
   return new THREE.Vector3(randomNode.x, randomNode.y, randomNode.z);
 }
 
-const FLEE_FAN_ANGLES = [0, 0.55, -0.55, 1.05, -1.05, 1.45, -1.45];
+const FLEE_FAN_ANGLES = [0, 0.45, -0.45, 0.9, -0.9, 1.35, -1.35, 1.75, -1.75, 2.1, -2.1];
+const RUNWAY_PROBES = [3.0, 5.0, 7.0];
 
 /**
- * Computes a smooth, obstacle- and water-aware horizontal direction directly away from the Seeker.
+ * Computes a smooth, obstacle-, water-, and map-corner-aware horizontal direction away from the Seeker.
  * Used as a seamless 1-frame continuity bridge whenever a chased Hider clears/replans its path
- * so it never stops dead, loses momentum, or glances back at the Seeker.
+ * so it never stops dead, loses momentum, or drives itself into a map border corner.
  */
 function computeEmergencyFleeDirection(
   aiPos: THREE.Vector3,
@@ -402,9 +416,12 @@ function computeEmergencyFleeDirection(
   const borderMin = -halfSize + PLAYER_RADIUS + 0.4;
   const borderMax = halfSize - PLAYER_RADIUS - 0.4;
   const checkWater = aiPos.y >= -0.35 && aiPos.y <= 0.6;
+  const startCorner = getMapCornerFactor(aiPos.x, aiPos.z, halfSize);
+  const pinned = isSeekerPinningCorner(aiPos.x, aiPos.z, seekerPos.x, seekerPos.z, halfSize);
 
-  // Keep existing smoothed movement heading if it is already safely moving away from the Seeker and clear ahead
-  if (preferredDir.lengthSq() > 0.01 && awayLen > 0.05) {
+  // Keep existing smoothed movement heading if it is already safely moving away from the Seeker,
+  // not pinned in a corner, and clear of upcoming map border corners.
+  if (preferredDir.lengthSq() > 0.01 && awayLen > 0.05 && !pinned) {
     const pLen = Math.hypot(preferredDir.x, preferredDir.z);
     if (pLen > 0.01) {
       const px = preferredDir.x / pLen;
@@ -413,7 +430,13 @@ function computeEmergencyFleeDirection(
       if (dotAway > 0.1) {
         const probeX = aiPos.x + px * 1.4;
         const probeZ = aiPos.z + pz * 1.4;
+        const aheadCorner = getMapCornerFactor(
+          THREE.MathUtils.clamp(aiPos.x + px * 4.5, -halfSize, halfSize),
+          THREE.MathUtils.clamp(aiPos.z + pz * 4.5, -halfSize, halfSize),
+          halfSize,
+        );
         if (
+          aheadCorner < 0.15 &&
           probeX > borderMin &&
           probeX < borderMax &&
           probeZ > borderMin &&
@@ -431,8 +454,17 @@ function computeEmergencyFleeDirection(
     }
   }
 
+  let bestScore = -Infinity;
+  let bestDx = 0;
+  let bestDz = 0;
+  let foundClear = false;
+
   for (let i = 0; i < FLEE_FAN_ANGLES.length; i++) {
-    const angle = baseAngle + FLEE_FAN_ANGLES[i];
+    const offset = FLEE_FAN_ANGLES[i];
+    if (Math.abs(offset) > 1.5 && !pinned && startCorner < 0.06) {
+      continue;
+    }
+    const angle = baseAngle + offset;
     const dx = Math.sin(angle);
     const dz = Math.cos(angle);
     const probeX = aiPos.x + dx * 1.5;
@@ -448,7 +480,62 @@ function computeEmergencyFleeDirection(
       const gz = worldToIndex(probeZ, halfSize, worldSize);
       if (wGrid[gx]?.[gz] === 1) continue;
     }
-    outDir.set(dx, 0, dz);
+
+    let runway = 1.5;
+    for (let r = 0; r < RUNWAY_PROBES.length; r++) {
+      const d = RUNWAY_PROBES[r];
+      const rx = aiPos.x + dx * d;
+      const rz = aiPos.z + dz * d;
+      if (rx <= borderMin || rx >= borderMax || rz <= borderMin || rz >= borderMax) {
+        break;
+      }
+      if (isPositionBlocked(rx, aiPos.y, rz, collisionGrid, PLAYER_RADIUS * 0.85)) {
+        break;
+      }
+      if (checkWater) {
+        const rgx = worldToIndex(rx, halfSize, worldSize);
+        const rgz = worldToIndex(rz, halfSize, worldSize);
+        if (wGrid[rgx]?.[rgz] === 1) break;
+      }
+      runway = d;
+    }
+
+    const endX = THREE.MathUtils.clamp(aiPos.x + dx * Math.max(3.5, runway), -halfSize, halfSize);
+    const endZ = THREE.MathUtils.clamp(aiPos.z + dz * Math.max(3.5, runway), -halfSize, halfSize);
+    const endCorner = getMapCornerFactor(endX, endZ, halfSize);
+
+    let score =
+      Math.cos(offset) * (pinned ? 35.0 : 58.0) +
+      runway * 14.0 -
+      endCorner * 260.0 -
+      endCorner * endCorner * 120.0 -
+      (endCorner > startCorner + 0.02 ? 75.0 : 0);
+
+    if (pinned) {
+      const stepDistSeeker = Math.hypot(
+        aiPos.x + dx * 3.0 - seekerPos.x,
+        aiPos.z + dz * 3.0 - seekerPos.z,
+      );
+      if (stepDistSeeker < Math.max(2.5, awayLen * 0.65)) {
+        score -= 120.0;
+      }
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestDx = dx;
+      bestDz = dz;
+      foundClear = true;
+    }
+  }
+
+  if (foundClear) {
+    outDir.set(bestDx, 0, bestDz);
+    return true;
+  }
+
+  if (startCorner >= 0.06 && aiPos.x * aiPos.x + aiPos.z * aiPos.z > 0.1) {
+    outDir.set(-aiPos.x, 0, -aiPos.z).normalize();
     return true;
   }
 
@@ -813,6 +900,7 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
   let isScanningLookAround = false;
   let playerMovingTowardsAi = false;
   let isHiderHoldingWheatBeat = false;
+  let isHiderInWheatNow = false;
 
   const triggerLookAroundScan = (duration: number) => {
     if (ai.smoothedMoveSpeed.current > 0.35 && ai.searchLookTimer.current <= 0) {
@@ -1124,6 +1212,7 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
                 ),
             ),
           );
+        isHiderInWheatNow = aiInWheatNow;
         const aiHiddenInWheatNow =
           status === GameStatus.PLAYING && aiInWheatNow && ai.stillTimer.current >= 2.0;
 
@@ -1218,6 +1307,19 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
               ai.hidingSpot.current.x - playerPos.x,
               ai.hidingSpot.current.z - playerPos.z,
             );
+        const aiHalfMap = Math.floor(worldSize / 2);
+        const aiCornerFactor = getMapCornerFactor(ai.pos.current.x, ai.pos.current.z, aiHalfMap);
+        const aiPinnedInCorner = isSeekerPinningCorner(
+          ai.pos.current.x,
+          ai.pos.current.z,
+          playerPos.x,
+          playerPos.z,
+          aiHalfMap,
+        );
+        const targetInMapCorner =
+          !noHidingSpotSet &&
+          isPointInMapCorner(ai.hidingSpot.current.x, ai.hidingSpot.current.z, aiHalfMap);
+
         let currentRouteTowardSeeker = false;
         if (hasActiveRoute && distToPlayer < 18.0) {
           const nextWp = ai.path.current[ai.pathIndex.current];
@@ -1232,7 +1334,21 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
               (toWpX / toWpLen) * (toSeekerX / toSeekerLen) +
               (toWpZ / toWpLen) * (toSeekerZ / toSeekerLen);
             if (dotWpSeeker > 0.35) {
-              currentRouteTowardSeeker = true;
+              const safeCornerBreakoutStep =
+                aiPinnedInCorner &&
+                getMapCornerFactor(nextWp.x, nextWp.z, aiHalfMap) < aiCornerFactor &&
+                dotWpSeeker < 0.78 &&
+                getSegmentClearanceFromPoint(
+                  ai.pos.current.x,
+                  ai.pos.current.z,
+                  nextWp.x,
+                  nextWp.z,
+                  playerPos.x,
+                  playerPos.z,
+                ) >= Math.min(distToPlayer * 0.52, 4.5);
+              if (!safeCornerBreakoutStep) {
+                currentRouteTowardSeeker = true;
+              }
             }
           }
         }
@@ -1242,6 +1358,7 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
           inActiveThreat &&
           (currentRouteTowardSeeker ||
             routeEndingUnderThreat ||
+            targetInMapCorner ||
             distSeekerToCurrentSpot < distToPlayer + 2.0);
         const fleeCooldown = immediateThreatReplan
           ? 0.15
@@ -1268,7 +1385,8 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
             if (dSeeker < 12.0) continue;
             const dAi = Math.hypot(n.x - ai.pos.current.x, n.z - ai.pos.current.z);
             if (dAi > 26.0 || dAi < 2.5) continue;
-            const score = dSeeker * 0.9 - dAi * 0.65 + Math.random() * 2.5;
+            const cf = getMapCornerFactor(n.x, n.z, hs);
+            const score = dSeeker * 0.9 - dAi * 0.65 - cf * 70.0 + Math.random() * 2.5;
             if (score > bestScore) {
               bestScore = score;
               best = n;
@@ -1291,7 +1409,8 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
             distAiToCurrentSpot > 3.5 &&
             distSeekerToCurrentSpot > distToPlayer + 3.5 &&
             distSeekerToCurrentSpot > 12.0 &&
-            !currentRouteTowardSeeker;
+            !currentRouteTowardSeeker &&
+            !targetInMapCorner;
 
           ai.fleeTimer.current = 0;
           if (!keepCurrentEscapeRoute) {
@@ -1409,6 +1528,7 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
             closeToHidingSpot &&
             !aiHasVisualContact &&
             !playerMovingTowardsAi &&
+            (aiInWheatNow || ai.heardEmojiTimer.current <= 0) &&
             distToPlayer > 5.5 &&
             (!hasSafeDiscoveredFlag || distToPlayer < 14.0)
           ) {
@@ -1453,7 +1573,10 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
             human.coverHoldDuration = 0;
             human.committedFlagId = null;
             const wheatSpot =
-              status === GameStatus.PLAYING && !inActiveThreat && Math.random() < 0.28
+              status === GameStatus.PLAYING &&
+              !inActiveThreat &&
+              ai.heardEmojiTimer.current <= 0 &&
+              Math.random() < 0.28
                 ? findSafeWheatSpot()
                 : null;
             if (wheatSpot) {
@@ -1462,32 +1585,33 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
               ai.pathIndex.current = 0;
               ai.pathRecalcTimer.current = 999;
             } else {
-              const newTarget = inActiveThreat
-                ? (() => {
-                    const spot = navGraph.evaluateHidingSpots(
-                      playerPos,
+              const newTarget =
+                inActiveThreat || ai.heardEmojiTimer.current > 0
+                  ? (() => {
+                      const spot = navGraph.evaluateHidingSpots(
+                        playerPos,
+                        ai.pos.current,
+                        collisionGrid,
+                        playerVel,
+                        ai.stamina.current,
+                      );
+                      return spot
+                        ? new THREE.Vector3(spot.x, spot.y, spot.z)
+                        : getExplorationWaypoint(
+                            ai.pos.current,
+                            playerPos,
+                            ai.visitedQuadrants.current,
+                            navGraph,
+                            12.0,
+                          );
+                    })()
+                  : getExplorationWaypoint(
                       ai.pos.current,
-                      collisionGrid,
-                      playerVel,
-                      ai.stamina.current,
+                      playerPos,
+                      ai.visitedQuadrants.current,
+                      navGraph,
+                      12.0,
                     );
-                    return spot
-                      ? new THREE.Vector3(spot.x, spot.y, spot.z)
-                      : getExplorationWaypoint(
-                          ai.pos.current,
-                          playerPos,
-                          ai.visitedQuadrants.current,
-                          navGraph,
-                          12.0,
-                        );
-                  })()
-                : getExplorationWaypoint(
-                    ai.pos.current,
-                    playerPos,
-                    ai.visitedQuadrants.current,
-                    navGraph,
-                    12.0,
-                  );
               if (newTarget.lengthSq() > 0.1) {
                 ai.hidingSpot.current.copy(newTarget);
                 ai.path.current = [];
@@ -1680,6 +1804,7 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
       (isHiderHoldingWheatBeat ||
         (!aiHasVisualContact &&
           !playerMovingTowardsAi &&
+          (isHiderInWheatNow || ai.heardEmojiTimer.current <= 0) &&
           ai.pos.current.distanceTo(targetPos) < 1.5));
 
     const isCurrentlyMidAction =
@@ -1791,7 +1916,27 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
               : 0;
           const stepDistToSeeker = Math.hypot(stepNode.x - playerPos.x, stepNode.z - playerPos.z);
 
-          if (dotStepSeeker > 0.35 && stepDistToSeeker < distToPlayer + 1.5) {
+          const aiHalfForFirstStep = Math.floor(worldSize / 2);
+          const aiPinnedForFirstStep = isSeekerPinningCorner(
+            ai.pos.current.x,
+            ai.pos.current.z,
+            playerPos.x,
+            playerPos.z,
+            aiHalfForFirstStep,
+          );
+          const allowCornerBreakoutStep =
+            aiPinnedForFirstStep &&
+            getMapCornerFactor(stepNode.x, stepNode.z, aiHalfForFirstStep) <=
+              getMapCornerFactor(ai.pos.current.x, ai.pos.current.z, aiHalfForFirstStep) &&
+            dotStepSeeker < 0.78 &&
+            stepDistToSeeker >= Math.max(3.5, distToPlayer * 0.72) &&
+            getMapCornerFactor(targetPos.x, targetPos.z, aiHalfForFirstStep) < 0.12;
+
+          if (
+            dotStepSeeker > 0.35 &&
+            stepDistToSeeker < distToPlayer + 1.5 &&
+            !allowCornerBreakoutStep
+          ) {
             const tempAvoid = new Set(ai.avoidNodeIds.current);
             tempAvoid.add(stepNode.id);
             if (computedPath[1].id !== stepNode.id) tempAvoid.add(computedPath[1].id);
@@ -1816,7 +1961,7 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
 
             if (!resolvedSafer) {
               // Chosen target sits behind a wall/river whose only route passes the Seeker:
-              // pick the best immediately reachable escape node in the away-hemisphere instead.
+              // pick the best immediately reachable escape node in the away-hemisphere (or lateral breakout from a pinned corner).
               let bestEsc: NavNode | null = null;
               let bestEscScore = -Infinity;
               const nodes = navGraph.nodesArray;
@@ -1830,10 +1975,31 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
                 const dAi = Math.hypot(dx, dz);
                 if (dAi < 6.0 || dAi > 24.0) continue;
                 const dot = (dx / dAi) * dirSeekerX + (dz / dAi) * dirSeekerZ;
-                if (dot > 0.1) continue;
+                const nCorner = getMapCornerFactor(n.x, n.z, aiHalfForFirstStep);
+                const lateralBreakoutAllowed =
+                  aiPinnedForFirstStep &&
+                  nCorner < 0.12 &&
+                  dot <= 0.65 &&
+                  getSegmentClearanceFromPoint(
+                    ai.pos.current.x,
+                    ai.pos.current.z,
+                    n.x,
+                    n.z,
+                    playerPos.x,
+                    playerPos.z,
+                  ) >= Math.min(distToPlayer * 0.52, 4.5);
+                if (!lateralBreakoutAllowed && dot > 0.1) continue;
                 const dSeeker = Math.hypot(n.x - playerPos.x, n.z - playerPos.z);
-                if (dSeeker < distToPlayer + 3.0) continue;
-                const score = -dot * 80.0 + dSeeker * 1.5 - Math.abs(dAi - 14.0) * 1.2;
+                const minRequiredSeekerDist = lateralBreakoutAllowed
+                  ? Math.max(6.0, distToPlayer * 0.85)
+                  : distToPlayer + 3.0;
+                if (dSeeker < minRequiredSeekerDist) continue;
+                const score =
+                  -dot * 80.0 +
+                  dSeeker * 1.5 -
+                  Math.abs(dAi - 14.0) * 1.2 -
+                  nCorner * 260.0 -
+                  nCorner * nCorner * 120.0;
                 if (score > bestEscScore) {
                   bestEscScore = score;
                   bestEsc = n;
@@ -2156,7 +2322,8 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
           const distSeeker = Math.hypot(n.x - playerPos.x, n.z - playerPos.z);
           if (distSeeker < 3.0) continue;
           const roofBonus = n.y >= zone.maxY - 0.5 ? 25.0 : 0;
-          const score = distSeeker * 1.4 + distFromLadder * 0.8 + roofBonus;
+          const cornerPenalty = getMapCornerFactor(n.x, n.z, Math.floor(worldSize / 2)) * 90.0;
+          const score = distSeeker * 1.4 + distFromLadder * 0.8 + roofBonus - cornerPenalty;
           candidates.push({ node: n, score });
         }
         candidates.sort((a, b) => b.score - a.score);

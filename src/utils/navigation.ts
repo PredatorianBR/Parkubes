@@ -115,6 +115,63 @@ function insertTopK(list: ScoredCandidate[], node: NavNode, score: number, maxK:
   }
 }
 
+export function getMapCornerFactor(x: number, z: number, halfSize: number): number {
+  const safeHalf = Math.max(1, halfSize);
+  const cornerZone = Math.min(9.5, Math.max(5.5, safeHalf * 0.3));
+  const marginX = Math.max(0, safeHalf - Math.abs(x));
+  const marginZ = Math.max(0, safeHalf - Math.abs(z));
+  const cx = Math.max(0, 1 - marginX / cornerZone);
+  const cz = Math.max(0, 1 - marginZ / cornerZone);
+  return cx * cz;
+}
+
+export function isPointInMapCorner(
+  x: number,
+  z: number,
+  halfSize: number,
+  threshold = 0.12,
+): boolean {
+  return getMapCornerFactor(x, z, halfSize) >= threshold;
+}
+
+export function isSeekerPinningCorner(
+  aiX: number,
+  aiZ: number,
+  seekerX: number,
+  seekerZ: number,
+  halfSize: number,
+): boolean {
+  const safeHalf = Math.max(1, halfSize);
+  const pinZone = Math.min(13.0, Math.max(6.5, safeHalf * 0.42));
+  const marginX = Math.max(0, safeHalf - Math.abs(aiX));
+  const marginZ = Math.max(0, safeHalf - Math.abs(aiZ));
+  if (marginX >= pinZone || marginZ >= pinZone) return false;
+  const cornerX = aiX >= 0 ? safeHalf : -safeHalf;
+  const cornerZ = aiZ >= 0 ? safeHalf : -safeHalf;
+  const distAiCorner = Math.hypot(cornerX - aiX, cornerZ - aiZ);
+  const distSeekerCorner = Math.hypot(cornerX - seekerX, cornerZ - seekerZ);
+  const distBetween = Math.hypot(seekerX - aiX, seekerZ - aiZ);
+  return distBetween < 26.0 && distSeekerCorner > distAiCorner - 2.5;
+}
+
+export function getSegmentClearanceFromPoint(
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  px: number,
+  pz: number,
+): number {
+  const abx = bx - ax;
+  const abz = bz - az;
+  const abLenSq = abx * abx + abz * abz;
+  if (abLenSq < 1e-6) return Math.hypot(px - ax, pz - az);
+  const t = Math.max(0, Math.min(1, ((px - ax) * abx + (pz - az) * abz) / abLenSq));
+  const cx = ax + abx * t;
+  const cz = az + abz * t;
+  return Math.hypot(px - cx, pz - cz);
+}
+
 const scratchPosA = new THREE.Vector3();
 const scratchPosB = new THREE.Vector3();
 const scratchPatrolTarget = new THREE.Vector3();
@@ -312,8 +369,8 @@ export class NavigationGraph {
     const maxBound = this.halfSize - borderMargin;
     const reachMin = -this.halfSize + PLAYER_RADIUS + 0.12;
     const reachMax = this.halfSize - PLAYER_RADIUS - 0.12;
-    const groundTargetClearance = PLAYER_RADIUS + 0.20; // 1.00m -> centers 2-wide (2.0m) corridors cleanly
-    const roofTargetClearance = PLAYER_RADIUS + 0.10; // ~0.90m on rooftops
+    const groundTargetClearance = PLAYER_RADIUS + 0.2; // 1.00m -> centers 2-wide (2.0m) corridors cleanly
+    const roofTargetClearance = PLAYER_RADIUS + 0.1; // ~0.90m on rooftops
     const uniqueHeights = new Set<number>();
 
     // 1. Probing nodes across the grid XZ coordinates
@@ -483,7 +540,7 @@ export class NavigationGraph {
             let pushZ = maxPushPosZ - maxPushNegZ;
 
             if (Math.abs(pushX) > 0.001 || Math.abs(pushZ) > 0.001) {
-              const maxAxisPush = isGroundLevel ? 0.50 : 0.40;
+              const maxAxisPush = isGroundLevel ? 0.5 : 0.4;
               if (pushX > maxAxisPush) pushX = maxAxisPush;
               else if (pushX < -maxAxisPush) pushX = -maxAxisPush;
               if (pushZ > maxAxisPush) pushZ = maxAxisPush;
@@ -492,7 +549,7 @@ export class NavigationGraph {
               const candX = Math.max(reachMin, Math.min(reachMax, nodeX + pushX));
               const candZ = Math.max(reachMin, Math.min(reachMax, nodeZ + pushZ));
 
-              if (!isPositionBlocked(candX, y, candZ, collisionGrid, 0.40)) {
+              if (!isPositionBlocked(candX, y, candZ, collisionGrid, 0.4)) {
                 if (isGroundLevel) {
                   nodeX = candX;
                   nodeZ = candZ;
@@ -688,10 +745,7 @@ export class NavigationGraph {
     });
   }
 
-  private buildEdges(mapData: {
-    collisionGrid: SpatialHashGrid;
-    ladderZones: LadderZone[];
-  }) {
+  private buildEdges(mapData: { collisionGrid: SpatialHashGrid; ladderZones: LadderZone[] }) {
     const { collisionGrid, ladderZones } = mapData;
     const size = this.worldSize;
 
@@ -1007,7 +1061,9 @@ export class NavigationGraph {
                 const midZ = (other.z + roofNode.z) * 0.5;
                 const midY = (other.y + roofNode.y) * 0.5;
                 if (!isPositionBlocked(midX, midY, midZ, collisionGrid, 0.25)) {
-                  this.edges.get(other.id)?.push({ target: roofNode, type: 'walk', cost: distRoof });
+                  this.edges
+                    .get(other.id)
+                    ?.push({ target: roofNode, type: 'walk', cost: distRoof });
                   roofEdges.push({ target: other, type: 'walk', cost: distRoof });
                 }
               }
@@ -1228,7 +1284,8 @@ export class NavigationGraph {
     for (let i = 0; i < this.ladderZones.length; i++) {
       const zone = this.ladderZones[i];
       // Check height compatibility (the ladder reaches near the target height or covers its ascent)
-      const heightMatch = Math.abs(pos.y - zone.maxY) <= 2.0 || (pos.y >= zone.minY && pos.y <= zone.maxY + 1.5);
+      const heightMatch =
+        Math.abs(pos.y - zone.maxY) <= 2.0 || (pos.y >= zone.minY && pos.y <= zone.maxY + 1.5);
       if (!heightMatch && pos.y >= 2.0) continue;
 
       const dist = Math.hypot(pos.x - zone.railX, pos.z - zone.railZ);
@@ -1356,10 +1413,7 @@ export class NavigationGraph {
     const abz = bz - az;
     const abLenSq = abx * abx + abz * abz;
     if (abLenSq < 0.01) return true;
-    const t = Math.max(
-      0,
-      Math.min(1, ((threat.x - ax) * abx + (threat.z - az) * abz) / abLenSq),
-    );
+    const t = Math.max(0, Math.min(1, ((threat.x - ax) * abx + (threat.z - az) * abz) / abLenSq));
     const cx = ax + abx * t;
     const cz = az + abz * t;
     const segDist = Math.hypot(threat.x - cx, threat.z - cz);
@@ -1470,7 +1524,8 @@ export class NavigationGraph {
           const fromNode = nodesArray[revIndices[i]];
           const toIdx = revIndices[i + 1];
           const toNode = nodesArray[toIdx];
-          const edgeType = CODE_TO_EDGE_TYPE[cameFromEdge[toIdx]] ?? this.getEdgeType(fromNode, toNode);
+          const edgeType =
+            CODE_TO_EDGE_TYPE[cameFromEdge[toIdx]] ?? this.getEdgeType(fromNode, toNode);
           const heightDiff = toNode.y - fromNode.y;
 
           if (heightDiff > MAX_SCALABLE_HEIGHT && edgeType !== 'ladder') {
@@ -1492,9 +1547,7 @@ export class NavigationGraph {
 
       const currentG = gScore[currentIdx];
       const currentNode = nodesArray[currentIdx];
-      const curTd = avoidThreat
-        ? Math.hypot(currentNode.x - threatX, currentNode.z - threatZ)
-        : 0;
+      const curTd = avoidThreat ? Math.hypot(currentNode.x - threatX, currentNode.z - threatZ) : 0;
       const neighbors = indexedEdges[currentIdx];
       for (let i = 0; i < neighbors.length; i++) {
         const edge = neighbors[i];
@@ -1531,6 +1584,14 @@ export class NavigationGraph {
             const td = Math.sqrt(tdSq);
             if (td < curTd - 0.15) {
               edgeCost += threatWeight * closeness * 1.4;
+            }
+          }
+          if (neighborIdx !== endIdx) {
+            const nCorner = getMapCornerFactor(neighbor.x, neighbor.z, this.halfSize);
+            if (nCorner > 0.08) {
+              const cCorner = getMapCornerFactor(currentNode.x, currentNode.z, this.halfSize);
+              const deepening = nCorner > cCorner ? 1.5 : 0.6;
+              edgeCost += nCorner * 38.0 * deepening;
             }
           }
         }
@@ -1617,7 +1678,8 @@ export class NavigationGraph {
       }
 
       // At s=0 (origin), avoid falsely rejecting an entity standing validly against a wall (e.g. 0.80-0.85m)
-      const stepClearance = s === 0 ? Math.min(clearanceRadius, PLAYER_RADIUS - 0.04) : clearanceRadius;
+      const stepClearance =
+        s === 0 ? Math.min(clearanceRadius, PLAYER_RADIUS - 0.04) : clearanceRadius;
       if (isPositionBlocked(px, py, pz, collisionGrid, stepClearance)) {
         return false;
       }
@@ -1747,6 +1809,20 @@ export class NavigationGraph {
     const indexedEdges = this.indexedEdges;
     const halfSize = this.halfSize;
     const avoidCloseClimb = distBetween < 14.0 && aiStamina < 45.0;
+    const aiCornerFactor = getMapCornerFactor(currentAiPos.x, currentAiPos.z, halfSize);
+    const pinnedInCorner = isSeekerPinningCorner(
+      currentAiPos.x,
+      currentAiPos.z,
+      seekerPos.x,
+      seekerPos.z,
+      halfSize,
+    );
+    const nearestCornerX = currentAiPos.x >= 0 ? halfSize : -halfSize;
+    const nearestCornerZ = currentAiPos.z >= 0 ? halfSize : -halfSize;
+    const aiDistToCorner = Math.hypot(
+      nearestCornerX - currentAiPos.x,
+      nearestCornerZ - currentAiPos.z,
+    );
 
     for (let i = 0; i < arr.length; i++) {
       const edges = indexedEdges[i];
@@ -1762,6 +1838,8 @@ export class NavigationGraph {
       const dxAi = node.x - currentAiPos.x;
       const dzAi = node.z - currentAiPos.z;
       const distToAi = Math.hypot(dxAi, dzAi);
+      const nodeCornerFactor = getMapCornerFactor(node.x, node.z, halfSize);
+      const nodeDistToCorner = Math.hypot(nearestCornerX - node.x, nearestCornerZ - node.z);
 
       const distWeight = distBetween < 15.0 ? 0.65 : 0.35;
       let score = Math.min(distToSeeker, 36.0) * 4.0 - distToAi * distWeight + Math.random() * 4.0;
@@ -1774,13 +1852,37 @@ export class NavigationGraph {
       if (distToAi > 1.0 && distBetween > 0.5 && distBetween < 28.0) {
         const dotTowardsSeeker =
           (dxAi / distToAi) * dirToSeekerX + (dzAi / distToAi) * dirToSeekerZ;
-        if (dotTowardsSeeker > 0.05) {
+        if (pinnedInCorner && nodeCornerFactor < 0.12 && nodeDistToCorner > aiDistToCorner + 2.0) {
+          const segClear = getSegmentClearanceFromPoint(
+            currentAiPos.x,
+            currentAiPos.z,
+            node.x,
+            node.z,
+            seekerPos.x,
+            seekerPos.z,
+          );
+          if (dotTowardsSeeker < 0.78 && segClear >= Math.min(distBetween * 0.56, 5.0)) {
+            score -= Math.max(0, dotTowardsSeeker) * 45.0;
+            score += 110.0 * (1 - nodeCornerFactor);
+          } else if (dotTowardsSeeker > 0.05) {
+            score -= dotTowardsSeeker * 240.0;
+            if (dotTowardsSeeker > 0.3 && distBetween < 22.0) {
+              isTowardSeeker = true;
+            }
+          } else if (dotTowardsSeeker < -0.15) {
+            score += -dotTowardsSeeker * 65.0;
+          }
+        } else if (dotTowardsSeeker > 0.05) {
           score -= dotTowardsSeeker * 240.0;
           if (dotTowardsSeeker > 0.3 && distBetween < 22.0) {
             isTowardSeeker = true;
           }
         } else if (dotTowardsSeeker < -0.15) {
-          score += -dotTowardsSeeker * 65.0;
+          const awayScale =
+            !pinnedInCorner && nodeCornerFactor > 0.12
+              ? Math.max(0, 1 - nodeCornerFactor * 4)
+              : 1.0;
+          score += -dotTowardsSeeker * 65.0 * awayScale;
         }
       }
 
@@ -1800,10 +1902,23 @@ export class NavigationGraph {
       if (edges.length <= 2) score -= 25.0;
       else if (edges.length >= 5) score += 10.0;
 
+      if (nodeCornerFactor > 0) {
+        score -= nodeCornerFactor * 340.0 + nodeCornerFactor * nodeCornerFactor * 140.0;
+      }
+      if (
+        pinnedInCorner &&
+        (nodeCornerFactor >= Math.max(0.08, aiCornerFactor * 0.85) ||
+          (nodeCornerFactor > 0.04 && nodeDistToCorner < aiDistToCorner + 1.5))
+      ) {
+        score -= 160.0;
+      }
       const marginX = halfSize - Math.abs(node.x);
       const marginZ = halfSize - Math.abs(node.z);
-      if (marginX < 2.5 && marginZ < 2.5) score -= 65.0;
-      else if (Math.min(marginX, marginZ) < 2.5) score -= 30.0;
+      const edgeZone = 2.5;
+      const minMargin = Math.min(marginX, marginZ);
+      if (minMargin < edgeZone) {
+        score -= (1 - minMargin / edgeZone) * 35.0;
+      }
 
       if (isTowardSeeker) {
         insertTopK(fallbackCandidates, node, score, 12);
