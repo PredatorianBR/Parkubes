@@ -7,6 +7,7 @@ import {
   NOISE_WATER_ENTER,
   SpatialHashGrid,
   WATER_DEPTH_LEVEL,
+  WATER_SURFACE_Y,
 } from './physics';
 import { updatePlayerPhysics } from './player';
 import { NumberMinHeap } from './heap';
@@ -63,6 +64,16 @@ import {
   resolveSurfaceKind,
   soundEffects,
 } from './soundEffects';
+import {
+  WATER_DROPLET_MIN_Y,
+  WATER_SPLASH_DROPLET_BASE_Y,
+  WATER_SPLASH_RING_Y,
+  WaterParticleStepState,
+  computeWaterRingScale,
+  computeWaterSplashImpactFactor,
+  isCharacterInWaterForSplash,
+  stepWaterSplashParticle,
+} from './waterSplash';
 
 function createEmptyGrid(size: number): number[][] {
   return Array.from({ length: size }, () => new Array<number>(size).fill(0));
@@ -5017,5 +5028,82 @@ describe('Homeowner Eviction & Re-entry Penalty', () => {
     expect(shouldResetHomeownerAngerForRound(GameMode.HIDE_AND_SEEK, 4)).toBe(false);
     expect(shouldResetHomeownerAngerForRound(GameMode.HIDE_AND_SEEK, 5)).toBe(false);
     expect(shouldResetHomeownerAngerForRound(GameMode.FREE, 2)).toBe(true);
+  });
+});
+
+describe('water splash visibility & above-surface kinematics', () => {
+  it('triggers water entry on surface contact and near edges without firing on dry ground or mid-jump', () => {
+    // Immediate surface contact on a water tile (-0.20 < -0.18 contact threshold)
+    expect(isCharacterInWaterForSplash(1, WATER_SURFACE_Y)).toBe(true);
+    // Near river edge/bridge even if surface code isn't 1 once dipped past threshold
+    expect(isCharacterInWaterForSplash(0, WATER_SURFACE_Y - 0.1)).toBe(true);
+    expect(isCharacterInWaterForSplash(2, WATER_SURFACE_Y - 0.1)).toBe(true);
+
+    // Dry ground and airborne jump above river should not trigger entry splash
+    expect(isCharacterInWaterForSplash(0, 0)).toBe(false);
+    expect(isCharacterInWaterForSplash(1, 0.4)).toBe(false);
+  });
+
+  it('scales splash impact monotonically from calm step-in to jump and high dive', () => {
+    const walkIn = computeWaterSplashImpactFactor(0.2, 2.0);
+    const jumpIn = computeWaterSplashImpactFactor(2.5, 11.0);
+    const highDive = computeWaterSplashImpactFactor(8.0, 22.0);
+
+    expect(walkIn).toBe(0);
+    expect(jumpIn).toBeGreaterThan(walkIn);
+    expect(highDive).toBe(1);
+    expect(highDive).toBeGreaterThan(jumpIn);
+  });
+
+  it('keeps expanding water foam ring strictly above the water surface throughout its entire lifetime', () => {
+    const maxLife = 0.6;
+    const p: WaterParticleStepState = {
+      pos: new THREE.Vector3(0.4, WATER_SPLASH_RING_Y, 0),
+      vel: new THREE.Vector3(5.0, 0, 0),
+      life: maxLife,
+      kind: 'waterRing',
+    };
+    const scaleOut = new THREE.Vector3();
+    let prevDist = p.pos.x;
+    let prevSpeed = p.vel.x;
+
+    for (let step = 0; step < 60; step++) {
+      const alive = stepWaterSplashParticle(p, 1 / 60);
+      if (!alive) break;
+      expect(p.pos.y).toBe(WATER_SPLASH_RING_Y);
+      expect(p.pos.y).toBeGreaterThan(WATER_SURFACE_Y);
+      computeWaterRingScale(0.4, p.life, maxLife, scaleOut);
+      const bottomY = p.pos.y - scaleOut.y * 0.5;
+      expect(bottomY).toBeGreaterThan(WATER_SURFACE_Y);
+      expect(p.pos.x).toBeGreaterThan(prevDist);
+      expect(p.vel.x).toBeLessThan(prevSpeed);
+      prevDist = p.pos.x;
+      prevSpeed = p.vel.x;
+    }
+
+    expect(p.life).toBeLessThanOrEqual(0);
+  });
+
+  it('arcs splash droplets visibly above water and expires before sinking below the surface', () => {
+    const p: WaterParticleStepState = {
+      pos: new THREE.Vector3(0, WATER_SPLASH_DROPLET_BASE_Y, 0),
+      vel: new THREE.Vector3(2.0, 6.0, 0),
+      life: 1.5,
+      kind: 'waterDroplet',
+    };
+    let maxY = p.pos.y;
+    let lowestAliveY = p.pos.y;
+
+    for (let step = 0; step < 120; step++) {
+      const alive = stepWaterSplashParticle(p, 1 / 60);
+      if (!alive) break;
+      maxY = Math.max(maxY, p.pos.y);
+      lowestAliveY = Math.min(lowestAliveY, p.pos.y);
+      expect(p.pos.y).toBeGreaterThanOrEqual(WATER_DROPLET_MIN_Y);
+      expect(p.pos.y).toBeGreaterThan(WATER_DEPTH_LEVEL);
+    }
+
+    expect(maxY).toBeGreaterThan(1.5);
+    expect(lowestAliveY).toBeGreaterThan(WATER_SURFACE_Y);
   });
 });

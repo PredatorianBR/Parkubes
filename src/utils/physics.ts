@@ -20,6 +20,7 @@ export const MAP_BOUND_MARGIN = PLAYER_RADIUS + 0.01;
 
 // Water Physics
 export const WATER_DEPTH_LEVEL = -2.0; // Nível de flutuação padrão (pés do boneco)
+export const WATER_SURFACE_Y = -0.2; // Altura visual da superfície da água
 export const WATER_MOVE_SPEED_MULT = 0.4;
 export const WATER_JUMP_DAMPING = 0.6;
 

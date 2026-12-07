@@ -2,6 +2,19 @@ import React, { useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { VisualState } from '../types';
+import { WATER_SURFACE_Y } from '../utils/physics';
+import {
+  WATER_SPLASH_DROPLET_BASE_Y,
+  WATER_SPLASH_DROPLET_COLORS,
+  WATER_SPLASH_RING_COLORS,
+  WATER_SPLASH_RING_Y,
+  WATER_SPLASH_SWIM_Y,
+  WaterParticleStepState,
+  computeWaterRingScale,
+  computeWaterSplashImpactFactor,
+  isCharacterInWaterForSplash,
+  stepWaterSplashParticle,
+} from '../utils/waterSplash';
 
 const scratchSpawnPos = new THREE.Vector3();
 const scratchVel = new THREE.Vector3();
@@ -12,7 +25,9 @@ const scratchArmPos = new THREE.Vector3();
 const scratchLegPos = new THREE.Vector3();
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
 
-const MAX_PARTICLES = 200;
+const MAX_PARTICLES = 260;
+
+type ParticleKind = 'default' | 'wheat' | 'waterDroplet' | 'waterRing';
 
 export const ParticleEffects: React.FC<{
   visible?: boolean;
@@ -52,10 +67,12 @@ export const ParticleEffects: React.FC<{
         pos: THREE.Vector3;
         vel: THREE.Vector3;
         life: number;
+        maxLife: number;
         color: THREE.Color;
         scale: number;
         active: boolean;
-        isWheat?: boolean;
+        kind: ParticleKind;
+        yaw: number;
       }[]
     >([]);
     const dummy = React.useMemo(() => new THREE.Object3D(), []);
@@ -69,10 +86,12 @@ export const ParticleEffects: React.FC<{
         pos: new THREE.Vector3(),
         vel: new THREE.Vector3(),
         life: 0,
+        maxLife: 1,
         color: new THREE.Color(),
         scale: 0,
         active: false,
-        isWheat: false,
+        kind: 'default' as ParticleKind,
+        yaw: 0,
       }));
       activeCountRef.current = 0;
       spawnCursorRef.current = 0;
@@ -92,7 +111,8 @@ export const ParticleEffects: React.FC<{
       color: string,
       scale: number,
       life: number,
-      isWheat = false,
+      kind: ParticleKind = 'default',
+      yaw: number = Math.random() * Math.PI * 2,
     ) => {
       const pool = particles.current;
       const len = pool.length;
@@ -105,9 +125,11 @@ export const ParticleEffects: React.FC<{
           p.pos.copy(pos);
           p.vel.copy(vel);
           p.life = life;
+          p.maxLife = life;
           p.color.set(color);
           p.scale = scale;
-          p.isWheat = isWheat;
+          p.kind = kind;
+          p.yaw = yaw;
           activeCountRef.current++;
           spawnCursorRef.current = (idx + 1) % len;
           if (meshRef.current) {
@@ -125,6 +147,8 @@ export const ParticleEffects: React.FC<{
     const wetTimer = useRef(0);
     const lastBreathCycle = useRef(0);
     const swimPhase = useRef(0);
+    const peakAirYRef = useRef<number | null>(null);
+    const prevPlayerYRef = useRef<number | null>(null);
 
     const spawnWheatBurst = (origin: THREE.Vector3, count: number, upBoost: number) => {
       const wheatColors = ['#eab308', '#facc15', '#ca8a04', '#fde047', '#d97706'];
@@ -147,7 +171,7 @@ export const ParticleEffects: React.FC<{
           wheatColors[i % wheatColors.length],
           0.26 + Math.random() * 0.16,
           0.7 + Math.random() * 0.45,
-          true,
+          'wheat',
         );
       }
     };
@@ -171,18 +195,34 @@ export const ParticleEffects: React.FC<{
         const isRolling = vs.isRolling ?? _isRolling;
         const moveSpeed = vs.moveSpeed ?? _moveSpeed;
         const playerPos = playerGroup.current.position;
+        const playerY = playerPos.y;
+        const isInWater = isCharacterInWaterForSplash(currentSurface, playerY);
+        const isWaterSurface = isInWater || currentSurface === 1;
+
+        if (!isInWater) {
+          if (isGrounded) {
+            peakAirYRef.current = playerY;
+          } else {
+            peakAirYRef.current =
+              peakAirYRef.current === null ? playerY : Math.max(peakAirYRef.current, playerY);
+          }
+        }
+        const downwardSpeed =
+          prevPlayerYRef.current !== null && dt > 0.0001
+            ? Math.max(0, (prevPlayerYRef.current - playerY) / dt)
+            : 0;
 
         // 1. Running Particles
-        if (isRunning && isGrounded && Math.random() < 0.6) {
+        if (!isInWater && isRunning && isGrounded && Math.random() < 0.6) {
           scratchSpawnPos.set(
             playerPos.x + (Math.random() - 0.5) * 0.8,
-            playerPos.y,
+            currentSurface === 1 ? Math.max(playerPos.y, WATER_SPLASH_SWIM_Y) : playerPos.y,
             playerPos.z + (Math.random() - 0.5) * 0.8,
           );
 
           let color = '#a8a29e';
           if (currentSurface === 0) color = '#4ade80';
-          else if (currentSurface === 1) color = '#60a5fa';
+          else if (currentSurface === 1) color = '#e0f2fe';
           else if (currentSurface === 3) color = '#d6d3d1';
 
           scratchVel.set(
@@ -196,24 +236,27 @@ export const ParticleEffects: React.FC<{
             color,
             0.2 + Math.random() * 0.2,
             0.6 + Math.random() * 0.4,
+            currentSurface === 1 ? 'waterDroplet' : 'default',
           );
         }
 
         // 1.5 Roll Dust Particles
-        if (isRolling && isGrounded && Math.random() < 0.5) {
+        if (!isInWater && isRolling && isGrounded && Math.random() < 0.5) {
           const angle = Math.random() * Math.PI * 2;
           const radius = 0.3 + Math.random() * 0.4;
           const cosA = Math.cos(angle);
           const sinA = Math.sin(angle);
           scratchSpawnPos.set(
             playerPos.x + cosA * radius,
-            playerPos.y + 0.1,
+            currentSurface === 1
+              ? Math.max(playerPos.y + 0.1, WATER_SPLASH_SWIM_Y)
+              : playerPos.y + 0.1,
             playerPos.z + sinA * radius,
           );
 
           let color = '#a8a29e';
           if (currentSurface === 0) color = '#86efac';
-          else if (currentSurface === 1) color = '#60a5fa';
+          else if (currentSurface === 1) color = '#e0f2fe';
           else if (currentSurface === 3) color = '#e7e5e4';
 
           const horizSpeed = 1.5 + Math.random() * 2;
@@ -224,6 +267,7 @@ export const ParticleEffects: React.FC<{
             color,
             0.12 + Math.random() * 0.1,
             0.4 + Math.random() * 0.3,
+            currentSurface === 1 ? 'waterDroplet' : 'default',
           );
         }
 
@@ -260,72 +304,154 @@ export const ParticleEffects: React.FC<{
             Math.min(2.5, fallDistance * 0.35),
           );
         } else if (justLanded && fallDistance > 1.5) {
-          let count = currentSurface === 1 ? 15 : 12;
-          let scaleBase = 0.25;
-          let spread = 0.8;
-          let color = '#a8a29e';
+          if (isWaterSurface) {
+            if (fallDistance > 2.2) {
+              const extraDrops = Math.min(26, 12 + Math.floor((fallDistance - 2.0) * 2.5));
+              const plungeBoost = Math.min(3.5, (fallDistance - 2.0) * 0.45);
+              for (let i = 0; i < extraDrops; i++) {
+                const angle = Math.random() * Math.PI * 2;
+                const radius = 0.2 + Math.random() * 0.7;
+                const cosA = Math.cos(angle);
+                const sinA = Math.sin(angle);
+                const radialSpeed = 1.8 + Math.random() * 2.7;
+                scratchSpawnPos.set(
+                  playerPos.x + cosA * radius,
+                  WATER_SPLASH_DROPLET_BASE_Y + Math.random() * 0.35,
+                  playerPos.z + sinA * radius,
+                );
+                scratchVel.set(
+                  cosA * radialSpeed,
+                  4.6 + Math.random() * 3.8 + plungeBoost,
+                  sinA * radialSpeed,
+                );
+                spawnParticle(
+                  scratchSpawnPos,
+                  scratchVel,
+                  WATER_SPLASH_DROPLET_COLORS[i % WATER_SPLASH_DROPLET_COLORS.length],
+                  0.28 + Math.random() * 0.22,
+                  0.6 + Math.random() * 0.3,
+                  'waterDroplet',
+                  angle,
+                );
+              }
+              for (let i = 0; i < 12; i++) {
+                const angle = (i / 12) * Math.PI * 2 + (Math.random() - 0.5) * 0.15;
+                scratchDir.set(Math.cos(angle), 0, Math.sin(angle));
+                scratchSpawnPos.set(
+                  playerPos.x + scratchDir.x * 0.3,
+                  WATER_SPLASH_RING_Y,
+                  playerPos.z + scratchDir.z * 0.3,
+                );
+                const speed = 3.2 + Math.random() * 2.2;
+                scratchVel.set(scratchDir.x * speed, 0, scratchDir.z * speed);
+                spawnParticle(
+                  scratchSpawnPos,
+                  scratchVel,
+                  WATER_SPLASH_RING_COLORS[i % WATER_SPLASH_RING_COLORS.length],
+                  0.34 + Math.random() * 0.16,
+                  0.45 + Math.random() * 0.2,
+                  'waterRing',
+                  angle,
+                );
+              }
+            }
+          } else {
+            let count = 12;
+            let scaleBase = 0.25;
+            let spread = 0.8;
+            let color = '#a8a29e';
 
-          if (currentSurface === 0) color = '#4ade80';
-          else if (currentSurface === 1) color = '#60a5fa';
-          else if (currentSurface === 3) color = '#d6d3d1';
+            if (currentSurface === 0) color = '#4ade80';
+            else if (currentSurface === 3) color = '#d6d3d1';
 
-          if (stunned) {
-            count = 30;
-            scaleBase = 0.45;
-            spread = 1.2;
-            color = '#78716c';
-          }
+            if (stunned) {
+              count = 30;
+              scaleBase = 0.45;
+              spread = 1.2;
+              color = '#78716c';
+            }
 
-          for (let i = 0; i < count; i++) {
-            scratchSpawnPos.set(
-              playerPos.x + (Math.random() - 0.5) * spread,
-              playerPos.y,
-              playerPos.z + (Math.random() - 0.5) * spread,
-            );
-            scratchVel.set((Math.random() - 0.5) * 3, Math.random() * 3, (Math.random() - 0.5) * 3);
-            spawnParticle(
-              scratchSpawnPos,
-              scratchVel,
-              color,
-              scaleBase + Math.random() * 0.15,
-              0.6,
-            );
+            for (let i = 0; i < count; i++) {
+              scratchSpawnPos.set(
+                playerPos.x + (Math.random() - 0.5) * spread,
+                playerPos.y,
+                playerPos.z + (Math.random() - 0.5) * spread,
+              );
+              scratchVel.set(
+                (Math.random() - 0.5) * 3,
+                Math.random() * 3,
+                (Math.random() - 0.5) * 3,
+              );
+              spawnParticle(
+                scratchSpawnPos,
+                scratchVel,
+                color,
+                scaleBase + Math.random() * 0.15,
+                0.6,
+              );
+            }
           }
         }
 
         // 4. Water Splash & Dripping
-        const playerY = playerPos.y;
-        const isOverWater = currentSurface === 1;
-        const isInWater = isOverWater && playerY < -0.5;
-
         if (isInWater && !wasInWater.current) {
-          for (let i = 0; i < 30; i++) {
-            scratchSpawnPos.set(
-              playerPos.x + (Math.random() - 0.5) * 1.2,
-              -0.15,
-              playerPos.z + (Math.random() - 0.5) * 1.2,
-            );
-            scratchVel.set(
-              (Math.random() - 0.5) * 3,
-              Math.random() * 4 + 2,
-              (Math.random() - 0.5) * 3,
-            );
-            spawnParticle(scratchSpawnPos, scratchVel, '#60a5fa', 0.2 + Math.random() * 0.2, 0.8);
-          }
+          const dropHeight =
+            peakAirYRef.current !== null ? Math.max(0, peakAirYRef.current - WATER_SURFACE_Y) : 0;
+          const impact = computeWaterSplashImpactFactor(dropHeight, downwardSpeed);
+          const dropCount = 28 + Math.round(impact * 16);
+          const centralThreshold = Math.ceil(dropCount * 0.35);
 
-          for (let i = 0; i < 24; i++) {
-            const angle = (i / 24) * Math.PI * 2;
-            scratchDir.set(Math.cos(angle), 0, Math.sin(angle));
-            scratchSpawnPos.copy(playerPos).addScaledVector(scratchDir, 0.2);
-            scratchSpawnPos.y = -0.15;
-            const speed = 3.0 + Math.random() * 2.0;
-            scratchVel.set(scratchDir.x * speed, 0.2, scratchDir.z * speed);
+          for (let i = 0; i < dropCount; i++) {
+            const isCentral = i < centralThreshold;
+            const angle = Math.random() * Math.PI * 2;
+            const radius = isCentral ? 0.15 + Math.random() * 0.35 : 0.3 + Math.random() * 0.65;
+            const cosA = Math.cos(angle);
+            const sinA = Math.sin(angle);
+            scratchSpawnPos.set(
+              playerPos.x + cosA * radius,
+              WATER_SPLASH_DROPLET_BASE_Y + Math.random() * 0.35,
+              playerPos.z + sinA * radius,
+            );
+            const radialSpeed =
+              (isCentral ? 0.8 + Math.random() * 1.6 : 1.6 + Math.random() * 3.2) *
+              (0.85 + impact * 0.45);
+            const upSpeed =
+              4.2 +
+              Math.random() * 3.6 +
+              impact * (2.0 + Math.random() * 2.2) +
+              (isCentral ? 1.4 : 0);
+            scratchVel.set(cosA * radialSpeed, upSpeed, sinA * radialSpeed);
             spawnParticle(
               scratchSpawnPos,
               scratchVel,
-              '#93c5fd',
-              0.25 + Math.random() * 0.15,
-              0.4 + Math.random() * 0.2,
+              WATER_SPLASH_DROPLET_COLORS[i % WATER_SPLASH_DROPLET_COLORS.length],
+              0.26 + Math.random() * 0.22 + impact * 0.08,
+              0.65 + Math.random() * 0.3,
+              'waterDroplet',
+              angle,
+            );
+          }
+
+          const ringCount = 22 + Math.round(impact * 8);
+          for (let i = 0; i < ringCount; i++) {
+            const angle = (i / ringCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.14;
+            const radius = 0.35 + Math.random() * 0.25;
+            scratchDir.set(Math.cos(angle), 0, Math.sin(angle));
+            scratchSpawnPos.set(
+              playerPos.x + scratchDir.x * radius,
+              WATER_SPLASH_RING_Y,
+              playerPos.z + scratchDir.z * radius,
+            );
+            const speed = (4.2 + Math.random() * 2.4) * (0.85 + impact * 0.4);
+            scratchVel.set(scratchDir.x * speed, 0, scratchDir.z * speed);
+            spawnParticle(
+              scratchSpawnPos,
+              scratchVel,
+              WATER_SPLASH_RING_COLORS[i % WATER_SPLASH_RING_COLORS.length],
+              0.34 + Math.random() * 0.18 + impact * 0.06,
+              0.55 + Math.random() * 0.25,
+              'waterRing',
+              angle,
             );
           }
         }
@@ -333,33 +459,47 @@ export const ParticleEffects: React.FC<{
         if (wasInWater.current && !isInWater) {
           wetTimer.current = 3.0;
 
-          for (let i = 0; i < 20; i++) {
+          for (let i = 0; i < 22; i++) {
+            const angle = Math.random() * Math.PI * 2;
+            const radius = 0.15 + Math.random() * 0.55;
+            const cosA = Math.cos(angle);
+            const sinA = Math.sin(angle);
             scratchSpawnPos.set(
-              playerPos.x + (Math.random() - 0.5) * 1.0,
-              0.1,
-              playerPos.z + (Math.random() - 0.5) * 1.0,
+              playerPos.x + cosA * radius,
+              WATER_SPLASH_DROPLET_BASE_Y + 0.05 + Math.random() * 0.25,
+              playerPos.z + sinA * radius,
             );
-            scratchVel.set(
-              (Math.random() - 0.5) * 4,
-              Math.random() * 5 + 2,
-              (Math.random() - 0.5) * 4,
-            );
-            spawnParticle(scratchSpawnPos, scratchVel, '#93c5fd', 0.25 + Math.random() * 0.25, 0.8);
-          }
-
-          for (let i = 0; i < 18; i++) {
-            const angle = (i / 18) * Math.PI * 2;
-            scratchDir.set(Math.cos(angle), 0, Math.sin(angle));
-            scratchSpawnPos.copy(playerPos).addScaledVector(scratchDir, 0.2);
-            scratchSpawnPos.y = -0.15;
-            const speed = 2.0 + Math.random() * 1.5;
-            scratchVel.set(scratchDir.x * speed, 0.1, scratchDir.z * speed);
+            const radialSpeed = 1.4 + Math.random() * 2.4;
+            scratchVel.set(cosA * radialSpeed, 3.6 + Math.random() * 4.2, sinA * radialSpeed);
             spawnParticle(
               scratchSpawnPos,
               scratchVel,
-              '#93c5fd',
-              0.2 + Math.random() * 0.1,
-              0.3 + Math.random() * 0.2,
+              WATER_SPLASH_DROPLET_COLORS[i % WATER_SPLASH_DROPLET_COLORS.length],
+              0.24 + Math.random() * 0.22,
+              0.55 + Math.random() * 0.25,
+              'waterDroplet',
+              angle,
+            );
+          }
+
+          for (let i = 0; i < 18; i++) {
+            const angle = (i / 18) * Math.PI * 2 + (Math.random() - 0.5) * 0.15;
+            scratchDir.set(Math.cos(angle), 0, Math.sin(angle));
+            scratchSpawnPos.set(
+              playerPos.x + scratchDir.x * 0.25,
+              WATER_SPLASH_RING_Y,
+              playerPos.z + scratchDir.z * 0.25,
+            );
+            const speed = 3.2 + Math.random() * 2.0;
+            scratchVel.set(scratchDir.x * speed, 0, scratchDir.z * speed);
+            spawnParticle(
+              scratchSpawnPos,
+              scratchVel,
+              WATER_SPLASH_RING_COLORS[i % WATER_SPLASH_RING_COLORS.length],
+              0.3 + Math.random() * 0.14,
+              0.45 + Math.random() * 0.2,
+              'waterRing',
+              angle,
             );
           }
         }
@@ -383,51 +523,74 @@ export const ParticleEffects: React.FC<{
               .copy(playerPos)
               .addScaledVector(scratchForward, 0.4)
               .addScaledVector(scratchRight, side * 0.6);
-            scratchArmPos.y = -0.15;
+            scratchArmPos.y = WATER_SPLASH_SWIM_Y;
 
             scratchLegPos
               .copy(playerPos)
               .addScaledVector(scratchForward, -0.6)
               .addScaledVector(scratchRight, -side * 0.4);
-            scratchLegPos.y = -0.15;
+            scratchLegPos.y = WATER_SPLASH_SWIM_Y;
 
             for (let i = 0; i < 5; i++) {
               scratchSpawnPos.set(
-                scratchArmPos.x + (Math.random() - 0.5) * 0.3,
-                -0.15,
-                scratchArmPos.z + (Math.random() - 0.5) * 0.3,
+                scratchArmPos.x + (Math.random() - 0.5) * 0.35,
+                WATER_SPLASH_SWIM_Y + Math.random() * 0.1,
+                scratchArmPos.z + (Math.random() - 0.5) * 0.35,
               );
               scratchVel.set(
-                (Math.random() - 0.5) * 1.5,
-                Math.random() * 2 + 1,
-                (Math.random() - 0.5) * 1.5,
+                (Math.random() - 0.5) * 1.8,
+                2.4 + Math.random() * 2.2,
+                (Math.random() - 0.5) * 1.8,
               );
               spawnParticle(
                 scratchSpawnPos,
                 scratchVel,
-                '#93c5fd',
-                0.2 + Math.random() * 0.2,
-                0.5 + Math.random() * 0.3,
+                WATER_SPLASH_DROPLET_COLORS[i % WATER_SPLASH_DROPLET_COLORS.length],
+                0.22 + Math.random() * 0.18,
+                0.48 + Math.random() * 0.24,
+                'waterDroplet',
+              );
+            }
+
+            for (let i = 0; i < 3; i++) {
+              const angle = Math.random() * Math.PI * 2;
+              scratchDir.set(Math.cos(angle), 0, Math.sin(angle));
+              scratchSpawnPos.set(
+                scratchArmPos.x + scratchDir.x * 0.2,
+                WATER_SPLASH_RING_Y,
+                scratchArmPos.z + scratchDir.z * 0.2,
+              );
+              const speed = 1.8 + Math.random() * 1.0;
+              scratchVel.set(scratchDir.x * speed, 0, scratchDir.z * speed);
+              spawnParticle(
+                scratchSpawnPos,
+                scratchVel,
+                WATER_SPLASH_RING_COLORS[i % WATER_SPLASH_RING_COLORS.length],
+                0.24 + Math.random() * 0.1,
+                0.35 + Math.random() * 0.15,
+                'waterRing',
+                angle,
               );
             }
 
             for (let i = 0; i < 4; i++) {
               scratchSpawnPos.set(
-                scratchLegPos.x + (Math.random() - 0.5) * 0.3,
-                -0.15,
-                scratchLegPos.z + (Math.random() - 0.5) * 0.3,
+                scratchLegPos.x + (Math.random() - 0.5) * 0.35,
+                WATER_SPLASH_SWIM_Y + Math.random() * 0.08,
+                scratchLegPos.z + (Math.random() - 0.5) * 0.35,
               );
               scratchVel.set(
-                (Math.random() - 0.5) * 1,
-                Math.random() * 1.5 + 0.5,
-                (Math.random() - 0.5) * 1,
+                (Math.random() - 0.5) * 1.4,
+                1.8 + Math.random() * 1.6,
+                (Math.random() - 0.5) * 1.4,
               );
               spawnParticle(
                 scratchSpawnPos,
                 scratchVel,
-                '#93c5fd',
-                0.15 + Math.random() * 0.15,
-                0.4 + Math.random() * 0.3,
+                WATER_SPLASH_DROPLET_COLORS[(i + 1) % WATER_SPLASH_DROPLET_COLORS.length],
+                0.18 + Math.random() * 0.14,
+                0.4 + Math.random() * 0.22,
+                'waterDroplet',
               );
             }
           }
@@ -436,6 +599,7 @@ export const ParticleEffects: React.FC<{
         }
 
         wasInWater.current = isInWater;
+        prevPlayerYRef.current = playerY;
 
         // 5. Dripping Logic
         if (wetTimer.current > 0) {
@@ -481,8 +645,11 @@ export const ParticleEffects: React.FC<{
       } else {
         const vs = visualStateRef?.current || {};
         const currentSurface = vs.currentSurface ?? _currentSurface;
+        const playerY = playerGroup.current.position.y;
         wasInWheat.current = !!vs.isInWheat;
-        wasInWater.current = currentSurface === 1 && playerGroup.current.position.y < -0.5;
+        wasInWater.current = isCharacterInWaterForSplash(currentSurface, playerY);
+        prevPlayerYRef.current = playerY;
+        peakAirYRef.current = playerY;
         wetTimer.current = 0;
         swimPhase.current = 0;
         lastBreathCycle.current = 0;
@@ -496,23 +663,43 @@ export const ParticleEffects: React.FC<{
         const p = pool[i];
         if (!p.active) continue;
 
-        p.life -= dt;
-        p.vel.y -= (p.isWheat ? 6.2 : 8.0) * dt;
-        p.pos.addScaledVector(p.vel, dt);
-
-        if (p.life <= 0 || p.pos.y < -2) {
-          p.active = false;
-          activeCountRef.current--;
-          dummy.scale.set(0, 0, 0);
-        } else {
-          const s = p.scale * Math.min(1.0, p.life / 0.5);
-          dummy.position.copy(p.pos);
-          if (p.isWheat) {
-            dummy.scale.set(s * 0.55, s * 2.8, s * 0.55);
+        if (p.kind === 'waterRing' || p.kind === 'waterDroplet') {
+          const alive = stepWaterSplashParticle(p as WaterParticleStepState, dt);
+          if (!alive) {
+            p.active = false;
+            activeCountRef.current--;
+            dummy.scale.set(0, 0, 0);
+          } else if (p.kind === 'waterRing') {
+            dummy.position.copy(p.pos);
+            computeWaterRingScale(p.scale, p.life, p.maxLife, dummy.scale);
+            dummy.rotation.set(0, p.yaw, 0);
           } else {
-            dummy.scale.set(s, s, s);
+            const lifeRatio = p.maxLife > 0 ? Math.max(0, p.life / p.maxLife) : 0;
+            const s = p.scale * Math.min(1.0, lifeRatio * 1.6);
+            const stretchY = 1 + Math.min(0.55, Math.abs(p.vel.y) * 0.055);
+            dummy.position.copy(p.pos);
+            dummy.scale.set(s, s * stretchY, s);
+            dummy.rotation.set(p.vel.z * 0.08, p.yaw, -p.vel.x * 0.08);
           }
-          dummy.rotation.set(Math.random(), Math.random(), Math.random());
+        } else {
+          p.life -= dt;
+          p.vel.y -= (p.kind === 'wheat' ? 6.2 : 8.0) * dt;
+          p.pos.addScaledVector(p.vel, dt);
+
+          if (p.life <= 0 || p.pos.y < -2) {
+            p.active = false;
+            activeCountRef.current--;
+            dummy.scale.set(0, 0, 0);
+          } else {
+            const s = p.scale * Math.min(1.0, p.life / 0.5);
+            dummy.position.copy(p.pos);
+            if (p.kind === 'wheat') {
+              dummy.scale.set(s * 0.55, s * 2.8, s * 0.55);
+            } else {
+              dummy.scale.set(s, s, s);
+            }
+            dummy.rotation.set(Math.random(), Math.random(), Math.random());
+          }
         }
         dummy.updateMatrix();
         meshRef.current.setMatrixAt(i, dummy.matrix);
@@ -526,9 +713,14 @@ export const ParticleEffects: React.FC<{
     });
 
     return (
-      <instancedMesh ref={meshRef} args={[undefined, undefined, MAX_PARTICLES]}>
+      <instancedMesh
+        ref={meshRef}
+        args={[undefined, undefined, MAX_PARTICLES]}
+        frustumCulled={false}
+        renderOrder={2}
+      >
         <boxGeometry args={[1, 1, 1]} />
-        <meshBasicMaterial transparent opacity={0.8} />
+        <meshBasicMaterial transparent opacity={0.9} depthWrite={false} />
       </instancedMesh>
     );
   },

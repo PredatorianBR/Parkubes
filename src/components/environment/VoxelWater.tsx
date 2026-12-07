@@ -1,7 +1,7 @@
 import React, { useRef, useEffect, useMemo } from 'react';
 import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
-import { GRID_SCALE, GROUND_DEPTH } from '../../utils/physics';
+import { GRID_SCALE, GROUND_DEPTH, WATER_SURFACE_Y } from '../../utils/physics';
 import {
   buildMergedBoxesGeometry,
   greedyMesh2D,
@@ -102,7 +102,7 @@ export const VoxelWater: React.FC<{
     }
 
     const waterDepth = GROUND_DEPTH - 0.2;
-    const topY = -0.2;
+    const topY = WATER_SURFACE_Y;
     const botY = topY - waterDepth;
 
     const surfaceQuads: Parameters<typeof buildMergedQuads>[0] = [];
@@ -489,11 +489,7 @@ export const VoxelWater: React.FC<{
 
       dummy.position.copy(p.pos).add(p.offset);
       dummy.rotation.copy(foamRotation);
-      dummy.scale.set(
-        s * alpha * foamScale.x,
-        s * alpha * foamScale.y,
-        s * alpha * foamScale.z,
-      );
+      dummy.scale.set(s * alpha * foamScale.x, s * alpha * foamScale.y, s * alpha * foamScale.z);
       dummy.updateMatrix();
       foamRef.current.setMatrixAt(i, dummy.matrix);
     }
