@@ -3,11 +3,7 @@ import { GameStatus, GameMode, MatchState } from '../../types';
 import { BASE_MAX_ROUNDS } from '../../utils/matchResult';
 import { soundEffects, SoundVolumes } from '../../utils/soundEffects';
 import { useViewport } from '../../hooks/useViewport';
-import {
-  DEFAULT_CAMERA_ZOOM,
-  MIN_CAMERA_ZOOM,
-  MAX_PAUSE_CAMERA_ZOOM,
-} from '../../store/gameStore';
+import { DEFAULT_CAMERA_ZOOM, MIN_CAMERA_ZOOM, MAX_PAUSE_CAMERA_ZOOM } from '../../store/gameStore';
 
 interface HUDProps {
   status: GameStatus;
@@ -54,8 +50,7 @@ export const HUD: React.FC<HUDProps> = React.memo(
       !viewport.isCoarsePointer && viewport.width >= 768 && viewport.height >= 460;
 
     const isPrepIntro = prepPhase === 'intro';
-    const isOvertimeRound =
-      mode === GameMode.HIDE_AND_SEEK && match.currentRound > BASE_MAX_ROUNDS;
+    const isOvertimeRound = mode === GameMode.HIDE_AND_SEEK && match.currentRound > BASE_MAX_ROUNDS;
     const isPlayerSeeker = mode === GameMode.HIDE_AND_SEEK && match.currentRound % 2 === 0;
     const flagsRemaining = Math.max(0, flagsRequired - flagsCollected);
     const isLastFlagUrgent =
@@ -369,7 +364,9 @@ export const HUD: React.FC<HUDProps> = React.memo(
                       timer <= 5 && !freezeTimer ? 'game-urgent-shake border-[#fb7185]' : ''
                     }`}
                   >
-                    <span className={`${isCompact ? 'text-xs' : 'text-sm sm:text-base'} leading-none`}>
+                    <span
+                      className={`${isCompact ? 'text-xs' : 'text-sm sm:text-base'} leading-none`}
+                    >
                       ⏱️
                     </span>
                     <span
@@ -451,9 +448,7 @@ export const HUD: React.FC<HUDProps> = React.memo(
                 {isLastFlagUrgent && (
                   <div
                     className={`game-ribbon px-3 py-0.5 pixel-font text-[10px] sm:text-xs tracking-wider truncate max-w-full animate-pulse ${
-                      isPlayerSeeker
-                        ? 'bg-[#e11d48] text-white'
-                        : 'bg-[#ffd84d] text-[#1f1404]'
+                      isPlayerSeeker ? 'bg-[#e11d48] text-white' : 'bg-[#ffd84d] text-[#1f1404]'
                     }`}
                   >
                     {isPlayerSeeker ? '⚠️ FALTA 1 BANDEIRA! CORRA!' : '🔥 FALTA SÓ 1 BANDEIRA!'}
@@ -514,16 +509,16 @@ export const HUD: React.FC<HUDProps> = React.memo(
               <div className="flex items-center justify-between gap-2 shrink-0">
                 <h2
                   className={`pixel-font ${
-                    isCompactLandscape || isShortPause ? 'text-xl sm:text-2xl' : 'text-2xl sm:text-3xl'
+                    isCompactLandscape || isShortPause
+                      ? 'text-xl sm:text-2xl'
+                      : 'text-2xl sm:text-3xl'
                   } text-[#ffd84d] game-title-stroke leading-none`}
                 >
                   ⏸️ PAUSADO
                 </h2>
                 <span
                   className={`px-2.5 py-0.5 rounded-full border-2 border-[#0a1222] pixel-font text-[10px] sm:text-xs ${
-                    isOvertimeRound
-                      ? 'bg-[#f59e0b] text-[#1f1404]'
-                      : 'bg-[#1f3358] text-[#b7c8e6]'
+                    isOvertimeRound ? 'bg-[#f59e0b] text-[#1f1404]' : 'bg-[#1f3358] text-[#b7c8e6]'
                   }`}
                 >
                   {mode === GameMode.HIDE_AND_SEEK
@@ -590,7 +585,9 @@ export const HUD: React.FC<HUDProps> = React.memo(
                 <>
                   <div
                     className={`game-ribbon ${
-                      isCompact ? 'mb-1.5 px-3 py-0.5 text-[10px]' : 'mb-3 px-4 py-1 text-xs sm:text-sm'
+                      isCompact
+                        ? 'mb-1.5 px-3 py-0.5 text-[10px]'
+                        : 'mb-3 px-4 py-1 text-xs sm:text-sm'
                     } pixel-font tracking-wider ${
                       isOvertimeRound
                         ? 'bg-[#f59e0b] text-[#1f1404]'
@@ -623,7 +620,7 @@ export const HUD: React.FC<HUDProps> = React.memo(
                   >
                     {match.currentRound % 2 === 0
                       ? `🚫 Impeça o fugitivo de pegar ${flagsRequired} bandeiras!`
-                      : `🚩 Pegue ${flagsRequired} bandeiras pelo mapa para vencer!`}
+                      : `🚩 Pegue ${flagsRequired} bandeiras ou fuja até o fim do tempo!`}
                   </div>
                 </>
               ) : (
@@ -670,7 +667,7 @@ export const HUD: React.FC<HUDProps> = React.memo(
                       <span className="game-ui text-[10px] sm:text-xs font-semibold text-[#dbe7fa] truncate">
                         {match.currentRound % 2 === 0
                           ? `Impeça ${flagsRequired} bandeiras`
-                          : `🚩 Pegue ${flagsRequired} bandeiras`}
+                          : `🚩 Pegue ${flagsRequired} bandeiras ou fuja até o fim do tempo`}
                       </span>
                     </div>
                   </div>

@@ -55,8 +55,8 @@ const TUTORIAL_PAGES: readonly TutorialPage[] = [
           <>
             Toque na metade direita (ou <strong className="text-[#ffd84d]">ESPAÇO</strong>) para
             pular. Ao cair de lugares altos,{' '}
-            <strong className="text-[#ffd84d]">aperte Pular logo antes de tocar o chão</strong>{' '}
-            para <strong className="text-white">rolar</strong> e evitar tontura de queda!
+            <strong className="text-[#ffd84d]">aperte Pular logo antes de tocar o chão</strong> para{' '}
+            <strong className="text-white">rolar</strong> e evitar tontura de queda!
           </>
         ),
       },
@@ -126,9 +126,9 @@ const TUTORIAL_PAGES: readonly TutorialPage[] = [
         ],
         body: (
           <>
-            No Esconde-Esconde, o <strong className="text-[#56ccf2]">Fugitivo</strong> pode pegar as{' '}
-            <strong className="text-[#ffd84d]">3 bandeiras</strong> para vencer{' '}
-            <strong className="text-white">antes do tempo acabar</strong>. Evite cair no{' '}
+            No Esconde-Esconde, o <strong className="text-[#56ccf2]">Fugitivo</strong> vence se
+            pegar <strong className="text-[#ffd84d]">3 bandeiras</strong> ou{' '}
+            <strong className="text-white">fugir até o fim do tempo</strong>. Evite cair no{' '}
             <strong className="text-[#38bdf8]">rio</strong> — a correnteza arrasta e reduz sua
             velocidade!
           </>
@@ -241,7 +241,9 @@ export const TutorialModal: React.FC<TutorialModalProps> = React.memo(({ isOpen,
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <span className={`${isCompactUi ? 'text-lg' : 'text-xl sm:text-2xl'} leading-none`}>
+                  <span
+                    className={`${isCompactUi ? 'text-lg' : 'text-xl sm:text-2xl'} leading-none`}
+                  >
                     {card.icon}
                   </span>
                   <h3
