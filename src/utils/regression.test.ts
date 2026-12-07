@@ -29,6 +29,12 @@ import {
   syncAIVisualsAndGaze,
   updateAIDecisionAndInput,
 } from './aiController';
+import {
+  BuildingOcclusionEntry,
+  collectStandingBuildingIds,
+  computeOccludedBuildingIds,
+  isPositionOnTopOfBuilding,
+} from './occlusion';
 import { GameMode, GameStatus, LadderState, MatchState, VisualState } from '../types';
 import { generateDistributedFlags } from './flags';
 import {
@@ -4566,5 +4572,75 @@ describe('Prep Countdown Sensory Isolation (Seeker Cannot See or Hear Hider)', (
     expect(ai.hasLastKnownPlayerPos.current).toBe(false);
     expect(playDec.aiHasVisualContact).toBe(false);
     expect(playDec.aiHasHeardNoise).toBe(false);
+  });
+});
+
+describe('Building Occlusion - Rooftop Visibility', () => {
+  it('detects rooftop positions accurately across rectangular and L-shaped buildings without false positives on ground or ladders', () => {
+    const rectBox = { minX: -5, minY: 0, minZ: -5, maxX: 5, maxY: 6.3, maxZ: 5 };
+    const rectBuilding: BuildingOcclusionEntry = {
+      id: 'rect-bldg',
+      outerBox: rectBox,
+      boxes: [rectBox],
+    };
+
+    // Standing on roof, jumping above roof, standing on an AC prop, or leaning on overhang edge -> true
+    expect(isPositionOnTopOfBuilding({ x: 0, y: 6.3, z: 0 }, rectBuilding)).toBe(true);
+    expect(isPositionOnTopOfBuilding({ x: 0, y: 9.0, z: 0 }, rectBuilding)).toBe(true);
+    expect(isPositionOnTopOfBuilding({ x: 2, y: 7.8, z: -2 }, rectBuilding)).toBe(true);
+    expect(isPositionOnTopOfBuilding({ x: 5.35, y: 6.3, z: 0 }, rectBuilding)).toBe(true);
+
+    // On ground behind building or partway up a back ladder -> false
+    expect(isPositionOnTopOfBuilding({ x: 0, y: 0, z: -6 }, rectBuilding)).toBe(false);
+    expect(isPositionOnTopOfBuilding({ x: -5.2, y: 3.0, z: 0 }, rectBuilding)).toBe(false);
+
+    // L-shaped footprint: [0..10] x [0..4] plus [0..4] x [4..10], missing courtyard [4..10] x [4..10]
+    const lBuilding: BuildingOcclusionEntry = {
+      id: 'l-bldg',
+      outerBox: { minX: 0, minY: 0, minZ: 0, maxX: 10, maxY: 6.3, maxZ: 10 },
+      boxes: [
+        { minX: 0, minY: 0, minZ: 0, maxX: 10, maxY: 6.3, maxZ: 4 },
+        { minX: 0, minY: 0, minZ: 4, maxX: 4, maxY: 6.3, maxZ: 10 },
+      ],
+    };
+
+    // On roof wing -> true; high inside courtyard notch outside horizontal margin -> false; ground inside notch -> false
+    expect(isPositionOnTopOfBuilding({ x: 2, y: 6.3, z: 8 }, lBuilding)).toBe(true);
+    expect(isPositionOnTopOfBuilding({ x: 8, y: 6.3, z: 8 }, lBuilding)).toBe(false);
+    expect(isPositionOnTopOfBuilding({ x: 8, y: 0, z: 8 }, lBuilding)).toBe(false);
+  });
+
+  it('keeps the rooftop building visible even with a downward probe or prior occlusion while still hiding taller foreground blockers', () => {
+    const standingRoofBox = { minX: -5, minY: 0, minZ: -5, maxX: 5, maxY: 6.3, maxZ: 5 };
+    const tallerFrontBox = { minX: 10, minY: 0, minZ: 10, maxX: 20, maxY: 18.3, maxZ: 20 };
+    const entries: BuildingOcclusionEntry[] = [
+      { id: 'standing-bldg', outerBox: standingRoofBox, boxes: [standingRoofBox] },
+      { id: 'front-tall-bldg', outerBox: tallerFrontBox, boxes: [tallerFrontBox] },
+    ];
+
+    const playerPos = new THREE.Vector3(0, 6.3, 0);
+    const camPos = new THREE.Vector3(100, 106.3, 100);
+    // Simulate a downward-dipping probe below the roof + hysteresis from previous frame occlusion
+    const targets = [new THREE.Vector3(0, 7.3, 0), new THREE.Vector3(0, 5.2, 0)];
+
+    const standingSet = new Set<string>();
+    collectStandingBuildingIds(playerPos, entries, standingSet);
+    expect(standingSet.has('standing-bldg')).toBe(true);
+    expect(standingSet.has('front-tall-bldg')).toBe(false);
+
+    const prevOccluded = new Set<string>(['standing-bldg']);
+    const outOccluded = new Set<string>();
+    computeOccludedBuildingIds(
+      camPos,
+      targets,
+      targets.length,
+      entries,
+      prevOccluded,
+      outOccluded,
+      standingSet,
+    );
+
+    expect(outOccluded.has('standing-bldg')).toBe(false);
+    expect(outOccluded.has('front-tall-bldg')).toBe(true);
   });
 });

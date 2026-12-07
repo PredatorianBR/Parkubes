@@ -154,6 +154,7 @@ export interface BuildingProps {
   status?: GameStatus;
   debugMode?: boolean;
   activeLadderPosRef?: React.MutableRefObject<{ x: number; z: number } | null>;
+  standingBuildingIdsRef?: React.MutableRefObject<Set<string>>;
 }
 
 export const Building: React.FC<BuildingProps> = React.memo(
@@ -177,6 +178,7 @@ export const Building: React.FC<BuildingProps> = React.memo(
     showWireframe = true,
     showGrid = false,
     activeLadderPosRef,
+    standingBuildingIdsRef,
   }) => {
     const groupRef = useRef<THREE.Group>(null!);
     const wireframeRef = useRef<THREE.LineSegments>(null!);
@@ -627,13 +629,16 @@ export const Building: React.FC<BuildingProps> = React.memo(
       if (!groupRef.current) return;
       const dt = Math.min(delta, 0.1);
 
-      const rawOccluded = occludedBuildingIdsRef.current.has(id);
-      if (rawOccluded) {
+      const isPlayerOnTop = Boolean(standingBuildingIdsRef?.current.has(id));
+      const rawOccluded = !isPlayerOnTop && occludedBuildingIdsRef.current.has(id);
+      if (isPlayerOnTop) {
+        unoccludeHoldRef.current = 0;
+      } else if (rawOccluded) {
         unoccludeHoldRef.current = 0.18;
       } else if (unoccludeHoldRef.current > 0) {
         unoccludeHoldRef.current = Math.max(0, unoccludeHoldRef.current - dt);
       }
-      const isOccluded = rawOccluded || unoccludeHoldRef.current > 0;
+      const isOccluded = !isPlayerOnTop && (rawOccluded || unoccludeHoldRef.current > 0);
       const currentlyLit = litBuildingIdRef ? litBuildingIdRef.current === id : isLit;
       let isClimbingThisLadder = false;
       const activeLP = activeLadderPosRef?.current;
@@ -675,7 +680,7 @@ export const Building: React.FC<BuildingProps> = React.memo(
         if (arrow) arrow.rotation.z = arrowRotZ;
       }
 
-      const alpha = Math.min(1, dt * (isOccluded ? 20.0 : 13.0));
+      const alpha = Math.min(1, dt * (isOccluded ? 20.0 : isPlayerOnTop ? 26.0 : 13.0));
       const prevOpacity = currentOpacity.current;
       currentOpacity.current = THREE.MathUtils.lerp(prevOpacity, targetOpacity, alpha);
       if (Math.abs(currentOpacity.current - targetOpacity) < 0.02) {

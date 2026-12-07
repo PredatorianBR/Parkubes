@@ -55,6 +55,11 @@ import {
   decayAssistForNewMatch,
   determineMatchWinner,
 } from '../utils/matchResult';
+import {
+  BuildingOcclusionEntry,
+  collectStandingBuildingIds,
+  computeOccludedBuildingIds,
+} from '../utils/occlusion';
 import { VoxelGround } from './environment/VoxelGround';
 import { VoxelWater } from './environment/VoxelWater';
 import { WheatField } from './environment/WheatField';
@@ -129,12 +134,6 @@ interface VoxelSeekProps {
   isEditing?: boolean;
   mapId: number;
   roundSessionId?: number;
-}
-
-interface BuildingOcclusionEntry {
-  id: string;
-  outerBox: CollisionBox;
-  boxes: CollisionBox[];
 }
 
 // Reusable scratch vectors for camera and occlusion ray checks
@@ -553,6 +552,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
 
     const occludedBuildingIdsRef = useRef<Set<string>>(new Set());
     const prevOccludedBuildingIdsRef = useRef<Set<string>>(new Set());
+    const standingBuildingIdsRef = useRef<Set<string>>(new Set());
     const buildingsGroupRef = useRef<THREE.Group>(null);
     const characterGroup = useRef<THREE.Group>(null!);
     const staminaGroup = useRef<HTMLDivElement>(null!);
@@ -1334,6 +1334,9 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         if (occludedBuildingIdsRef.current.size > 0) {
           occludedBuildingIdsRef.current.clear();
         }
+        if (standingBuildingIdsRef.current.size > 0) {
+          standingBuildingIdsRef.current.clear();
+        }
         camera.position.lerp(idleCamPosRef.current, Math.min(1, dt * 3.5));
         if (camera instanceof THREE.OrthographicCamera) {
           const targetZoom = idleZoomRef.current;
@@ -1790,6 +1793,9 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
 
         // Update building occlusion dynamically for both characters during freeze/replay
         {
+          if (standingBuildingIdsRef.current.size > 0) {
+            standingBuildingIdsRef.current.clear();
+          }
           const occludedSet = occludedBuildingIdsRef.current;
           occludedSet.clear();
           const rx = camera.position.x;
@@ -2180,6 +2186,9 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           }
 
           // Update building occlusion dynamically for both characters during full replay
+          if (standingBuildingIdsRef.current.size > 0) {
+            standingBuildingIdsRef.current.clear();
+          }
           const occludedSet = occludedBuildingIdsRef.current;
           occludedSet.clear();
           const rx = camera.position.x;
@@ -3913,6 +3922,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       let targetCount = 3;
       if (playerVel.current.lengthSq() > 0.01) {
         scratchOccVelProj.copy(playerVel.current).multiplyScalar(0.3);
+        if (scratchOccVelProj.y < 0) scratchOccVelProj.y = 0;
         if (scratchOccVelProj.lengthSq() > 3.24) {
           scratchOccVelProj.normalize().multiplyScalar(1.8);
         }
@@ -3978,41 +3988,23 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       const prevOccludedSet = prevOccludedBuildingIdsRef.current;
       prevOccludedSet.clear();
       occludedSet.forEach((oid) => prevOccludedSet.add(oid));
-      occludedSet.clear();
-      const rx = camPos.x;
-      const ry = camPos.y;
-      const rz = camPos.z;
 
-      for (let t = 0; t < targetCount; t++) {
-        const tgt = scratchOccTargets[t];
-        // Pull target slightly toward camera so player standing right against front wall doesn't falsely occlude
-        const dxRay = tgt.x - rx;
-        const dyRay = tgt.y - ry;
-        const dzRay = tgt.z - rz;
-        const rayLen = Math.hypot(dxRay, dyRay, dzRay);
-        if (rayLen <= 0.25) continue;
-        const scale = (rayLen - 0.2) / rayLen;
-        const ex = rx + dxRay * scale;
-        const ey = ry + dyRay * scale;
-        const ez = rz + dzRay * scale;
-
-        for (let b = 0; b < buildingOcclusionEntries.length; b++) {
-          const entry = buildingOcclusionEntries[b];
-          if (occludedSet.has(entry.id)) continue;
-          const margin = prevOccludedSet.has(entry.id) ? 0.25 : 0;
-          if (!segmentIntersectsAABB3D(rx, ry, rz, ex, ey, ez, entry.outerBox, margin)) continue;
-          if (entry.boxes.length === 1) {
-            occludedSet.add(entry.id);
-          } else {
-            for (let k = 0; k < entry.boxes.length; k++) {
-              if (segmentIntersectsAABB3D(rx, ry, rz, ex, ey, ez, entry.boxes[k], margin)) {
-                occludedSet.add(entry.id);
-                break;
-              }
-            }
-          }
-        }
+      const standingSet = standingBuildingIdsRef.current;
+      if (pDoor.phase === 'inside') {
+        standingSet.clear();
+      } else {
+        collectStandingBuildingIds(playerPos.current, buildingOcclusionEntries, standingSet);
       }
+
+      computeOccludedBuildingIds(
+        camPos,
+        scratchOccTargets,
+        targetCount,
+        buildingOcclusionEntries,
+        prevOccludedSet,
+        occludedSet,
+        standingSet,
+      );
     });
 
     // Memoize Map Rendering (decoupled from status/debugMode so pause & round transitions don't reconcile the city)
@@ -4063,6 +4055,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
                 key={obj.id}
                 id={obj.id}
                 occludedBuildingIdsRef={occludedBuildingIdsRef}
+                standingBuildingIdsRef={standingBuildingIdsRef}
                 position={obj.position}
                 scale={obj.scale}
                 color={obj.color}
