@@ -16,6 +16,8 @@ import { updatePlayerPhysics } from './player';
 import { NumberMinHeap } from './heap';
 import { buildMergedBoxesGeometry, greedyMesh2D } from './geometryBatch';
 import {
+  BUSH_MAX_HEIGHT,
+  BUSH_MIN_HEIGHT,
   MIN_RUIN_PILLAR_GAP,
   MIN_WALKABLE_GAP,
   computeBoxGap2D,
@@ -37,7 +39,12 @@ import {
   shouldResetHomeownerAngerForRound,
   stepHomeownerAnger,
 } from './doors';
-import { computeNormalizedBiomeShares, DEFAULT_MAP_PRESET } from './mapPresets';
+import {
+  computeNormalizedBiomeShares,
+  DEFAULT_MAP_PRESET,
+  generateBalancedRandomMapConfig,
+  MAP_PRESETS,
+} from './mapPresets';
 import { NavigationGraph, getMapCornerFactor } from './navigation';
 import {
   AIContext,
@@ -1501,6 +1508,7 @@ describe('AIController & NavigationGraph - Narrow 2-Square-Wide Corridors', () =
       highrise: 40,
       factory: 40,
       ruins: 40,
+      bushes: 0,
       foliage: 50,
     });
     expect(effectiveCoveragePct).toBe(64);
@@ -1509,6 +1517,7 @@ describe('AIController & NavigationGraph - Narrow 2-Square-Wide Corridors', () =
     expect(shares.highrise).toBeCloseTo(20, 4);
     expect(shares.factory).toBeCloseTo(20, 4);
     expect(shares.ruins).toBeCloseTo(20, 4);
+    expect(shares.bushes).toBe(0);
 
     const sparse = computeNormalizedBiomeShares({
       farm: 0,
@@ -1516,6 +1525,7 @@ describe('AIController & NavigationGraph - Narrow 2-Square-Wide Corridors', () =
       highrise: 0,
       factory: 0,
       ruins: 0,
+      bushes: 0,
       foliage: 10,
     });
     expect(sparse.effectiveCoveragePct).toBe(30);
@@ -5144,11 +5154,27 @@ describe('map generation walkable gap clearance (no deceptive narrow traps)', ()
       },
       {
         name: 'heavy-ruins',
-        ratios: { house: 10, factory: 10, highrise: 10, farm: 10, ruins: 60, foliage: 20 },
+        ratios: {
+          house: 10,
+          factory: 10,
+          highrise: 10,
+          farm: 10,
+          ruins: 60,
+          bushes: 15,
+          foliage: 20,
+        },
       },
       {
         name: 'dense-urban',
-        ratios: { house: 45, factory: 35, highrise: 10, farm: 0, ruins: 10, foliage: 10 },
+        ratios: {
+          house: 45,
+          factory: 35,
+          highrise: 10,
+          farm: 0,
+          ruins: 10,
+          bushes: 8,
+          foliage: 10,
+        },
       },
     ];
 
@@ -5427,5 +5453,214 @@ describe('map generation walkable gap clearance (no deceptive narrow traps)', ()
     }
 
     expect(pos.z).toBeGreaterThan(3.0);
+  });
+});
+
+describe('small jumpable bushes & ratio controls', () => {
+  it('exposes bushes ratio across presets, random map generation, and biome normalization', () => {
+    for (const preset of MAP_PRESETS) {
+      expect(preset.ratios.bushes).toBeGreaterThanOrEqual(0);
+    }
+    const randomConfig = generateBalancedRandomMapConfig();
+    expect(randomConfig.ratios.bushes).toBeGreaterThanOrEqual(4);
+    expect(randomConfig.ratios.bushes).toBeLessThanOrEqual(30);
+
+    const { shares, effectiveCoveragePct } = computeNormalizedBiomeShares({
+      farm: 40,
+      house: 40,
+      highrise: 40,
+      factory: 40,
+      ruins: 40,
+      bushes: 40,
+      foliage: 30,
+    });
+    expect(effectiveCoveragePct).toBe(64);
+    expect(shares.bushes).toBeCloseTo(100 / 6, 4);
+    expect(shares.ruins).toBeCloseTo(100 / 6, 4);
+  });
+
+  it('spawns zero bushes when ratios.bushes=0 and spawns easily jumpable low bushes when > 0', () => {
+    const worldSize = 50;
+    const halfSize = Math.floor(worldSize / 2);
+
+    const noBushLevel = generateCityLevel(
+      new THREE.Vector2(0, 0),
+      {
+        worldSize,
+        playerSpeed: 0.85,
+        staminaDuration: 2.0,
+        cameraZoom: 15,
+        cameraFollow: true,
+        ratios: {
+          farm: 20,
+          house: 30,
+          highrise: 20,
+          factory: 15,
+          ruins: 10,
+          bushes: 0,
+          foliage: 30,
+        },
+        riverWidth: 3,
+        riverFlow: 2,
+      },
+      1,
+    );
+    expect(noBushLevel.objects.filter((o) => o.type === 'bush').length).toBe(0);
+
+    let totalBushes = 0;
+    for (let run = 0; run < 3; run++) {
+      const level = generateCityLevel(
+        new THREE.Vector2(0, 0),
+        {
+          worldSize,
+          playerSpeed: 0.85,
+          staminaDuration: 2.0,
+          cameraZoom: 15,
+          cameraFollow: true,
+          ratios: {
+            farm: 10,
+            house: 20,
+            highrise: 10,
+            factory: 10,
+            ruins: 10,
+            bushes: 45,
+            foliage: 20,
+          },
+          riverWidth: 3,
+          riverFlow: 2,
+        },
+        run + 10,
+      );
+
+      const bushes = level.objects.filter((o) => o.type === 'bush');
+      totalBushes += bushes.length;
+
+      for (const bush of bushes) {
+        const [bx, by, bz] = bush.position;
+        const [bw, bh, bd] = bush.scale;
+        expect(bh).toBeGreaterThanOrEqual(BUSH_MIN_HEIGHT);
+        expect(bh).toBeLessThanOrEqual(BUSH_MAX_HEIGHT);
+        expect(bh).toBeLessThan(CLIMB_THRESHOLD);
+        expect(by).toBeCloseTo(bh / 2, 5);
+        expect(bw).toBeLessThan(2.0);
+        expect(bd).toBeLessThan(2.0);
+        expect(bx - bw / 2).toBeGreaterThanOrEqual(-halfSize + MIN_WALKABLE_GAP - 0.01);
+        expect(bx + bw / 2).toBeLessThanOrEqual(halfSize - MIN_WALKABLE_GAP + 0.01);
+        expect(bz - bd / 2).toBeGreaterThanOrEqual(-halfSize + MIN_WALKABLE_GAP - 0.01);
+        expect(bz + bd / 2).toBeLessThanOrEqual(halfSize - MIN_WALKABLE_GAP + 0.01);
+
+        // Must have a collision box strictly below CLIMB_THRESHOLD (no building cornice +0.3 added)
+        const hits = level.collisionGrid
+          .query(bx, bz, 0.5)
+          .filter((b) => bx > b.minX && bx < b.maxX && bz > b.minZ && bz < b.maxZ);
+        expect(hits.length).toBeGreaterThan(0);
+        for (const box of hits) {
+          expect(box.maxY).toBeCloseTo(bh, 4);
+          expect(box.maxY).toBeLessThan(CLIMB_THRESHOLD);
+        }
+      }
+    }
+
+    expect(totalBushes).toBeGreaterThan(0);
+  });
+
+  it('allows the player to both jump over and smoothly step across a max-height bush', () => {
+    const worldSize = 40;
+    const collisionGrid = new SpatialHashGrid(worldSize);
+    const empty = createEmptyGrid(worldSize);
+    collisionGrid.insert({
+      minX: -0.85,
+      maxX: 0.85,
+      minY: 0,
+      maxY: BUSH_MAX_HEIGHT,
+      minZ: -0.85,
+      maxZ: 0.85,
+    });
+
+    const cam = new THREE.OrthographicCamera(-10, 10, 10, -10, 0.1, 1000);
+    cam.position.set(0, 10, 0);
+    cam.lookAt(0, 0, 0);
+    cam.up.set(0, 0, -1);
+    cam.updateMatrixWorld(true);
+
+    const runPass = (jumpAtStart: boolean) => {
+      const pos = new THREE.Vector3(0, 0, -2.5);
+      const vel = new THREE.Vector3(0, 0, 0);
+      const isGrounded = { current: true };
+      const isCharging = { current: false };
+      const landingAnimTimer = { current: 0 };
+      const jumpDelayTimer = { current: 0 };
+      const airTimeHighPoint = { current: 0 };
+      const stamina = { current: 100 };
+      const stunTimer = { current: 0 };
+      const keys: { current: Record<string, boolean> } = { current: {} };
+      const lastDir = { current: new THREE.Vector2(0, 1) };
+      const jumpPressedPrev = { current: false };
+      const rollTimer = { current: 0 };
+      const jumpBufferTimer = { current: 0 };
+      const isRolling = { current: false };
+      const stumbleTimer = { current: 0 };
+      const stumbleVelocity = { current: new THREE.Vector3(0, 0, 0) };
+      const lastFallDist = { current: 0 };
+      const ladderState = createTestAIContext(pos).ladderState;
+      let peakY = 0;
+
+      for (let i = 0; i < 60; i++) {
+        updatePlayerPhysics(
+          1 / 60,
+          pos,
+          vel,
+          isGrounded,
+          isCharging,
+          landingAnimTimer,
+          jumpDelayTimer,
+          airTimeHighPoint,
+          stamina,
+          stunTimer,
+          false,
+          keys,
+          lastDir,
+          jumpPressedPrev,
+          1.0,
+          collisionGrid,
+          empty,
+          empty,
+          worldSize,
+          true,
+          rollTimer,
+          jumpBufferTimer,
+          isRolling,
+          stumbleTimer,
+          stumbleVelocity,
+          cam,
+          lastFallDist,
+          -1,
+          0,
+          [],
+          {
+            moveDir: new THREE.Vector3(0, 0, 1),
+            jump: jumpAtStart && i >= 2 && i < 18,
+            run: false,
+            climb: false,
+            charge: false,
+            attemptRoll: false,
+            grabLadder: false,
+            ladderUp: false,
+            ladderDown: false,
+          },
+          ladderState,
+        );
+        peakY = Math.max(peakY, pos.y);
+      }
+
+      return { finalZ: pos.z, peakY };
+    };
+
+    const jumpPass = runPass(true);
+    expect(jumpPass.peakY).toBeGreaterThan(BUSH_MAX_HEIGHT + 0.5);
+    expect(jumpPass.finalZ).toBeGreaterThan(2.5);
+
+    const walkPass = runPass(false);
+    expect(walkPass.finalZ).toBeGreaterThan(2.5);
   });
 });

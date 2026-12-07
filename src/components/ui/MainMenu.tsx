@@ -232,10 +232,7 @@ export const MainMenu: React.FC<MainMenuProps> = React.memo(
 
     if (gameState.status === GameStatus.GAME_OVER) {
       return (
-        <div
-          onMouseEnter={() => setIsEditing(true)}
-          onMouseLeave={() => setIsEditing(false)}
-        >
+        <div onMouseEnter={() => setIsEditing(true)} onMouseLeave={() => setIsEditing(false)}>
           <FinalScoreboard
             mode={gameState.mode}
             match={gameState.match}
@@ -255,13 +252,13 @@ export const MainMenu: React.FC<MainMenuProps> = React.memo(
         p.ratios.house === gameState.settings.ratios.house &&
         p.ratios.highrise === gameState.settings.ratios.highrise &&
         p.ratios.factory === gameState.settings.ratios.factory &&
-        p.ratios.ruins === gameState.settings.ratios.ruins,
+        p.ratios.ruins === gameState.settings.ratios.ruins &&
+        p.ratios.bushes === gameState.settings.ratios.bushes,
     )?.id;
 
     const overtimeJustTriggered = isOvertimeJustTriggered(gameState.match, gameState.mode);
     const inOvertime =
-      gameState.mode === GameMode.HIDE_AND_SEEK &&
-      gameState.match.currentRound > BASE_MAX_ROUNDS;
+      gameState.mode === GameMode.HIDE_AND_SEEK && gameState.match.currentRound > BASE_MAX_ROUNDS;
 
     const didPlayerWinRound =
       gameState.lastRoundResult === 'Você pegou!' || gameState.lastRoundResult === 'Você escapou!';
@@ -357,7 +354,9 @@ export const MainMenu: React.FC<MainMenuProps> = React.memo(
 
         {/* Quick Live Scenario Switcher */}
         <div className={`game-subpanel ${isCompactUi ? 'p-1.5' : 'p-2'}`}>
-          <div className={`flex items-center justify-between ${isCompactUi ? 'mb-1' : 'mb-1.5'} px-1`}>
+          <div
+            className={`flex items-center justify-between ${isCompactUi ? 'mb-1' : 'mb-1.5'} px-1`}
+          >
             <span className="pixel-font text-[10px] text-[#ffd84d] tracking-wider">
               🗺️ CENÁRIO RÁPIDO
             </span>
@@ -391,7 +390,9 @@ export const MainMenu: React.FC<MainMenuProps> = React.memo(
                     isSelected ? 'game-btn-amber' : 'game-btn-slate'
                   }`}
                 >
-                  <span className={`${isCompactUi ? 'text-xs' : 'text-sm sm:text-base'} leading-none`}>
+                  <span
+                    className={`${isCompactUi ? 'text-xs' : 'text-sm sm:text-base'} leading-none`}
+                  >
                     {preset.emoji}
                   </span>
                   <span className="game-ui text-[9px] sm:text-[10px] font-bold truncate w-full text-center">
@@ -496,10 +497,7 @@ export const MainMenu: React.FC<MainMenuProps> = React.memo(
             )}
 
             {/* TUTORIAL MODAL */}
-            <TutorialModal
-              isOpen={showTutorialModal}
-              onClose={() => setShowTutorialModal(false)}
-            />
+            <TutorialModal isOpen={showTutorialModal} onClose={() => setShowTutorialModal(false)} />
 
             {/* MAP & AUDIO WORKSHOP MODAL */}
             {showSettingsModal && (
@@ -707,9 +705,7 @@ export const MainMenu: React.FC<MainMenuProps> = React.memo(
 
                 <div className="px-3 py-0.5 rounded-full bg-[#0a1222]/80 border-2 border-[#0a1222] game-ui text-xs sm:text-sm font-bold text-[#b7c8e6]">
                   RODADA {gameState.match.currentRound} DE{' '}
-                  {overtimeJustTriggered
-                    ? gameState.match.currentRound
-                    : gameState.match.maxRounds}
+                  {overtimeJustTriggered ? gameState.match.currentRound : gameState.match.maxRounds}
                 </div>
 
                 {gameState.mode === GameMode.HIDE_AND_SEEK && (
@@ -794,4 +790,3 @@ export const MainMenu: React.FC<MainMenuProps> = React.memo(
     );
   },
 );
-

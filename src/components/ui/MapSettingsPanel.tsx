@@ -29,6 +29,7 @@ const BIOME_META: readonly {
   { key: 'highrise', label: 'PRÉDIOS', color: '#94a3b8' },
   { key: 'factory', label: 'FÁBRICAS', color: '#f97316' },
   { key: 'ruins', label: 'RUÍNAS', color: '#b45309' },
+  { key: 'bushes', label: 'ARBUSTOS', color: '#16a34a' },
 ];
 
 const sliderPct = (value: number, min: number, max: number): number => {
@@ -64,7 +65,8 @@ export const MapSettingsPanel: React.FC<MapSettingsPanelProps> = React.memo(
         p.ratios.house === settings.ratios.house &&
         p.ratios.highrise === settings.ratios.highrise &&
         p.ratios.factory === settings.ratios.factory &&
-        p.ratios.ruins === settings.ratios.ruins,
+        p.ratios.ruins === settings.ratios.ruins &&
+        p.ratios.bushes === settings.ratios.bushes,
     )?.id;
 
     return (
@@ -103,7 +105,9 @@ export const MapSettingsPanel: React.FC<MapSettingsPanelProps> = React.memo(
 
         {/* TAB 1: CENÁRIO & MAPA/RIO */}
         {activeTab === 'scenario' && (
-          <div className={isCompactLandscape ? 'grid grid-cols-2 gap-2.5 items-start' : 'space-y-3'}>
+          <div
+            className={isCompactLandscape ? 'grid grid-cols-2 gap-2.5 items-start' : 'space-y-3'}
+          >
             <div className={`game-subpanel ${isCompactLandscape ? 'p-2.5' : 'p-3'}`}>
               <div className="flex justify-between items-center mb-2">
                 <h3 className="pixel-font text-xs sm:text-sm text-[#ffd84d] tracking-wide">
@@ -144,7 +148,9 @@ export const MapSettingsPanel: React.FC<MapSettingsPanelProps> = React.memo(
               </div>
             </div>
 
-            <div className={`game-subpanel ${isCompactLandscape ? 'p-2.5 space-y-2' : 'p-3 space-y-3'}`}>
+            <div
+              className={`game-subpanel ${isCompactLandscape ? 'p-2.5 space-y-2' : 'p-3 space-y-3'}`}
+            >
               <h3 className="pixel-font text-xs sm:text-sm text-[#56ccf2] tracking-wide">
                 🌊 TAMANHO & RIO
               </h3>
@@ -240,7 +246,9 @@ export const MapSettingsPanel: React.FC<MapSettingsPanelProps> = React.memo(
 
         {/* TAB 2: TERRENO & CONSTRUÇÕES */}
         {activeTab === 'terrain' && (
-          <div className={`game-subpanel ${isCompactLandscape ? 'p-2.5 space-y-2' : 'p-3 space-y-3'}`}>
+          <div
+            className={`game-subpanel ${isCompactLandscape ? 'p-2.5 space-y-2' : 'p-3 space-y-3'}`}
+          >
             <div className="flex justify-between items-center">
               <h3 className="pixel-font text-xs sm:text-sm text-[#56ccf2] tracking-wide">
                 PROPORÇÃO DE CONSTRUÇÕES
@@ -268,7 +276,9 @@ export const MapSettingsPanel: React.FC<MapSettingsPanelProps> = React.memo(
 
             <div
               className={`grid ${
-                isCompactLandscape ? 'grid-cols-2 gap-x-3 gap-y-2' : 'grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2.5'
+                isCompactLandscape
+                  ? 'grid-cols-2 gap-x-3 gap-y-2'
+                  : 'grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2.5'
               }`}
             >
               {BIOME_META.map((b) => {
@@ -314,7 +324,11 @@ export const MapSettingsPanel: React.FC<MapSettingsPanelProps> = React.memo(
               })}
 
               {/* Flores / Gramado */}
-              <div className="flex flex-col gap-1">
+              <div
+                className={`flex flex-col gap-1 ${
+                  isCompactLandscape ? 'col-span-2' : 'sm:col-span-2'
+                }`}
+              >
                 <div className="flex justify-between items-center">
                   <label className="game-ui text-xs font-semibold text-[#e2ecf8] flex items-center gap-1.5">
                     <span className="inline-block w-2.5 h-2.5 rounded-sm border border-[#0a1222] bg-[#4ade80]" />
@@ -350,13 +364,17 @@ export const MapSettingsPanel: React.FC<MapSettingsPanelProps> = React.memo(
 
         {/* TAB 3: ÁUDIO & VOLUMES */}
         {activeTab === 'audio' && (
-          <div className={`game-subpanel ${isCompactLandscape ? 'p-2.5 space-y-2' : 'p-3 space-y-3'}`}>
+          <div
+            className={`game-subpanel ${isCompactLandscape ? 'p-2.5 space-y-2' : 'p-3 space-y-3'}`}
+          >
             <h3 className="pixel-font text-xs sm:text-sm text-[#4ade80] tracking-wide">
               🔊 MIXER DE ÁUDIO
             </h3>
             <div
               className={`grid ${
-                isCompactLandscape ? 'grid-cols-2 gap-x-3 gap-y-2' : 'grid-cols-1 sm:grid-cols-2 gap-3'
+                isCompactLandscape
+                  ? 'grid-cols-2 gap-x-3 gap-y-2'
+                  : 'grid-cols-1 sm:grid-cols-2 gap-3'
               }`}
             >
               {[
@@ -425,4 +443,3 @@ export const MapSettingsPanel: React.FC<MapSettingsPanelProps> = React.memo(
     );
   },
 );
-

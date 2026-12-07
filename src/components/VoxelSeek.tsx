@@ -71,7 +71,12 @@ import {
 import { VoxelGround } from './environment/VoxelGround';
 import { VoxelWater } from './environment/VoxelWater';
 import { WheatField } from './environment/WheatField';
-import { VoxelRuins, VoxelFences, VoxelFoliage } from './environment/VoxelInstancedProps';
+import {
+  VoxelRuins,
+  VoxelBushes,
+  VoxelFences,
+  VoxelFoliage,
+} from './environment/VoxelInstancedProps';
 import { CollectibleFlags } from './environment/CollectibleFlags';
 import { CatchImpactEffect, CatchImpactState } from './environment/CatchImpactEffect';
 import { Building } from './buildings/Building';
@@ -827,6 +832,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       for (const obj of mapData.objects) {
         if (
           obj.type === 'ruin' ||
+          obj.type === 'bush' ||
           obj.type === 'fence' ||
           obj.type === 'wheat' ||
           obj.type === 'foliage'
@@ -4211,6 +4217,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       if (!mapData) return null;
 
       const ruins: VoxelObject[] = [];
+      const bushes: VoxelObject[] = [];
       const fences: VoxelObject[] = [];
       const wheat: VoxelObject[] = [];
       const foliage: VoxelObject[] = [];
@@ -4218,6 +4225,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       for (let i = 0; i < mapData.objects.length; i++) {
         const o = mapData.objects[i];
         if (o.type === 'ruin') ruins.push(o);
+        else if (o.type === 'bush') bushes.push(o);
         else if (o.type === 'fence') fences.push(o);
         else if (o.type === 'wheat') wheat.push(o);
         else if (o.type === 'foliage') foliage.push(o);
@@ -4239,6 +4247,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
             riverFlow={settings.riverFlow}
           />
           <VoxelRuins ruins={ruins} showGrid={showGrid} />
+          <VoxelBushes bushes={bushes} />
           <VoxelFences fences={fences} />
           <VoxelFoliage objects={foliage} />
           <WheatField

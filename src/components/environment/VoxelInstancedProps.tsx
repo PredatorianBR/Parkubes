@@ -84,6 +84,155 @@ export const VoxelRuins: React.FC<{ ruins: VoxelObject[]; showGrid?: boolean }> 
   },
 );
 
+const BUSH_CROWN_PALETTE = ['#16a34a', '#15803d', '#1d6f3c', '#22c55e'] as const;
+const BUSH_ACCENT_PALETTE = ['#ef4444', '#f97316', '#facc15', '#f472b6', '#86efac'] as const;
+
+export const VoxelBushes: React.FC<{ bushes: VoxelObject[] }> = React.memo(({ bushes }) => {
+  const baseRef = useRef<THREE.InstancedMesh>(null!);
+  const crownRef = useRef<THREE.InstancedMesh>(null!);
+  const accentRef = useRef<THREE.InstancedMesh>(null!);
+
+  useEffect(() => {
+    if (!baseRef.current || !crownRef.current || !accentRef.current || bushes.length === 0) return;
+
+    const dummy = new THREE.Object3D();
+    const color = new THREE.Color();
+    let crownIdx = 0;
+    let accentIdx = 0;
+
+    for (let i = 0; i < bushes.length; i++) {
+      const obj = bushes[i];
+      const [x, , z] = obj.position;
+      const [sx, sy, sz] = obj.scale;
+
+      let seed = 0;
+      for (let c = 0; c < obj.id.length; c++) {
+        seed = (seed * 31 + obj.id.charCodeAt(c)) % 100000;
+      }
+      const pseudoRandom = (offset: number) => {
+        const s = Math.sin(seed + offset * 17.3) * 10000;
+        return s - Math.floor(s);
+      };
+
+      // Main stepped deep-green voxel bush body
+      dummy.position.set(x, sy * 0.39, z);
+      dummy.scale.set(sx, sy * 0.78, sz);
+      dummy.rotation.set(0, 0, 0);
+      dummy.updateMatrix();
+      baseRef.current.setMatrixAt(i, dummy.matrix);
+      baseRef.current.setColorAt(i, color.set(obj.color || '#15803d'));
+
+      // Sunlit stepped top crown (top sits flush at sy)
+      dummy.position.set(x, sy * 0.79, z);
+      dummy.scale.set(sx * 0.78, sy * 0.42, sz * 0.78);
+      dummy.rotation.set(0, 0, 0);
+      dummy.updateMatrix();
+      crownRef.current.setMatrixAt(crownIdx, dummy.matrix);
+      crownRef.current.setColorAt(
+        crownIdx,
+        color.set(BUSH_CROWN_PALETTE[Math.floor(pseudoRandom(1) * BUSH_CROWN_PALETTE.length)]),
+      );
+      crownIdx++;
+
+      // Two organic side leaf tufts around the bush
+      for (let t = 0; t < 2; t++) {
+        const ang = pseudoRandom(10 + t) * Math.PI * 2;
+        const offR = 0.28 + pseudoRandom(20 + t) * 0.14;
+        const tx = x + Math.cos(ang) * sx * offR;
+        const tz = z + Math.sin(ang) * sz * offR;
+        const tScale = 0.4 + pseudoRandom(30 + t) * 0.1;
+        const tH = sy * (0.4 + pseudoRandom(40 + t) * 0.12);
+        dummy.position.set(tx, tH * 0.55, tz);
+        dummy.scale.set(sx * tScale, tH, sz * tScale);
+        dummy.rotation.set(0, 0, 0);
+        dummy.updateMatrix();
+        crownRef.current.setMatrixAt(crownIdx, dummy.matrix);
+        crownRef.current.setColorAt(
+          crownIdx,
+          color.set(
+            BUSH_CROWN_PALETTE[Math.floor(pseudoRandom(50 + t) * BUSH_CROWN_PALETTE.length)],
+          ),
+        );
+        crownIdx++;
+      }
+
+      // Subtle berries / blossoms on ~65% of bushes
+      if (pseudoRandom(70) < 0.65) {
+        const accentCount = pseudoRandom(71) > 0.45 ? 3 : 2;
+        const accentColor =
+          BUSH_ACCENT_PALETTE[Math.floor(pseudoRandom(72) * BUSH_ACCENT_PALETTE.length)];
+        for (let a = 0; a < accentCount; a++) {
+          const ang = pseudoRandom(80 + a) * Math.PI * 2;
+          const onTop = a === 0 && pseudoRandom(85 + a) > 0.4;
+          const ax = onTop
+            ? x + (pseudoRandom(90 + a) - 0.5) * sx * 0.42
+            : x + Math.cos(ang) * sx * 0.46;
+          const az = onTop
+            ? z + (pseudoRandom(95 + a) - 0.5) * sz * 0.42
+            : z + Math.sin(ang) * sz * 0.46;
+          const ay = onTop ? sy * 0.96 : sy * (0.55 + pseudoRandom(99 + a) * 0.25);
+          dummy.position.set(ax, ay, az);
+          dummy.scale.set(0.16, 0.16, 0.16);
+          dummy.rotation.set(0, 0, 0);
+          dummy.updateMatrix();
+          accentRef.current.setMatrixAt(accentIdx, dummy.matrix);
+          accentRef.current.setColorAt(accentIdx, color.set(accentColor));
+          accentIdx++;
+        }
+      }
+    }
+
+    baseRef.current.count = bushes.length;
+    crownRef.current.count = crownIdx;
+    accentRef.current.count = accentIdx;
+
+    baseRef.current.instanceMatrix.needsUpdate = true;
+    crownRef.current.instanceMatrix.needsUpdate = true;
+    accentRef.current.instanceMatrix.needsUpdate = true;
+
+    if (baseRef.current.instanceColor) baseRef.current.instanceColor.needsUpdate = true;
+    if (crownRef.current.instanceColor) crownRef.current.instanceColor.needsUpdate = true;
+    if (accentRef.current.instanceColor) accentRef.current.instanceColor.needsUpdate = true;
+  }, [bushes]);
+
+  if (bushes.length === 0) return null;
+
+  return (
+    <group>
+      <instancedMesh
+        ref={baseRef}
+        args={[undefined, undefined, bushes.length]}
+        castShadow
+        receiveShadow
+        frustumCulled={false}
+      >
+        <boxGeometry args={[1, 1, 1]} />
+        <meshStandardMaterial transparent={false} opacity={1.0} />
+      </instancedMesh>
+      <instancedMesh
+        ref={crownRef}
+        args={[undefined, undefined, bushes.length * 3]}
+        castShadow
+        receiveShadow
+        frustumCulled={false}
+      >
+        <boxGeometry args={[1, 1, 1]} />
+        <meshStandardMaterial transparent={false} opacity={1.0} />
+      </instancedMesh>
+      <instancedMesh
+        ref={accentRef}
+        args={[undefined, undefined, bushes.length * 3]}
+        castShadow
+        receiveShadow
+        frustumCulled={false}
+      >
+        <boxGeometry args={[1, 1, 1]} />
+        <meshStandardMaterial transparent={false} opacity={1.0} />
+      </instancedMesh>
+    </group>
+  );
+});
+
 export const VoxelFences: React.FC<{ fences: VoxelObject[] }> = React.memo(({ fences }) => {
   const postRef = useRef<THREE.InstancedMesh>(null!);
   const railsRef = useRef<THREE.InstancedMesh>(null!);

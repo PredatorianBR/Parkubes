@@ -9,6 +9,8 @@ import {
 
 export const MIN_WALKABLE_GAP = 2; // Clear >= 2.0m gap (> 2 * PLAYER_RADIUS = 1.6m)
 export const MIN_RUIN_PILLAR_GAP = 3; // Match 3m street width around ruin pillars
+export const BUSH_MIN_HEIGHT = 1.0; // Easily jumpable / vaultable low bush min height
+export const BUSH_MAX_HEIGHT = 1.45; // Well below CLIMB_THRESHOLD (1.85) and jump apex (2.7)
 
 export function computeBoxGap2D(
   a: { minX: number; maxX: number; minZ: number; maxZ: number },
@@ -246,9 +248,10 @@ export const generateCityLevel = (
   // --- LOCAL SCOPED VARIABLES (Reset every function call) ---
   const objects: VoxelObject[] = [];
 
-  const currentArea: Record<'farm' | 'ruins' | 'house' | 'factory' | 'highrise', number> = {
+  const currentArea: Record<StructuralBiomeKey, number> = {
     farm: 0,
     ruins: 0,
+    bushes: 0,
     house: 0,
     factory: 0,
     highrise: 0,
@@ -292,6 +295,7 @@ export const generateCityLevel = (
     highrise: ['#cbd5e1', '#94a3b8', '#64748b', '#e2e8f0', '#b8c7d9'],
     factory: ['#334155', '#1e293b', '#3f3f46', '#27272a', '#44403c'],
     ruin: '#78716c',
+    bush: ['#15803d', '#166534', '#14532d', '#1d6f3c'],
     acIndustrial: '#475569',
     acResidential: '#e2e8f0',
     chimneyResidential: '#7f1d1d',
@@ -429,6 +433,7 @@ export const generateCityLevel = (
   const targetAreas: Record<StructuralBiomeKey, number> = {
     farm: (shares.farm / 100) * maxBuildableArea,
     ruins: (shares.ruins / 100) * maxBuildableArea,
+    bushes: (shares.bushes / 100) * maxBuildableArea,
     house: (shares.house / 100) * maxBuildableArea,
     factory: (shares.factory / 100) * maxBuildableArea,
     highrise: (shares.highrise / 100) * maxBuildableArea,
@@ -458,6 +463,10 @@ export const generateCityLevel = (
       x: Math.cos(baseAngle + 2.3) * anchorRadius * 0.95,
       z: Math.sin(baseAngle + 2.3) * anchorRadius * 0.95,
     },
+    bushes: {
+      x: Math.cos(baseAngle - 0.5) * anchorRadius * 0.85,
+      z: Math.sin(baseAngle - 0.5) * anchorRadius * 0.85,
+    },
   };
 
   // Helper: score how well a plot size & location matches a biome type
@@ -483,6 +492,8 @@ export const generateCityLevel = (
       sizeFit = minDim >= 6 && area >= 48 ? 1.55 : minDim >= 5 ? 1.0 : 0.45;
     } else if (t === 'ruins') {
       sizeFit = area <= 120 ? 1.35 : 0.75;
+    } else if (t === 'bushes') {
+      sizeFit = area <= 130 ? 1.35 : 0.8;
     }
 
     const plotCx = bx + bw * 0.5;
@@ -503,7 +514,7 @@ export const generateCityLevel = (
     bw: number,
     bd: number,
     forcedType?: StructuralBiomeKey,
-    categoryFilter?: 'farm' | 'building' | 'ruins',
+    categoryFilter?: 'farm' | 'building' | 'ruins' | 'bushes',
   ): (() => void) | null => {
     let candidateTypes: StructuralBiomeKey[];
 
@@ -523,6 +534,8 @@ export const generateCityLevel = (
         );
       } else if (categoryFilter === 'ruins') {
         eligibleTypes = eligibleTargets.filter((t) => t === 'ruins');
+      } else if (categoryFilter === 'bushes') {
+        eligibleTypes = eligibleTargets.filter((t) => t === 'bushes');
       } else {
         eligibleTypes = [...eligibleTargets];
       }
@@ -549,6 +562,7 @@ export const generateCityLevel = (
       highrise: 3,
       farm: 4,
       ruins: 5,
+      bushes: 6,
     };
 
     const tryPlaceType = (selectedType: StructuralBiomeKey): (() => void) | null => {
@@ -690,6 +704,94 @@ export const generateCityLevel = (
               scale: [2, item.h, 2],
               color: colors.ruin,
               type: 'ruin',
+            });
+          });
+        };
+      }
+
+      if (selectedType === 'bushes') {
+        const numBushes = Math.max(3, Math.min(10, Math.floor((bw * bd) / 7)));
+        const bushItems: {
+          rx: number;
+          rz: number;
+          w: number;
+          h: number;
+          d: number;
+          color: string;
+        }[] = [];
+
+        for (let i = 0; i < numBushes * 6 && bushItems.length < numBushes; i++) {
+          const rx = bx + Math.floor(Math.random() * Math.max(1, bw - 1));
+          const rz = bz + Math.floor(Math.random() * Math.max(1, bd - 1));
+
+          let canPlace = true;
+          const bushGap = MIN_WALKABLE_GAP;
+          for (let dx = -bushGap; dx < 2 + bushGap; dx++) {
+            for (let dz = -bushGap; dz < 2 + bushGap; dz++) {
+              const checkX = rx + dx;
+              const checkZ = rz + dz;
+
+              if (isWaterLogic(checkX, checkZ)) {
+                canPlace = false;
+                break;
+              }
+
+              const tx = checkX + halfSize;
+              const tz = checkZ + halfSize;
+              if (
+                dx >= 0 &&
+                dx < 2 &&
+                dz >= 0 &&
+                dz < 2 &&
+                (tx < MIN_WALKABLE_GAP ||
+                  tx >= size - MIN_WALKABLE_GAP ||
+                  tz < MIN_WALKABLE_GAP ||
+                  tz >= size - MIN_WALKABLE_GAP)
+              ) {
+                canPlace = false;
+                break;
+              }
+              if (tx >= 0 && tx < size && tz >= 0 && tz < size) {
+                if (tGrid[tx][tz] !== 0) {
+                  canPlace = false;
+                  break;
+                }
+              }
+            }
+            if (!canPlace) break;
+          }
+
+          if (canPlace && !isWaterLogic(rx, rz) && !isWaterLogic(rx + 1, rz + 1)) {
+            for (let dx = 0; dx < 2; dx++) {
+              for (let dz = 0; dz < 2; dz++) {
+                const tx = rx + dx + halfSize;
+                const tz = rz + dz + halfSize;
+                tGrid[tx][tz] = 6; // Mark as bush
+                currentArea.bushes++;
+              }
+            }
+            const w = 1.35 + Math.random() * 0.4;
+            const d = 1.35 + Math.random() * 0.4;
+            const h = BUSH_MIN_HEIGHT + Math.random() * (BUSH_MAX_HEIGHT - BUSH_MIN_HEIGHT);
+            bushItems.push({
+              rx,
+              rz,
+              w,
+              h,
+              d,
+              color: colors.bush[Math.floor(Math.random() * colors.bush.length)],
+            });
+          }
+        }
+        if (bushItems.length === 0) return null;
+        return () => {
+          bushItems.forEach((item) => {
+            objects.push({
+              id: uid(`bush-${item.rx}-${item.rz}`),
+              position: [item.rx + 1, item.h / 2, item.rz + 1],
+              scale: [item.w, item.h, item.d],
+              color: item.color,
+              type: 'bush',
             });
           });
         };
@@ -2468,6 +2570,68 @@ export const generateCityLevel = (
     }
   }
 
+  // Bushes open-grass scatter (scaled by ratios.bushes, strictly 0 when disabled)
+  const bushRatio = Math.max(0, settings.ratios.bushes ?? 0);
+  if (bushRatio > 0 && size - 2 - MIN_WALKABLE_GAP >= MIN_WALKABLE_GAP) {
+    const scatterBushCount = Math.min(18, Math.floor((size / 20) * (bushRatio / 10) * 1.2));
+    const maxOrigin = size - 2 - MIN_WALKABLE_GAP;
+    for (let i = 0; i < scatterBushCount; i++) {
+      let attempts = 25;
+      while (attempts > 0) {
+        const x = MIN_WALKABLE_GAP + Math.floor(Math.random() * (maxOrigin - MIN_WALKABLE_GAP + 1));
+        const z = MIN_WALKABLE_GAP + Math.floor(Math.random() * (maxOrigin - MIN_WALKABLE_GAP + 1));
+
+        let grassClear = true;
+        for (let dx = 0; dx < 2 && grassClear; dx++) {
+          for (let dz = 0; dz < 2; dz++) {
+            if (sGrid[(x + dx) * GRID_SCALE]?.[(z + dz) * GRID_SCALE] !== 0) {
+              grassClear = false;
+              break;
+            }
+          }
+        }
+
+        if (grassClear) {
+          for (let dx = -MIN_WALKABLE_GAP; dx < 2 + MIN_WALKABLE_GAP && grassClear; dx++) {
+            for (let dz = -MIN_WALKABLE_GAP; dz < 2 + MIN_WALKABLE_GAP; dz++) {
+              const nx = x + dx;
+              const nz = z + dz;
+              if (nx < 0 || nx >= size || nz < 0 || nz >= size) continue;
+              if (
+                tGrid[nx][nz] !== 0 ||
+                chimneyProtrusionTiles.has(`${nx},${nz}`) ||
+                isWaterLogic(nx - halfSize, nz - halfSize)
+              ) {
+                grassClear = false;
+                break;
+              }
+            }
+          }
+        }
+
+        if (grassClear) {
+          for (let dx = 0; dx < 2; dx++) {
+            for (let dz = 0; dz < 2; dz++) {
+              tGrid[x + dx][z + dz] = 6;
+            }
+          }
+          const w = 1.35 + Math.random() * 0.4;
+          const d = 1.35 + Math.random() * 0.4;
+          const h = BUSH_MIN_HEIGHT + Math.random() * (BUSH_MAX_HEIGHT - BUSH_MIN_HEIGHT);
+          objects.push({
+            id: uid(`bush-scatter-${x}-${z}-${i}`),
+            position: [x - halfSize + 1, h / 2, z - halfSize + 1],
+            scale: [w, h, d],
+            color: colors.bush[Math.floor(Math.random() * colors.bush.length)],
+            type: 'bush',
+          });
+          break;
+        }
+        attempts--;
+      }
+    }
+  }
+
   // Foliage (Flowers and Grass clumps) — spawn naturally on open grass tiles only
   const foliageClusterCount = Math.floor(size * (settings.ratios.foliage / 20) * 1.5);
   const flowerColors = [
@@ -2586,7 +2750,7 @@ export const generateCityLevel = (
 
     const topY = posY + h / 2;
     const botY = posY - h / 2;
-    const collisionTop = topY + (obj.type !== 'ruin' ? 0.3 : 0);
+    const collisionTop = topY + (obj.type !== 'ruin' && obj.type !== 'bush' ? 0.3 : 0);
 
     // Procedural building footprints using multiple collision strips
     if (obj.shape && obj.shape.active) {

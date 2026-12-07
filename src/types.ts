@@ -71,6 +71,7 @@ export interface GameSettings {
   ratios: {
     farm: number;
     ruins: number;
+    bushes: number;
     house: number;
     highrise: number;
     factory: number;
@@ -93,6 +94,7 @@ export interface VoxelObject {
     | 'chimney'
     | 'chimney-house'
     | 'ruin'
+    | 'bush'
     | 'factory'
     | 'highrise'
     | 'roof-ac'

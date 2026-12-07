@@ -1,6 +1,6 @@
 import { GameSettings } from '../types';
 
-export type StructuralBiomeKey = 'farm' | 'house' | 'highrise' | 'factory' | 'ruins';
+export type StructuralBiomeKey = 'farm' | 'house' | 'highrise' | 'factory' | 'ruins' | 'bushes';
 
 export const STRUCTURAL_BIOME_KEYS: readonly StructuralBiomeKey[] = [
   'farm',
@@ -8,6 +8,7 @@ export const STRUCTURAL_BIOME_KEYS: readonly StructuralBiomeKey[] = [
   'highrise',
   'factory',
   'ruins',
+  'bushes',
 ];
 
 export interface MapPreset {
@@ -25,13 +26,14 @@ export const MAP_PRESETS: readonly MapPreset[] = [
     id: 'mixed',
     label: 'Cidade Mista',
     emoji: '🌆',
-    description: 'Equilíbrio entre casas, prédios, fábricas, plantações, ruínas e rio',
+    description: 'Equilíbrio entre casas, prédios, fábricas, plantações, ruínas, arbustos e rio',
     ratios: {
       farm: 20,
       house: 30,
       highrise: 18,
       factory: 14,
       ruins: 8,
+      bushes: 10,
       foliage: 35,
     },
     riverWidth: 3,
@@ -48,6 +50,7 @@ export const MAP_PRESETS: readonly MapPreset[] = [
       highrise: 40,
       factory: 20,
       ruins: 6,
+      bushes: 6,
       foliage: 15,
     },
     riverWidth: 2,
@@ -64,6 +67,7 @@ export const MAP_PRESETS: readonly MapPreset[] = [
       highrise: 0,
       factory: 6,
       ruins: 14,
+      bushes: 16,
       foliage: 55,
     },
     riverWidth: 4,
@@ -80,6 +84,7 @@ export const MAP_PRESETS: readonly MapPreset[] = [
       highrise: 22,
       factory: 42,
       ruins: 16,
+      bushes: 4,
       foliage: 10,
     },
     riverWidth: 2,
@@ -100,7 +105,7 @@ export function computeNormalizedBiomeShares(ratios: GameSettings['ratios']): {
 } {
   let rawSum = 0;
   for (let i = 0; i < STRUCTURAL_BIOME_KEYS.length; i++) {
-    rawSum += Math.max(0, ratios[STRUCTURAL_BIOME_KEYS[i]]);
+    rawSum += Math.max(0, ratios[STRUCTURAL_BIOME_KEYS[i]] ?? 0);
   }
 
   const shares: Record<StructuralBiomeKey, number> = {
@@ -109,12 +114,13 @@ export function computeNormalizedBiomeShares(ratios: GameSettings['ratios']): {
     highrise: 0,
     factory: 0,
     ruins: 0,
+    bushes: 0,
   };
 
   if (rawSum > 0) {
     for (let i = 0; i < STRUCTURAL_BIOME_KEYS.length; i++) {
       const k = STRUCTURAL_BIOME_KEYS[i];
-      shares[k] = (Math.max(0, ratios[k]) / rawSum) * 100;
+      shares[k] = (Math.max(0, ratios[k] ?? 0) / rawSum) * 100;
     }
   }
 
@@ -143,6 +149,7 @@ export function generateBalancedRandomMapConfig(): {
   const highrise = jitter(base.ratios.highrise, 12, 0, 45);
   const factory = jitter(base.ratios.factory, 10, 0, 45);
   const ruins = jitter(base.ratios.ruins, 8, 4, 24);
+  const bushes = jitter(base.ratios.bushes, 10, 4, 30);
   const foliage = jitter(base.ratios.foliage, 18, 10, 70);
 
   // 80% chance of a river (width 2-4), 20% chance of dry city (0)
@@ -150,7 +157,7 @@ export function generateBalancedRandomMapConfig(): {
   const riverFlow = 1 + Math.floor(Math.random() * 4);
 
   return {
-    ratios: { farm, house, highrise, factory, ruins, foliage },
+    ratios: { farm, house, highrise, factory, ruins, bushes, foliage },
     riverWidth,
     riverFlow,
   };
