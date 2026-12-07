@@ -12,10 +12,17 @@ import { NumberMinHeap } from './heap';
 import { buildMergedBoxesGeometry, greedyMesh2D } from './geometryBatch';
 import { findSpawnPos, generateCityLevel, getSpawnQuadrant } from './levelGen';
 import {
+  HOMEOWNER_EVICT_STUN_DURATION,
+  HOMEOWNER_MAX_ANGER_DURATION,
+  HOMEOWNER_REENTRY_EVICT_DELAY,
+  createHomeownerBuildingState,
   extractBuildingDoors,
   findAdjacentDoorForEntry,
+  onBuildingEntered,
   pickFarthestExitDoor,
+  pickRandomDoor,
   selectExitDoor,
+  stepHomeownerAnger,
 } from './doors';
 import { computeNormalizedBiomeShares, DEFAULT_MAP_PRESET } from './mapPresets';
 import { NavigationGraph, getMapCornerFactor } from './navigation';
@@ -4642,5 +4649,193 @@ describe('Building Occlusion - Rooftop Visibility', () => {
 
     expect(outOccluded.has('standing-bldg')).toBe(false);
     expect(outOccluded.has('front-tall-bldg')).toBe(true);
+  });
+});
+
+describe('Homeowner Eviction & Re-entry Penalty', () => {
+  it('ramps homeowner anger to maximum over 9s and triggers eviction with persistent house grudge', () => {
+    const state = createHomeownerBuildingState(() => 0); // delay = 2.0s
+    expect(state.evictedBefore).toBe(false);
+
+    // During initial 2.0s grace delay, anger is 0 and no eviction
+    let res = stepHomeownerAnger(state, 1.5);
+    expect(res.anger).toBe(0);
+    expect(res.shouldEvict).toBe(false);
+
+    res = stepHomeownerAnger(state, 1.0); // 2.5s total -> 0.5s past delay
+    expect(res.anger).toBeCloseTo(Math.max(0.08, 0.5 / HOMEOWNER_MAX_ANGER_DURATION), 4);
+    expect(res.shouldEvict).toBe(false);
+
+    // Advance up to just before max anger (2.0 + 9.0 = 11.0s)
+    res = stepHomeownerAnger(state, 8.4); // 10.9s
+    expect(res.anger).toBeLessThan(1.0);
+    expect(res.shouldEvict).toBe(false);
+
+    // Reaching max anger evicts the intruder and marks the house grudge
+    res = stepHomeownerAnger(state, 0.2); // 11.1s >= 11.0s
+    expect(res.anger).toBe(1.0);
+    expect(res.shouldEvict).toBe(true);
+    expect(state.evictedBefore).toBe(true);
+    expect(state.reentryTimer).toBe(0);
+  });
+
+  it('evicts the intruder 1.0s after returning to a previously angered house and resets timer per visit', () => {
+    const state = createHomeownerBuildingState(() => 0.5); // delay = 3.25s
+    stepHomeownerAnger(state, 12.5);
+    expect(state.evictedBefore).toBe(true);
+
+    // Player re-enters the house -> starts furious (anger 1.0), does not kick before 1.0s
+    onBuildingEntered(state);
+    let res = stepHomeownerAnger(state, 0.5);
+    expect(res.anger).toBe(1.0);
+    expect(res.shouldEvict).toBe(false);
+
+    // Player slips out before 1.0s and later re-enters -> per-visit 1.0s timer resets cleanly
+    onBuildingEntered(state);
+    res = stepHomeownerAnger(state, 0.6);
+    expect(res.anger).toBe(1.0);
+    expect(res.shouldEvict).toBe(false);
+
+    // Staying >= 1.0s triggers eviction again
+    res = stepHomeownerAnger(state, HOMEOWNER_REENTRY_EVICT_DELAY - 0.55);
+    expect(res.anger).toBe(1.0);
+    expect(res.shouldEvict).toBe(true);
+    expect(state.reentryTimer).toBe(0);
+  });
+
+  it('pickRandomDoor selects across any available building door based on RNG and handles edge cases', () => {
+    expect(pickRandomDoor([])).toBeNull();
+
+    const doors = extractBuildingDoors([
+      {
+        id: 'multi-door-house',
+        position: [0, 3, 0],
+        scale: [12, 6, 12],
+        color: '#f8fafc',
+        type: 'box',
+        doors: [
+          { pos: [0, -1, 6], rot: [0, 0, 0], type: 'standard' },
+          { pos: [6, -1, 0], rot: [0, Math.PI / 2, 0], type: 'standard' },
+          { pos: [0, -1, -6], rot: [0, Math.PI, 0], type: 'standard' },
+        ],
+      },
+    ]).allDoors;
+
+    expect(pickRandomDoor([doors[0]])?.doorIndex).toBe(0);
+    expect(pickRandomDoor(doors, () => 0.0)?.doorIndex).toBe(0);
+    expect(pickRandomDoor(doors, () => 0.5)?.doorIndex).toBe(1);
+    expect(pickRandomDoor(doors, () => 0.99)?.doorIndex).toBe(2);
+  });
+
+  it('applies 1.0s eviction stun and outward stumble velocity cleanly outside the doorway', () => {
+    const worldSize = 40;
+    const collisionGrid = new SpatialHashGrid(worldSize);
+    const empty = createEmptyGrid(worldSize);
+    // Place house wall along X in [-6..0], Z in [-6..6] with outside street at X > 0
+    collisionGrid.insert({ minX: -6, maxX: 0, minY: 0, maxY: 6, minZ: -6, maxZ: 6 });
+
+    const pos = new THREE.Vector3(1.15, 0, 0);
+    const vel = new THREE.Vector3(0, 0, 0);
+    const isGrounded = { current: true };
+    const isCharging = { current: false };
+    const landingAnimTimer = { current: 0.25 };
+    const jumpDelayTimer = { current: 0 };
+    const airTimeHighPoint = { current: 0 };
+    const stamina = { current: 100 };
+    const stunTimer = { current: HOMEOWNER_EVICT_STUN_DURATION };
+    const keys = { current: { w: true } };
+    const lastDir = { current: new THREE.Vector2(1, 0) };
+    const jumpPressedPrev = { current: false };
+    const rollTimer = { current: 0 };
+    const jumpBufferTimer = { current: 0 };
+    const isRolling = { current: false };
+    const stumbleTimer = { current: 0.28 };
+    const stumbleVelocity = { current: new THREE.Vector3(12.0, 0, 0) };
+    const cam = new THREE.OrthographicCamera(-10, 10, 10, -10, 0.1, 1000);
+    const lastFallDist = { current: 3.5 };
+    const ladderState = createTestAIContext(pos).ladderState;
+
+    const dt = 1 / 60;
+    // Step 0.5s -> still stunned, pushed outward past x = 1.15
+    for (let i = 0; i < 30; i++) {
+      const out = updatePlayerPhysics(
+        dt,
+        pos,
+        vel,
+        isGrounded,
+        isCharging,
+        landingAnimTimer,
+        jumpDelayTimer,
+        airTimeHighPoint,
+        stamina,
+        stunTimer,
+        stunTimer.current > 0,
+        keys,
+        lastDir,
+        jumpPressedPrev,
+        1.0,
+        collisionGrid,
+        empty,
+        empty,
+        worldSize,
+        true,
+        rollTimer,
+        jumpBufferTimer,
+        isRolling,
+        stumbleTimer,
+        stumbleVelocity,
+        cam,
+        lastFallDist,
+        -1,
+        0,
+        [],
+        undefined,
+        ladderState,
+      );
+      expect(out.effectiveStunned).toBe(true);
+    }
+    expect(pos.x).toBeGreaterThan(2.5);
+    expect(stunTimer.current).toBeGreaterThan(0.4);
+
+    // Step another 0.55s -> recovers from the 1.0s eviction stun
+    for (let i = 0; i < 33; i++) {
+      updatePlayerPhysics(
+        dt,
+        pos,
+        vel,
+        isGrounded,
+        isCharging,
+        landingAnimTimer,
+        jumpDelayTimer,
+        airTimeHighPoint,
+        stamina,
+        stunTimer,
+        stunTimer.current > 0,
+        keys,
+        lastDir,
+        jumpPressedPrev,
+        1.0,
+        collisionGrid,
+        empty,
+        empty,
+        worldSize,
+        true,
+        rollTimer,
+        jumpBufferTimer,
+        isRolling,
+        stumbleTimer,
+        stumbleVelocity,
+        cam,
+        lastFallDist,
+        -1,
+        0,
+        [],
+        undefined,
+        ladderState,
+      );
+    }
+    expect(stunTimer.current).toBeLessThanOrEqual(0);
+    expect(stunTimer.current).toBeGreaterThan(-0.05);
+    expect(stumbleTimer.current).toBe(0);
   });
 });

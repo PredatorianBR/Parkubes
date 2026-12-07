@@ -204,3 +204,73 @@ export function pickFarthestExitDoor(
 
   return best;
 }
+
+export const HOMEOWNER_MAX_ANGER_DURATION = 9.0;
+export const HOMEOWNER_REENTRY_EVICT_DELAY = 1.0;
+export const HOMEOWNER_EVICT_STUN_DURATION = 1.0;
+
+export interface HomeownerBuildingState {
+  elapsed: number;
+  delay: number;
+  evictedBefore: boolean;
+  reentryTimer: number;
+}
+
+export interface HomeownerStepResult {
+  anger: number;
+  shouldEvict: boolean;
+}
+
+export function createHomeownerBuildingState(
+  rng: () => number = Math.random,
+): HomeownerBuildingState {
+  return {
+    elapsed: 0,
+    delay: 2.0 + rng() * 2.5,
+    evictedBefore: false,
+    reentryTimer: 0,
+  };
+}
+
+export function onBuildingEntered(state: HomeownerBuildingState): void {
+  if (state.evictedBefore) {
+    state.reentryTimer = 0;
+  }
+}
+
+export function stepHomeownerAnger(state: HomeownerBuildingState, dt: number): HomeownerStepResult {
+  if (state.evictedBefore) {
+    state.reentryTimer += dt;
+    if (state.reentryTimer >= HOMEOWNER_REENTRY_EVICT_DELAY) {
+      state.reentryTimer = 0;
+      return { anger: 1.0, shouldEvict: true };
+    }
+    return { anger: 1.0, shouldEvict: false };
+  }
+
+  state.elapsed += dt;
+  const overDelay = state.elapsed - state.delay;
+  if (overDelay < 0) {
+    return { anger: 0, shouldEvict: false };
+  }
+  if (overDelay >= HOMEOWNER_MAX_ANGER_DURATION) {
+    state.evictedBefore = true;
+    state.reentryTimer = 0;
+    return { anger: 1.0, shouldEvict: true };
+  }
+  return {
+    anger: Math.max(0.08, Math.min(1.0, overDelay / HOMEOWNER_MAX_ANGER_DURATION)),
+    shouldEvict: false,
+  };
+}
+
+export function pickRandomDoor(
+  doors: BuildingDoorInfo[],
+  rng: () => number = Math.random,
+): BuildingDoorInfo | null {
+  if (doors.length === 0) return null;
+  if (doors.length === 1) return doors[0];
+  const raw = Math.floor(rng() * doors.length);
+  const idx = Math.max(0, Math.min(doors.length - 1, raw));
+  return doors[idx];
+}

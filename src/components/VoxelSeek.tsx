@@ -18,10 +18,16 @@ import { useGameStore } from '../store/gameStore';
 import { generateCityLevel, findSpawnPos, getSpawnQuadrant } from '../utils/levelGen';
 import {
   BuildingDoorInfo,
+  HOMEOWNER_EVICT_STUN_DURATION,
+  HomeownerBuildingState,
+  createHomeownerBuildingState,
   extractBuildingDoors,
   findAdjacentDoorForEntry,
+  onBuildingEntered,
   pickFarthestExitDoor,
+  pickRandomDoor,
   selectExitDoor,
+  stepHomeownerAnger,
 } from '../utils/doors';
 import { ActiveDoorAnimation, DoorInteractionVisuals } from './buildings/DoorInteractionVisuals';
 import { updatePlayerPhysics } from '../utils/player';
@@ -619,7 +625,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       litBuildingIdRef.current = id;
     }, []);
     const playerDoorStateRef = useRef<{
-      phase: 'outside' | 'entering' | 'inside' | 'exiting';
+      phase: 'outside' | 'entering' | 'inside' | 'exiting' | 'evicting';
       buildingId: string | null;
       door: BuildingDoorInfo | null;
       timer: number;
@@ -639,6 +645,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       timer: number;
       holdDuration: number;
       cooldown: number;
+      evicted: boolean;
     }>({
       phase: 'outside',
       buildingId: null,
@@ -647,6 +654,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       timer: 0,
       holdDuration: 0.25,
       cooldown: 0,
+      evicted: false,
     });
     const activeDoorAnimRef = useRef<ActiveDoorAnimation | null>(null);
     const selectedExitDoorRef = useRef<BuildingDoorInfo | null>(null);
@@ -657,9 +665,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       clock: number;
     } | null>(null);
     const homeownerGrumbleTimerRef = useRef(0);
-    const homeownerStateByBuildingRef = useRef<Map<string, { elapsed: number; delay: number }>>(
-      new Map(),
-    );
+    const homeownerStateByBuildingRef = useRef<Map<string, HomeownerBuildingState>>(new Map());
     const homeownerAngerRef = useRef(0);
     const homeownerPulseRef = useRef({ seq: 0, anger: 0, doorIndex: 0 });
     const activeLadderPosRef = useRef<{ x: number; z: number } | null>(null);
@@ -719,6 +725,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           timer: 0,
           holdDuration: 0.25,
           cooldown: 0,
+          evicted: false,
         };
         activeDoorAnimRef.current = null;
         selectedExitDoorRef.current = null;
@@ -2277,11 +2284,13 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
 
       const pDoor = playerDoorStateRef.current;
       let doorIntercepted = false;
+      let playerJustFinishedEvict = false;
 
       if (pDoor.phase === 'outside' && finalPlayerCanMove) {
         if (
           isDoorJumpDown &&
           !doorJumpLockRef.current &&
+          stunTimer.current <= 0 &&
           !playerLadderState.current.isClimbing &&
           visualStateRef.current.currentSurface !== 1
         ) {
@@ -2341,6 +2350,13 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           pDoor.timer = 0;
           activeDoorAnimRef.current = null;
           syncLitBuildingId(d.buildingId);
+          const existingHomeowner = homeownerStateByBuildingRef.current.get(d.buildingId);
+          if (existingHomeowner) {
+            onBuildingEntered(existingHomeowner);
+            if (existingHomeowner.evictedBefore) {
+              homeownerGrumbleTimerRef.current = 0;
+            }
+          }
           playerPos.current.set(d.buildingCenterX, 0, d.buildingCenterZ);
           if (characterGroup.current) {
             characterGroup.current.visible = false;
@@ -2443,14 +2459,60 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           playerPos.current.set(d.outsideX, 0, d.outsideZ);
           playerLastDir.current.set(d.normalX, d.normalZ).normalize();
         }
+      } else if (pDoor.phase === 'evicting' && pDoor.door) {
+        doorIntercepted = true;
+        const EVICT_DUR = 0.28;
+        pDoor.timer += dt;
+        const t = Math.min(1, pDoor.timer / EVICT_DUR);
+        const d = pDoor.door;
+
+        const openAmount = t < 0.2 ? t / 0.2 : t < 0.78 ? 1.0 : Math.max(0, 1 - (t - 0.78) / 0.22);
+        activeDoorAnimRef.current = { door: d, openAmount };
+
+        const launchT = Math.max(0, Math.min(1, (t - 0.12) / 0.88));
+        const arcY = Math.sin(launchT * Math.PI) * 0.85;
+        playerPos.current.set(
+          THREE.MathUtils.lerp(d.insideX, d.outsideX, launchT),
+          arcY,
+          THREE.MathUtils.lerp(d.insideZ, d.outsideZ, launchT),
+        );
+        playerVel.current.set(0, 0, 0);
+        if (characterGroup.current) {
+          characterGroup.current.visible = true;
+          characterGroup.current.position.copy(playerPos.current);
+          characterGroup.current.rotation.y = Math.atan2(d.normalX, d.normalZ);
+        }
+
+        if (t >= 1) {
+          const exitedBuildingId = pDoor.buildingId;
+          pDoor.phase = 'outside';
+          pDoor.buildingId = null;
+          pDoor.door = null;
+          pDoor.timer = 0;
+          activeDoorAnimRef.current = null;
+          if (aiDoorStateRef.current.buildingId !== exitedBuildingId) {
+            syncLitBuildingId(null);
+          }
+          playerPos.current.set(d.outsideX, 0, d.outsideZ);
+          playerVel.current.set(0, 0, 0);
+          isGrounded.current = true;
+          stunTimer.current = HOMEOWNER_EVICT_STUN_DURATION;
+          stumbleTimer.current = 0.28;
+          stumbleVelocity.current.set(d.normalX * 12.0, 0, d.normalZ * 12.0);
+          landingAnimTimer.current = 0.25;
+          lastFallDist.current = 3.5;
+          playerLastDir.current.set(d.normalX, d.normalZ).normalize();
+          soundEffects.playDoorToggle(false);
+          playerJustFinishedEvict = true;
+        }
       }
 
       if (doorIntercepted) {
         jumpPressedPrev.current = isDoorJumpDown;
       }
 
-      // Variable delay before homeowner starts complaining, then progressive anger escalation
-      // State is persisted per building so returning to a previously entered building resumes the same anger/noise.
+      // Variable delay before homeowner starts complaining, then progressive anger escalation & eviction
+      // State is persisted per building so returning to a previously angered building evicts after 1 second.
       const occupiedBuildingId =
         pDoor.phase === 'inside' && pDoor.buildingId
           ? pDoor.buildingId
@@ -2460,15 +2522,99 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       if (occupiedBuildingId && (status === GameStatus.PLAYING || status === GameStatus.PREP)) {
         let bState = homeownerStateByBuildingRef.current.get(occupiedBuildingId);
         if (!bState) {
-          bState = { elapsed: 0, delay: 2.0 + Math.random() * 2.5 };
+          bState = createHomeownerBuildingState();
           homeownerStateByBuildingRef.current.set(occupiedBuildingId, bState);
           homeownerGrumbleTimerRef.current = 0;
         }
-        bState.elapsed += dt;
-        const overDelay = bState.elapsed - bState.delay;
-        if (overDelay >= 0) {
-          const anger = Math.min(1, overDelay / 9.0);
-          homeownerAngerRef.current = Math.max(0.08, anger);
+        const { anger, shouldEvict } = stepHomeownerAnger(bState, dt);
+        if (shouldEvict) {
+          homeownerAngerRef.current = 1.0;
+          const bDoors = buildingDoorsIndex.doorsByBuilding.get(occupiedBuildingId) ?? [];
+          const evictDoor = pickRandomDoor(bDoors);
+          if (pDoor.phase === 'inside' && pDoor.buildingId === occupiedBuildingId && evictDoor) {
+            soundEffects.playHomeownerGrumble({ distance: 0, pan: 0, anger: 1.0 });
+            homeownerPulseRef.current.seq += 1;
+            homeownerPulseRef.current.anger = 1.0;
+            homeownerPulseRef.current.doorIndex = evictDoor.doorIndex;
+            soundEffects.playDoorToggle(true);
+
+            const aiDoorNow = aiDoorStateRef.current;
+            if (status === GameStatus.PLAYING) {
+              lastPlayerHouseExitRef.current = {
+                buildingId: occupiedBuildingId,
+                door: evictDoor,
+                clock: state.clock.elapsedTime,
+              };
+              if (aiDoorNow.phase !== 'outside' && aiDoorNow.buildingId === occupiedBuildingId) {
+                if (!isPlayerSeeker) {
+                  aiDoorNow.exitDoor = evictDoor;
+                  aiDoorNow.holdDuration = 0.08;
+                  aiLastKnownPlayerPos.current.set(
+                    evictDoor.outsideX + evictDoor.normalX * 2.5,
+                    0,
+                    evictDoor.outsideZ + evictDoor.normalZ * 2.5,
+                  );
+                  aiHasLastKnownPlayerPos.current = true;
+                  aiPath.current = [];
+                  aiPathIndex.current = 0;
+                  setAiEmoji('❗');
+                } else {
+                  const fleeDoor = pickFarthestExitDoor(bDoors, evictDoor);
+                  aiDoorNow.exitDoor = fleeDoor;
+                  aiDoorNow.holdDuration = fleeDoor.doorIndex === evictDoor.doorIndex ? 0.55 : 0.12;
+                  aiLastKnownPlayerPos.current.set(evictDoor.outsideX, 0, evictDoor.outsideZ);
+                  aiHasLastKnownPlayerPos.current = true;
+                  aiPath.current = [];
+                  aiPathIndex.current = 0;
+                  setAiEmoji('💨');
+                }
+              }
+            }
+
+            pDoor.phase = 'evicting';
+            pDoor.door = evictDoor;
+            pDoor.timer = 0;
+            doorJumpLockRef.current = true;
+            selectedExitDoorRef.current = null;
+            playerPos.current.set(evictDoor.insideX, 0, evictDoor.insideZ);
+            if (characterGroup.current) {
+              characterGroup.current.visible = true;
+              characterGroup.current.position.copy(playerPos.current);
+              characterGroup.current.rotation.y = Math.atan2(evictDoor.normalX, evictDoor.normalZ);
+            }
+          } else if (
+            aiDoorStateRef.current.phase === 'inside' &&
+            aiDoorStateRef.current.buildingId === occupiedBuildingId &&
+            evictDoor
+          ) {
+            const aiDoor = aiDoorStateRef.current;
+            aiDoor.exitDoor = evictDoor;
+            aiDoor.phase = 'exiting';
+            aiDoor.timer = 0;
+            aiDoor.evicted = true;
+            aiPos.current.set(evictDoor.insideX, 0, evictDoor.insideZ);
+            aiVel.current.set(0, 0, 0);
+            if (aiCharacterGroup.current) {
+              aiCharacterGroup.current.visible = true;
+              aiCharacterGroup.current.position.copy(aiPos.current);
+              aiCharacterGroup.current.rotation.y = Math.atan2(
+                evictDoor.normalX,
+                evictDoor.normalZ,
+              );
+            }
+            if (canPerceiveOpponent || !isPlayerSeeker) {
+              const dist = playerPos.current.distanceTo(aiPos.current);
+              soundEffects.playHomeownerGrumble({ distance: dist, pan: 0, anger: 1.0 });
+              homeownerPulseRef.current.seq += 1;
+              homeownerPulseRef.current.anger = 1.0;
+              homeownerPulseRef.current.doorIndex = evictDoor.doorIndex;
+              if (dist < 24) {
+                soundEffects.playDoorToggle(true);
+              }
+            }
+          }
+        } else if (anger > 0) {
+          homeownerAngerRef.current = anger;
           homeownerGrumbleTimerRef.current -= dt;
           if (homeownerGrumbleTimerRef.current <= 0) {
             // Starts calm (~1.55s) and accelerates to furious (~0.45s)
@@ -2497,6 +2643,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         const rate = pDoor.phase === 'inside' ? STAMINA_RECOVERY_IDLE : STAMINA_RECOVERY_WALK;
         stamina.current = Math.min(STAMINA_MAX, stamina.current + rate * dt);
       }
+      const isPlayerEvicting = pDoor.phase === 'evicting' || playerJustFinishedEvict;
       const physicsOutput = doorIntercepted
         ? {
             isRunning: false,
@@ -2504,22 +2651,23 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
             isRolling: false,
             pMoving: pDoor.phase === 'entering' || pDoor.phase === 'exiting',
             pDir: doorScratchVec.set(playerLastDir.current.x, 0, playerLastDir.current.y),
-            effectiveStunned: false,
-            isStumbling: false,
-            isGrounded: true,
+            effectiveStunned: isPlayerEvicting,
+            isStumbling: isPlayerEvicting,
+            isGrounded: !isPlayerEvicting || playerJustFinishedEvict,
             isClimbing: false,
             ladderFaceAngle: 0,
             isLadderSliding: false,
             isNearLadder: false,
             isLadderHanging: false,
             isLadderMounting: false,
-            noiseLevel:
-              pDoor.phase === 'inside' && homeownerAngerRef.current > 0
+            noiseLevel: playerJustFinishedEvict
+              ? 18.0
+              : pDoor.phase === 'inside' && homeownerAngerRef.current > 0
                 ? 12.0 + homeownerAngerRef.current * 18.0
                 : 0,
-            landingFactor: 0,
-            fallDistance: 0,
-            justLanded: false,
+            landingFactor: playerJustFinishedEvict ? 1.0 : 0,
+            fallDistance: playerJustFinishedEvict ? 3.5 : 0,
+            justLanded: playerJustFinishedEvict,
             isWallClimbing: false,
             wallClimbProgress: 0,
           }
@@ -2915,6 +3063,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
             aiDoorState.exitDoor = chosenExit;
             aiDoorState.timer = 0;
             aiDoorState.holdDuration = holdDur;
+            aiDoorState.evicted = false;
             aiVel.current.set(0, 0, 0);
             if (canPerceiveOpponent && aiPos.current.distanceTo(playerPos.current) < 24) {
               soundEffects.playDoorToggle(true);
@@ -2949,6 +3098,10 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
             activeDoorAnimRef.current = null;
             aiPos.current.set(d.buildingCenterX, 0, d.buildingCenterZ);
             syncLitBuildingId(d.buildingId);
+            const existingHomeowner = homeownerStateByBuildingRef.current.get(d.buildingId);
+            if (existingHomeowner) {
+              onBuildingEntered(existingHomeowner);
+            }
             if (aiCharacterGroup.current) aiCharacterGroup.current.visible = false;
           }
         } else if (aiDoorState.phase === 'inside') {
@@ -2991,6 +3144,8 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
             aiCharacterGroup.current.rotation.y = Math.atan2(ex.normalX, ex.normalZ);
           }
           if (t >= 1) {
+            const exitedBuildingId = aiDoorState.buildingId;
+            const wasEvicted = aiDoorState.evicted;
             aiPos.current.set(ex.outsideX, 0, ex.outsideZ);
             aiDoorState.phase = 'outside';
             aiDoorState.buildingId = null;
@@ -2998,7 +3153,22 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
             aiDoorState.exitDoor = null;
             aiDoorState.timer = 0;
             aiDoorState.cooldown = 4.5;
+            aiDoorState.evicted = false;
             activeDoorAnimRef.current = null;
+            if (pDoor.buildingId !== exitedBuildingId) {
+              syncLitBuildingId(null);
+            }
+            if (wasEvicted) {
+              aiStunTimer.current = HOMEOWNER_EVICT_STUN_DURATION;
+              aiStumbleTimer.current = 0.28;
+              aiStumbleVelocity.current.set(ex.normalX * 12.0, 0, ex.normalZ * 12.0);
+              aiIsGrounded.current = true;
+              aiLandingAnimTimer.current = 0.25;
+              aiLastFallDist.current = 3.5;
+              if (canPerceiveOpponent && aiPos.current.distanceTo(playerPos.current) < 24) {
+                soundEffects.playDoorToggle(false);
+              }
+            }
             aiPath.current = [];
             aiPathIndex.current = 0;
           }

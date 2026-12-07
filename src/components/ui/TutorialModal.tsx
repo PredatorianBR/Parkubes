@@ -90,7 +90,10 @@ const TUTORIAL_PAGES: readonly TutorialPage[] = [
             Entre em casas ou fábricas e aponte para a{' '}
             <strong className="text-[#ffd84d]">seta amarela</strong> de qualquer saída para escapar
             por outro lado. Cuidado: ficar muito tempo lá dentro{' '}
-            <strong className="text-[#fb7185]">acende as luzes e irrita o morador</strong>!
+            <strong className="text-[#fb7185]">
+              irrita o morador, que te joga para fora atordoado
+            </strong>
+            !
           </>
         ),
       },
