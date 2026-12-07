@@ -1,4 +1,4 @@
-import { VoxelObject } from '../types';
+import { GameMode, VoxelObject } from '../types';
 
 export interface BuildingDoorInfo {
   id: string;
@@ -273,4 +273,12 @@ export function pickRandomDoor(
   const raw = Math.floor(rng() * doors.length);
   const idx = Math.max(0, Math.min(doors.length - 1, raw));
   return doors[idx];
+}
+
+/**
+ * Homeowner anger persists across rounds within the same Hide & Seek match
+ * and only resets when starting a new match (round 1) or outside Hide & Seek.
+ */
+export function shouldResetHomeownerAngerForRound(mode: GameMode, currentRound: number): boolean {
+  return mode !== GameMode.HIDE_AND_SEEK || currentRound <= 1;
 }

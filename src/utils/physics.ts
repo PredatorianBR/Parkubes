@@ -16,6 +16,7 @@ export const FLOOR_HEIGHT = PLAYER_HEIGHT * 1.5; // One floor = 6.0 units
 export const GROUND_DEPTH = 4.0; // Terreno e Rio com profundidade 4
 export const FALL_DAMAGE_HEIGHT = 7.0;
 export const PLAYER_RADIUS = 0.8;
+export const MAP_BOUND_MARGIN = PLAYER_RADIUS + 0.01;
 
 // Water Physics
 export const WATER_DEPTH_LEVEL = -2.0; // Nível de flutuação padrão (pés do boneco)
@@ -34,7 +35,10 @@ export const MAX_JUMP_DISTANCE = 6.0; // 6.0m safe limit for level jumps
  * @param heightDiff Target height minus origin height (other.y - node.y)
  * @param safetyFactor Margin factor (default 0.70)
  */
-export const calculateMaxJumpDistance = (heightDiff: number, safetyFactor: number = 0.70): number => {
+export const calculateMaxJumpDistance = (
+  heightDiff: number,
+  safetyFactor: number = 0.7,
+): number => {
   const maxSprintSpeed = MOVE_SPEED_BASE * 1.5; // 15.0 m/s
   // Cannot jump higher than peak arc (v0^2 / 2g = 2.7m)
   if (heightDiff > 2.0) return 0;
@@ -49,7 +53,6 @@ export const calculateMaxJumpDistance = (heightDiff: number, safetyFactor: numbe
   const safeDist = theoreticalDist * safetyFactor;
   return Math.min(6.2, Math.max(1.5, safeDist));
 };
-
 
 // Stamina Costs & Recovery
 export const STAMINA_MAX = 100.0;
@@ -385,7 +388,11 @@ export class SpatialHashGrid {
   }
 
   /** Zero-allocation cylinder vs AABB wall collision resolution */
-  resolveCylinderCollision(pos: THREE.Vector3, vel: THREE.Vector3, radius: number = PLAYER_RADIUS): boolean {
+  resolveCylinderCollision(
+    pos: THREE.Vector3,
+    vel: THREE.Vector3,
+    radius: number = PLAYER_RADIUS,
+  ): boolean {
     const r = radius + 0.2;
     const x0 = Math.floor((pos.x - r + this.worldHalf) / CELL_SIZE);
     const x1 = Math.floor((pos.x + r + this.worldHalf) / CELL_SIZE);
@@ -504,7 +511,10 @@ export const getTerrainHeight = (
   const isWater = waterGrid[ix]?.[iz] === 1;
 
   // Zero-allocation query for highest ground box below feet + threshold
-  const bestGround = Math.max(0, collisionGrid.getHighestTopBelow(x, z, currentY + threshold + 0.1));
+  const bestGround = Math.max(
+    0,
+    collisionGrid.getHighestTopBelow(x, z, currentY + threshold + 0.1),
+  );
 
   // Bridge Logic (legacy bridge grid still used for bridges)
   if (bridgeH > 0) {
@@ -701,7 +711,15 @@ export const checkLineOfSight = (
   checkMargin: number = 0.05,
 ): boolean => {
   if (start.distanceToSquared(end) <= 0) return true;
-  return collisionGrid.hasLineOfSight3D(start.x, start.y, start.z, end.x, end.y, end.z, checkMargin);
+  return collisionGrid.hasLineOfSight3D(
+    start.x,
+    start.y,
+    start.z,
+    end.x,
+    end.y,
+    end.z,
+    checkMargin,
+  );
 };
 
 /**
@@ -870,6 +888,8 @@ export const updateEntityPhysics = (
   // 0. Environment Check
   const radius = PLAYER_RADIUS;
   const halfSize = Math.floor(world.size / 2);
+  const mapMinBound = -halfSize + MAP_BOUND_MARGIN;
+  const mapMaxBound = halfSize - MAP_BOUND_MARGIN;
 
   let pointsInWater = 0;
   for (let i = 0; i < WATER_CHECK_POINTS.length; i++) {
@@ -903,6 +923,8 @@ export const updateEntityPhysics = (
   // 1. Status Effects (Stun / Stumble)
   if (next.stunned) {
     next.stamina = Math.min(STAMINA_MAX, next.stamina + STAMINA_RECOVERY_IDLE * dt);
+    next.pos.x = THREE.MathUtils.clamp(next.pos.x, mapMinBound, mapMaxBound);
+    next.pos.z = THREE.MathUtils.clamp(next.pos.z, mapMinBound, mapMaxBound);
     const groundH = getTerrainHeight(
       next.pos.x,
       next.pos.z,
@@ -919,8 +941,22 @@ export const updateEntityPhysics = (
     if (next.stumbleVel.lengthSq() > 0.01 && next.isGrounded) {
       const dx = next.stumbleVel.x * dt;
       const dz = next.stumbleVel.z * dt;
-      const targetX = next.pos.x + dx;
-      const targetZ = next.pos.z + dz;
+      let targetX = next.pos.x + dx;
+      let targetZ = next.pos.z + dz;
+      if (targetX < mapMinBound) {
+        targetX = mapMinBound;
+        if (next.stumbleVel.x < 0) next.stumbleVel.x = 0;
+      } else if (targetX > mapMaxBound) {
+        targetX = mapMaxBound;
+        if (next.stumbleVel.x > 0) next.stumbleVel.x = 0;
+      }
+      if (targetZ < mapMinBound) {
+        targetZ = mapMinBound;
+        if (next.stumbleVel.z < 0) next.stumbleVel.z = 0;
+      } else if (targetZ > mapMaxBound) {
+        targetZ = mapMaxBound;
+        if (next.stumbleVel.z > 0) next.stumbleVel.z = 0;
+      }
       const tH = getTerrainHeight(
         targetX,
         targetZ,
@@ -960,6 +996,8 @@ export const updateEntityPhysics = (
       next.isGrounded = true;
     }
 
+    next.pos.x = THREE.MathUtils.clamp(next.pos.x, mapMinBound, mapMaxBound);
+    next.pos.z = THREE.MathUtils.clamp(next.pos.z, mapMinBound, mapMaxBound);
     next.isCharging = false;
     next.isRolling = false;
     return next;
@@ -1078,17 +1116,7 @@ export const updateEntityPhysics = (
           next.pos.x <= maxProbeBound &&
           tz >= minProbeBound &&
           tz <= maxProbeBound &&
-          canClimbFrontalWall(
-            next.pos.x,
-            tz,
-            next.pos.y,
-            radius,
-            false,
-            false,
-            false,
-            cGrid,
-            world,
-          )
+          canClimbFrontalWall(next.pos.x, tz, next.pos.y, radius, false, false, false, cGrid, world)
         ) {
           suppressJumpForWallClimb = true;
         }
@@ -1159,7 +1187,8 @@ export const updateEntityPhysics = (
       const isMovingUp =
         canMount &&
         next.stamina > 0 &&
-        (actions.grabLadder || (alreadyOnLadder && (actions.ladderUp || moveDir.lengthSq() > 0.1))) &&
+        (actions.grabLadder ||
+          (alreadyOnLadder && (actions.ladderUp || moveDir.lengthSq() > 0.1))) &&
         !actions.ladderDown;
       const isMovingDown = canMount && actions.ladderDown && next.pos.y > ladderMinY + 0.1;
 
@@ -1344,8 +1373,8 @@ export const updateEntityPhysics = (
     const moveAxisX = currentMoveDir.x;
     const moveAxisZ = currentMoveDir.z;
 
-    const minBound = -halfSize + PLAYER_RADIUS + 0.01;
-    const maxBound = halfSize - PLAYER_RADIUS - 0.01;
+    const minBound = mapMinBound;
+    const maxBound = mapMaxBound;
 
     // 2 passes for movement on X and Z axis
     for (let pass = 0; pass < 2; pass++) {
@@ -1354,11 +1383,28 @@ export const updateEntityPhysics = (
 
       if (axisVal === 0) continue;
 
-      const targetX = next.pos.x + (isXAxis ? axisVal * speed : 0);
-      const targetZ = next.pos.z + (!isXAxis ? axisVal * speed : 0);
+      let targetX = next.pos.x + (isXAxis ? axisVal * speed : 0);
+      let targetZ = next.pos.z + (!isXAxis ? axisVal * speed : 0);
 
-      if (targetX < minBound || targetX > maxBound || targetZ < minBound || targetZ > maxBound)
-        continue;
+      // Only clamp/block movement pushing FURTHER out of bounds on the active axis;
+      // always allow sliding along the orthogonal axis or recovering back inward.
+      if (isXAxis) {
+        if (axisVal < 0 && targetX < minBound) {
+          if (next.pos.x <= minBound) continue;
+          targetX = minBound;
+        } else if (axisVal > 0 && targetX > maxBound) {
+          if (next.pos.x >= maxBound) continue;
+          targetX = maxBound;
+        }
+      } else {
+        if (axisVal < 0 && targetZ < minBound) {
+          if (next.pos.z <= minBound) continue;
+          targetZ = minBound;
+        } else if (axisVal > 0 && targetZ > maxBound) {
+          if (next.pos.z >= maxBound) continue;
+          targetZ = maxBound;
+        }
+      }
 
       // With higher resolution, we check slightly further ahead
       const lookAheadDist = PLAYER_RADIUS + 0.1;
@@ -1387,7 +1433,13 @@ export const updateEntityPhysics = (
         isInWater && heightDiff > 0 && heightDiff <= Math.abs(WATER_DEPTH_LEVEL) + 1.0;
 
       // 3D Wall Check: zero-allocation query of frontal collision boxes at the target position
-      const wallTopHeightRaw = cGrid.getFrontalWallTop(targetX, targetZ, next.pos.y, radius, isXAxis);
+      const wallTopHeightRaw = cGrid.getFrontalWallTop(
+        targetX,
+        targetZ,
+        next.pos.y,
+        radius,
+        isXAxis,
+      );
       const isBlockedBy3DWall = wallTopHeightRaw !== -Infinity;
       const wallTopHeight = isBlockedBy3DWall ? Math.max(0, wallTopHeightRaw) : 0;
 
@@ -1674,9 +1726,12 @@ export const updateEntityPhysics = (
     // Cap flow below swimming speed and taper to 0 near the downstream map edge so characters never get pinned at the end of the river
     const rawFlow = Math.min(3.0, Math.max(1.0, world.riverFlow) * (2.6 / 3.0)) * waterRatio;
     let distToDownstreamEdge = Infinity;
-    if (world.riverOrientation === 0) distToDownstreamEdge = halfSize - next.pos.z; // N->S (+Z edge)
-    else if (world.riverOrientation === 2) distToDownstreamEdge = next.pos.z + halfSize; // S->N (-Z edge)
-    else if (world.riverOrientation === 3) distToDownstreamEdge = halfSize - next.pos.x; // W->E (+X edge)
+    if (world.riverOrientation === 0)
+      distToDownstreamEdge = halfSize - next.pos.z; // N->S (+Z edge)
+    else if (world.riverOrientation === 2)
+      distToDownstreamEdge = next.pos.z + halfSize; // S->N (-Z edge)
+    else if (world.riverOrientation === 3)
+      distToDownstreamEdge = halfSize - next.pos.x; // W->E (+X edge)
     else if (world.riverOrientation === 1) distToDownstreamEdge = next.pos.x + halfSize; // E->W (-X edge)
 
     const edgeTaper = THREE.MathUtils.clamp((distToDownstreamEdge - 1.2) / 3.0, 0, 1);
@@ -1689,8 +1744,7 @@ export const updateEntityPhysics = (
         next.pos.z -= flowStrength * dt; // S->N
       else if (world.riverOrientation === 3)
         next.pos.x += flowStrength * dt; // W->E
-      else if (world.riverOrientation === 1)
-        next.pos.x -= flowStrength * dt; // E->W
+      else if (world.riverOrientation === 1) next.pos.x -= flowStrength * dt; // E->W
 
       // Resolve multiple times to prevent corner sticking when pushed by current
       for (let i = 0; i < 3; i++) {
@@ -1699,12 +1753,9 @@ export const updateEntityPhysics = (
     }
   }
 
-  // Final map boundary clamping (Global)
-  const GLOBAL_MARGIN = PLAYER_RADIUS - 0.2;
-  const minBoundFinal = -halfSize + GLOBAL_MARGIN;
-  const maxBoundFinal = halfSize - GLOBAL_MARGIN;
-  next.pos.x = THREE.MathUtils.clamp(next.pos.x, minBoundFinal, maxBoundFinal);
-  next.pos.z = THREE.MathUtils.clamp(next.pos.z, minBoundFinal, maxBoundFinal);
+  // Final map boundary clamping (Global) — matches movement bounds so entities never stall in a border deadzone
+  next.pos.x = THREE.MathUtils.clamp(next.pos.x, mapMinBound, mapMaxBound);
+  next.pos.z = THREE.MathUtils.clamp(next.pos.z, mapMinBound, mapMaxBound);
 
   return next;
 };

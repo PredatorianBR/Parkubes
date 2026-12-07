@@ -27,6 +27,7 @@ import {
   pickFarthestExitDoor,
   pickRandomDoor,
   selectExitDoor,
+  shouldResetHomeownerAngerForRound,
   stepHomeownerAnger,
 } from '../utils/doors';
 import { ActiveDoorAnimation, DoorInteractionVisuals } from './buildings/DoorInteractionVisuals';
@@ -37,6 +38,7 @@ import {
   CollisionBox,
   segmentIntersectsAABB3D,
   CLIMB_THRESHOLD,
+  MAP_BOUND_MARGIN,
   STAMINA_MAX,
   STAMINA_RECOVERY_IDLE,
   STAMINA_RECOVERY_WALK,
@@ -681,7 +683,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
     }, [mapData]);
 
     const resetPlayerState = React.useCallback(
-      (spawn: THREE.Vector3, aiInitialVisible = true) => {
+      (spawn: THREE.Vector3, aiInitialVisible = true, clearHomeownerAnger = true) => {
         playerPos.current.copy(spawn);
         prevPlayerPos.current.copy(spawn);
         playerVel.current.set(0, 0, 0);
@@ -731,7 +733,9 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         selectedExitDoorRef.current = null;
         doorJumpLockRef.current = false;
         lastPlayerHouseExitRef.current = null;
-        homeownerStateByBuildingRef.current.clear();
+        if (clearHomeownerAnger) {
+          homeownerStateByBuildingRef.current.clear();
+        }
         homeownerAngerRef.current = 0;
         homeownerGrumbleTimerRef.current = 0;
         syncLitBuildingId(null);
@@ -1078,6 +1082,9 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         ) {
           roundReplaysRef.current.clear();
         }
+        if (status === GameStatus.IDLE) {
+          homeownerStateByBuildingRef.current.clear();
+        }
         lastRoundPlayerWonRef.current = null;
         visualStateRef.current.roundOutcome = null;
         aiVisualStateRef.current.roundOutcome = null;
@@ -1153,7 +1160,11 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
             aiQuad,
           );
 
-          resetPlayerState(pSpawn, false);
+          resetPlayerState(
+            pSpawn,
+            false,
+            shouldResetHomeownerAngerForRound(props.mode, props.match.currentRound),
+          );
           resetAIStateForRound(aiContext, aiSpawn, navGraph);
 
           if (navGraph) {
@@ -2353,7 +2364,10 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           const existingHomeowner = homeownerStateByBuildingRef.current.get(d.buildingId);
           if (existingHomeowner) {
             onBuildingEntered(existingHomeowner);
-            if (existingHomeowner.evictedBefore) {
+            if (
+              existingHomeowner.evictedBefore ||
+              existingHomeowner.elapsed >= existingHomeowner.delay
+            ) {
               homeownerGrumbleTimerRef.current = 0;
             }
           }
@@ -2433,15 +2447,20 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         pDoor.timer += dt;
         const t = Math.min(1, pDoor.timer / EXIT_DUR);
         const d = pDoor.door;
+        const doorHalf = Math.floor(settings.worldSize / 2);
+        const doorMin = -doorHalf + MAP_BOUND_MARGIN;
+        const doorMax = doorHalf - MAP_BOUND_MARGIN;
+        const safeOutX = THREE.MathUtils.clamp(d.outsideX, doorMin, doorMax);
+        const safeOutZ = THREE.MathUtils.clamp(d.outsideZ, doorMin, doorMax);
 
         const openAmount = t < 0.3 ? t / 0.3 : t < 0.72 ? 1.0 : Math.max(0, 1 - (t - 0.72) / 0.28);
         activeDoorAnimRef.current = { door: d, openAmount };
 
         const walkT = Math.max(0, Math.min(1, (t - 0.1) / 0.85));
         playerPos.current.set(
-          THREE.MathUtils.lerp(d.insideX, d.outsideX, walkT),
+          THREE.MathUtils.lerp(d.insideX, safeOutX, walkT),
           0,
-          THREE.MathUtils.lerp(d.insideZ, d.outsideZ, walkT),
+          THREE.MathUtils.lerp(d.insideZ, safeOutZ, walkT),
         );
         playerVel.current.set(0, 0, 0);
         if (characterGroup.current) {
@@ -2456,7 +2475,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           pDoor.door = null;
           pDoor.timer = 0;
           activeDoorAnimRef.current = null;
-          playerPos.current.set(d.outsideX, 0, d.outsideZ);
+          playerPos.current.set(safeOutX, 0, safeOutZ);
           playerLastDir.current.set(d.normalX, d.normalZ).normalize();
         }
       } else if (pDoor.phase === 'evicting' && pDoor.door) {
@@ -2465,6 +2484,11 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         pDoor.timer += dt;
         const t = Math.min(1, pDoor.timer / EVICT_DUR);
         const d = pDoor.door;
+        const doorHalf = Math.floor(settings.worldSize / 2);
+        const doorMin = -doorHalf + MAP_BOUND_MARGIN;
+        const doorMax = doorHalf - MAP_BOUND_MARGIN;
+        const safeOutX = THREE.MathUtils.clamp(d.outsideX, doorMin, doorMax);
+        const safeOutZ = THREE.MathUtils.clamp(d.outsideZ, doorMin, doorMax);
 
         const openAmount = t < 0.2 ? t / 0.2 : t < 0.78 ? 1.0 : Math.max(0, 1 - (t - 0.78) / 0.22);
         activeDoorAnimRef.current = { door: d, openAmount };
@@ -2472,9 +2496,9 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         const launchT = Math.max(0, Math.min(1, (t - 0.12) / 0.88));
         const arcY = Math.sin(launchT * Math.PI) * 0.85;
         playerPos.current.set(
-          THREE.MathUtils.lerp(d.insideX, d.outsideX, launchT),
+          THREE.MathUtils.lerp(d.insideX, safeOutX, launchT),
           arcY,
-          THREE.MathUtils.lerp(d.insideZ, d.outsideZ, launchT),
+          THREE.MathUtils.lerp(d.insideZ, safeOutZ, launchT),
         );
         playerVel.current.set(0, 0, 0);
         if (characterGroup.current) {
@@ -2493,7 +2517,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           if (aiDoorStateRef.current.buildingId !== exitedBuildingId) {
             syncLitBuildingId(null);
           }
-          playerPos.current.set(d.outsideX, 0, d.outsideZ);
+          playerPos.current.set(safeOutX, 0, safeOutZ);
           playerVel.current.set(0, 0, 0);
           isGrounded.current = true;
           stunTimer.current = HOMEOWNER_EVICT_STUN_DURATION;
@@ -3130,12 +3154,17 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           aiDoorState.timer += dt;
           const t = Math.min(1, aiDoorState.timer / AI_EXIT_DUR);
           const ex = aiDoorState.exitDoor;
+          const doorHalf = Math.floor(settings.worldSize / 2);
+          const doorMin = -doorHalf + MAP_BOUND_MARGIN;
+          const doorMax = doorHalf - MAP_BOUND_MARGIN;
+          const safeOutX = THREE.MathUtils.clamp(ex.outsideX, doorMin, doorMax);
+          const safeOutZ = THREE.MathUtils.clamp(ex.outsideZ, doorMin, doorMax);
           const openAmt = t < 0.3 ? t / 0.3 : t < 0.72 ? 1.0 : Math.max(0, 1 - (t - 0.72) / 0.28);
           activeDoorAnimRef.current = { door: ex, openAmount: openAmt };
           aiPos.current.set(
-            THREE.MathUtils.lerp(ex.insideX, ex.outsideX, t),
+            THREE.MathUtils.lerp(ex.insideX, safeOutX, t),
             0,
-            THREE.MathUtils.lerp(ex.insideZ, ex.outsideZ, t),
+            THREE.MathUtils.lerp(ex.insideZ, safeOutZ, t),
           );
           aiVel.current.set(0, 0, 0);
           if (aiCharacterGroup.current) {
@@ -3146,7 +3175,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           if (t >= 1) {
             const exitedBuildingId = aiDoorState.buildingId;
             const wasEvicted = aiDoorState.evicted;
-            aiPos.current.set(ex.outsideX, 0, ex.outsideZ);
+            aiPos.current.set(safeOutX, 0, safeOutZ);
             aiDoorState.phase = 'outside';
             aiDoorState.buildingId = null;
             aiDoorState.door = null;

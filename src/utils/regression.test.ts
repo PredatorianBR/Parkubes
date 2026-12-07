@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import {
   CollisionBox,
   FALL_DAMAGE_HEIGHT,
+  MAP_BOUND_MARGIN,
   NOISE_WATER_ENTER,
   SpatialHashGrid,
   WATER_DEPTH_LEVEL,
@@ -22,6 +23,7 @@ import {
   pickFarthestExitDoor,
   pickRandomDoor,
   selectExitDoor,
+  shouldResetHomeownerAngerForRound,
   stepHomeownerAnger,
 } from './doors';
 import { computeNormalizedBiomeShares, DEFAULT_MAP_PRESET } from './mapPresets';
@@ -4837,5 +4839,183 @@ describe('Homeowner Eviction & Re-entry Penalty', () => {
     expect(stunTimer.current).toBeLessThanOrEqual(0);
     expect(stunTimer.current).toBeGreaterThan(-0.05);
     expect(stumbleTimer.current).toBe(0);
+  });
+
+  it('never traps the player when evicted out of a door facing the map border', () => {
+    const worldSize = 60;
+    const halfSize = Math.floor(worldSize / 2); // 30
+    const minBound = -halfSize + MAP_BOUND_MARGIN; // -29.19
+    const collisionGrid = new SpatialHashGrid(worldSize);
+    const empty = createEmptyGrid(worldSize);
+    // Building sits on the outer perimeter plot (-halfSize + 2 = -28), door faces -X toward map edge -30
+    collisionGrid.insert({ minX: -28, maxX: -18, minY: 0, maxY: 6, minZ: -6, maxZ: 6 });
+
+    const pos = new THREE.Vector3(-29.151, 0, 0);
+    const vel = new THREE.Vector3(0, 0, 0);
+    const isGrounded = { current: true };
+    const isCharging = { current: false };
+    const landingAnimTimer = { current: 0.25 };
+    const jumpDelayTimer = { current: 0 };
+    const airTimeHighPoint = { current: 0 };
+    const stamina = { current: 100 };
+    const stunTimer = { current: HOMEOWNER_EVICT_STUN_DURATION };
+    const keys: { current: Record<string, boolean> } = { current: {} };
+    const lastDir = { current: new THREE.Vector2(-1, 0) };
+    const jumpPressedPrev = { current: false };
+    const rollTimer = { current: 0 };
+    const jumpBufferTimer = { current: 0 };
+    const isRolling = { current: false };
+    const stumbleTimer = { current: 0.28 };
+    const stumbleVelocity = { current: new THREE.Vector3(-12.0, 0, 0) };
+    const cam = new THREE.OrthographicCamera(-10, 10, 10, -10, 0.1, 1000);
+    cam.position.set(0, 10, 0);
+    cam.lookAt(0, 0, 0);
+    cam.up.set(0, 0, -1);
+    cam.updateMatrixWorld(true);
+    const lastFallDist = { current: 3.5 };
+    const ladderState = createTestAIContext(pos).ladderState;
+    const dt = 1 / 60;
+
+    // 1. Run through full 1.0s eviction stun + knockback toward the -X map border
+    for (let i = 0; i < 65; i++) {
+      updatePlayerPhysics(
+        dt,
+        pos,
+        vel,
+        isGrounded,
+        isCharging,
+        landingAnimTimer,
+        jumpDelayTimer,
+        airTimeHighPoint,
+        stamina,
+        stunTimer,
+        stunTimer.current > 0,
+        keys,
+        lastDir,
+        jumpPressedPrev,
+        1.0,
+        collisionGrid,
+        empty,
+        empty,
+        worldSize,
+        true,
+        rollTimer,
+        jumpBufferTimer,
+        isRolling,
+        stumbleTimer,
+        stumbleVelocity,
+        cam,
+        lastFallDist,
+        -1,
+        0,
+        [],
+        undefined,
+        ladderState,
+      );
+      expect(pos.x).toBeGreaterThanOrEqual(minBound - 1e-6);
+      expect(pos.y).toBe(0);
+    }
+    expect(stunTimer.current).toBeLessThanOrEqual(0);
+
+    // 2. After stun ends, walking parallel to the map border (+Z / -Z) moves freely without stalling
+    const startZ = pos.z;
+    const parallelInput = {
+      moveDir: new THREE.Vector3(0, 0, 1),
+      jump: false,
+      run: false,
+      climb: false,
+      charge: false,
+      attemptRoll: false,
+      grabLadder: false,
+      ladderUp: false,
+      ladderDown: false,
+    };
+    for (let i = 0; i < 30; i++) {
+      updatePlayerPhysics(
+        dt,
+        pos,
+        vel,
+        isGrounded,
+        isCharging,
+        landingAnimTimer,
+        jumpDelayTimer,
+        airTimeHighPoint,
+        stamina,
+        stunTimer,
+        false,
+        keys,
+        lastDir,
+        jumpPressedPrev,
+        1.0,
+        collisionGrid,
+        empty,
+        empty,
+        worldSize,
+        true,
+        rollTimer,
+        jumpBufferTimer,
+        isRolling,
+        stumbleTimer,
+        stumbleVelocity,
+        cam,
+        lastFallDist,
+        -1,
+        0,
+        [],
+        parallelInput,
+        ladderState,
+      );
+    }
+    expect(pos.z - startZ).toBeGreaterThan(3.0);
+
+    // 3. Even if a character starts past minBound (e.g. -29.45), moving inward (+X) recovers cleanly
+    pos.set(-29.45, 0, 8);
+    const inwardInput = { ...parallelInput, moveDir: new THREE.Vector3(1, 0, 0) };
+    for (let i = 0; i < 20; i++) {
+      updatePlayerPhysics(
+        dt,
+        pos,
+        vel,
+        isGrounded,
+        isCharging,
+        landingAnimTimer,
+        jumpDelayTimer,
+        airTimeHighPoint,
+        stamina,
+        stunTimer,
+        false,
+        keys,
+        lastDir,
+        jumpPressedPrev,
+        1.0,
+        collisionGrid,
+        empty,
+        empty,
+        worldSize,
+        true,
+        rollTimer,
+        jumpBufferTimer,
+        isRolling,
+        stumbleTimer,
+        stumbleVelocity,
+        cam,
+        lastFallDist,
+        -1,
+        0,
+        [],
+        inwardInput,
+        ladderState,
+      );
+    }
+    expect(pos.x).toBeGreaterThan(-28.0);
+  });
+
+  it('persists homeowner anger across subsequent rounds of the same Hide & Seek match and resets only on round 1 or Free mode', () => {
+    expect(shouldResetHomeownerAngerForRound(GameMode.HIDE_AND_SEEK, 1)).toBe(true);
+    expect(shouldResetHomeownerAngerForRound(GameMode.HIDE_AND_SEEK, 2)).toBe(false);
+    expect(shouldResetHomeownerAngerForRound(GameMode.HIDE_AND_SEEK, 3)).toBe(false);
+    expect(shouldResetHomeownerAngerForRound(GameMode.HIDE_AND_SEEK, 4)).toBe(false);
+    expect(shouldResetHomeownerAngerForRound(GameMode.HIDE_AND_SEEK, 5)).toBe(false);
+    expect(shouldResetHomeownerAngerForRound(GameMode.FREE, 2)).toBe(true);
   });
 });
