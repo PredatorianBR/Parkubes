@@ -24,6 +24,7 @@ import {
   AIWaypoint,
   WhiskerHit,
   getWheatRevealDistance,
+  isOpponentPerceptibleToPlayer,
   resetAIStateForRound,
   syncAIVisualsAndGaze,
   updateAIDecisionAndInput,
@@ -4326,5 +4327,244 @@ describe('Adaptive Difficulty - Dynamic Relief & Natural AI Imperfections', () =
 
     expect(runChase(0)).toBe(0);
     expect(runChase(1.0)).toBeGreaterThan(15);
+  });
+});
+
+describe('Prep Countdown Sensory Isolation (Seeker Cannot See or Hear Hider)', () => {
+  it('disables opponent perception strictly during Hide & Seek PREP countdown', () => {
+    expect(isOpponentPerceptibleToPlayer(GameStatus.PREP, GameMode.HIDE_AND_SEEK)).toBe(false);
+    expect(isOpponentPerceptibleToPlayer(GameStatus.PLAYING, GameMode.HIDE_AND_SEEK)).toBe(true);
+    expect(isOpponentPerceptibleToPlayer(GameStatus.PREP, GameMode.FREE)).toBe(true);
+  });
+
+  it('keeps AI Hider invisible to Player Seeker during PREP even at 4m in clear line of sight', () => {
+    const worldSize = 40;
+    const collisionGrid = new SpatialHashGrid(worldSize);
+    const empty = createEmptyGrid(worldSize);
+    const graph = new NavigationGraph({
+      objects: [],
+      collisionGrid,
+      bGrid: empty,
+      wGrid: empty,
+      sGrid: empty,
+      tGrid: empty,
+      ladderZones: [],
+      worldSize,
+    });
+
+    const aiSpawn = new THREE.Vector3(0, 0, 4);
+    const ai = createTestAIContext(aiSpawn);
+    resetAIStateForRound(ai, aiSpawn, graph);
+
+    const playerPos = new THREE.Vector3(0, 0, 0);
+    const aiGroup = new THREE.Group();
+    aiGroup.visible = true;
+    const playerSeesAiRef = { current: true };
+    const playerLookAtTarget = {
+      current: ai.pos.current as THREE.Vector3 | null,
+    };
+    const idlePhys = {
+      isCharging: false,
+      isRolling: false,
+      isGrounded: true,
+      isRunning: false,
+      isStumbling: false,
+      effectiveStunned: false,
+      pMoving: false,
+      landingFactor: 0,
+      fallDistance: 0,
+      justLanded: false,
+      isClimbing: false,
+      isLadderSliding: false,
+      isNearLadder: false,
+      isLadderHanging: false,
+      isLadderMounting: false,
+      ladderFaceAngle: 0,
+      isWallClimbing: false,
+      wallClimbProgress: 0,
+      noiseLevel: 0,
+    };
+    const zeroInput = {
+      moveDir: new THREE.Vector3(),
+      jump: false,
+      run: false,
+      climb: false,
+      charge: false,
+      attemptRoll: false,
+      grabLadder: false,
+      ladderUp: false,
+      ladderDown: false,
+    };
+
+    syncAIVisualsAndGaze(ai, idlePhys, zeroInput, false, false, false, {
+      dt: 1 / 60,
+      status: GameStatus.PREP,
+      mode: GameMode.HIDE_AND_SEEK,
+      worldSize,
+      sGrid: empty,
+      playerPos,
+      collisionGrid,
+      alwaysShowAI: false,
+      aiCharacterGroup: aiGroup,
+      aiStaminaFill: null,
+      aiStaminaGroup: null,
+      playerLookAtTarget,
+      playerSeesAiRef,
+      onEmojiChange: () => {},
+    });
+
+    expect(aiGroup.visible).toBe(false);
+    expect(playerSeesAiRef.current).toBe(false);
+    expect(playerLookAtTarget.current).toBeNull();
+
+    syncAIVisualsAndGaze(ai, idlePhys, zeroInput, false, false, false, {
+      dt: 1 / 60,
+      status: GameStatus.PLAYING,
+      mode: GameMode.HIDE_AND_SEEK,
+      worldSize,
+      sGrid: empty,
+      playerPos,
+      collisionGrid,
+      alwaysShowAI: false,
+      aiCharacterGroup: aiGroup,
+      aiStaminaFill: null,
+      aiStaminaGroup: null,
+      playerLookAtTarget,
+      playerSeesAiRef,
+      onEmojiChange: () => {},
+    });
+
+    expect(aiGroup.visible).toBe(true);
+    expect(playerSeesAiRef.current).toBe(true);
+    expect(playerLookAtTarget.current).toBe(ai.pos.current);
+  });
+
+  it('prevents AI Seeker from seeing, hearing, turning toward, or remembering Player Hider during PREP', () => {
+    const worldSize = 40;
+    const collisionGrid = new SpatialHashGrid(worldSize);
+    const empty = createEmptyGrid(worldSize);
+    const graph = new NavigationGraph({
+      objects: [],
+      collisionGrid,
+      bGrid: empty,
+      wGrid: empty,
+      sGrid: empty,
+      tGrid: empty,
+      ladderZones: [],
+      worldSize,
+    });
+
+    const aiSpawn = new THREE.Vector3(0, 0, 0);
+    const ai = createTestAIContext(aiSpawn);
+    resetAIStateForRound(ai, aiSpawn, graph);
+
+    const playerPos = new THREE.Vector3(0, 0, 4);
+    const playerVel = new THREE.Vector3(10, 0, 0);
+    const aiGroup = new THREE.Group();
+    const idlePhys = {
+      isCharging: false,
+      isRolling: false,
+      isGrounded: true,
+      isRunning: false,
+      isStumbling: false,
+      effectiveStunned: false,
+      pMoving: false,
+      landingFactor: 0,
+      fallDistance: 0,
+      justLanded: false,
+      isClimbing: false,
+      isLadderSliding: false,
+      isNearLadder: false,
+      isLadderHanging: false,
+      isLadderMounting: false,
+      ladderFaceAngle: 0,
+      isWallClimbing: false,
+      wallClimbProgress: 0,
+      noiseLevel: 0,
+    };
+
+    for (let f = 0; f < 30; f++) {
+      const dec = updateAIDecisionAndInput(ai, {
+        dt: 1 / 60,
+        status: GameStatus.PREP,
+        mode: GameMode.HIDE_AND_SEEK,
+        currentRound: 1, // AI is Seeker
+        worldSize,
+        addDestinationMode: false,
+        playerPos,
+        playerVel,
+        playerNoiseLevel: 22.0,
+        collisionGrid,
+        bGrid: empty,
+        wGrid: empty,
+        ladderZones: [],
+        navGraph: graph,
+        onEmojiChange: () => {},
+        playerSpeed: 10,
+        playerIsRunning: true,
+      });
+
+      syncAIVisualsAndGaze(
+        ai,
+        idlePhys,
+        dec.aiInput,
+        dec.aiHasVisualContact,
+        dec.aiHasHeardNoise,
+        dec.isAISeeker,
+        {
+          dt: 1 / 60,
+          status: GameStatus.PREP,
+          mode: GameMode.HIDE_AND_SEEK,
+          worldSize,
+          sGrid: empty,
+          playerPos,
+          collisionGrid,
+          alwaysShowAI: false,
+          aiCharacterGroup: aiGroup,
+          aiStaminaFill: null,
+          aiStaminaGroup: null,
+          playerLookAtTarget: { current: null },
+          playerSeesAiRef: { current: false },
+          onEmojiChange: () => {},
+        },
+      );
+
+      expect(dec.aiCanMove).toBe(false);
+      expect(dec.aiHasVisualContact).toBe(false);
+      expect(dec.aiHasHeardNoise).toBe(false);
+      expect(ai.hasLastKnownPlayerPos.current).toBe(false);
+      expect(ai.heardEmojiTimer.current).toBe(0);
+      expect(ai.lookAtTarget.current).toBeNull();
+      expect(aiGroup.rotation.y).toBe(0);
+    }
+
+    // Move Player behind an occluding wall and stay silent, then transition to PLAYING
+    collisionGrid.insert({ minX: -6, maxX: 6, minY: 0, maxY: 6, minZ: 4.5, maxZ: 5.5 });
+    playerPos.set(0, 0, 10);
+    playerVel.set(0, 0, 0);
+
+    const playDec = updateAIDecisionAndInput(ai, {
+      dt: 1 / 60,
+      status: GameStatus.PLAYING,
+      mode: GameMode.HIDE_AND_SEEK,
+      currentRound: 1,
+      worldSize,
+      addDestinationMode: false,
+      playerPos,
+      playerVel,
+      playerNoiseLevel: 0,
+      collisionGrid,
+      bGrid: empty,
+      wGrid: empty,
+      ladderZones: [],
+      navGraph: graph,
+      onEmojiChange: () => {},
+      playerSpeed: 0,
+      playerIsRunning: false,
+    });
+
+    expect(ai.hasLastKnownPlayerPos.current).toBe(false);
+    expect(playDec.aiHasVisualContact).toBe(false);
+    expect(playDec.aiHasHeardNoise).toBe(false);
   });
 });

@@ -283,7 +283,13 @@ export const ParticleEffects: React.FC<{
               playerPos.z + (Math.random() - 0.5) * spread,
             );
             scratchVel.set((Math.random() - 0.5) * 3, Math.random() * 3, (Math.random() - 0.5) * 3);
-            spawnParticle(scratchSpawnPos, scratchVel, color, scaleBase + Math.random() * 0.15, 0.6);
+            spawnParticle(
+              scratchSpawnPos,
+              scratchVel,
+              color,
+              scaleBase + Math.random() * 0.15,
+              0.6,
+            );
           }
         }
 
@@ -466,18 +472,20 @@ export const ParticleEffects: React.FC<{
             scratchVel.copy(scratchForward).multiplyScalar(0.8);
             scratchVel.y += 0.4;
 
-            spawnParticle(
-              scratchSpawnPos,
-              scratchVel,
-              '#f3f4f6',
-              0.2 + Math.random() * 0.15,
-              0.8,
-            );
+            spawnParticle(scratchSpawnPos, scratchVel, '#f3f4f6', 0.2 + Math.random() * 0.15, 0.8);
           }
           lastBreathCycle.current = breathCycle;
         } else {
           lastBreathCycle.current = 0;
         }
+      } else {
+        const vs = visualStateRef?.current || {};
+        const currentSurface = vs.currentSurface ?? _currentSurface;
+        wasInWheat.current = !!vs.isInWheat;
+        wasInWater.current = currentSurface === 1 && playerGroup.current.position.y < -0.5;
+        wetTimer.current = 0;
+        swimPhase.current = 0;
+        lastBreathCycle.current = 0;
       }
 
       // UPDATE ACTIVE PARTICLES ONLY (skip full-pool zeroing when idle)

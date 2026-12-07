@@ -42,6 +42,7 @@ import {
   WhiskerHit,
   buildWaypointsFromNavPath,
   getRandomWaypoint,
+  isOpponentPerceptibleToPlayer,
   resetAIStateForRound,
   syncAIVisualsAndGaze,
   syncCharacterStaminaBar,
@@ -674,7 +675,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
     }, [mapData]);
 
     const resetPlayerState = React.useCallback(
-      (spawn: THREE.Vector3) => {
+      (spawn: THREE.Vector3, aiInitialVisible = true) => {
         playerPos.current.copy(spawn);
         prevPlayerPos.current.copy(spawn);
         playerVel.current.set(0, 0, 0);
@@ -731,7 +732,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           characterGroup.current.visible = true;
         }
         if (aiCharacterGroup.current) {
-          aiCharacterGroup.current.visible = true;
+          aiCharacterGroup.current.visible = aiInitialVisible;
         }
 
         playerLadderState.current.isClimbing = false;
@@ -1145,7 +1146,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
             aiQuad,
           );
 
-          resetPlayerState(pSpawn);
+          resetPlayerState(pSpawn, false);
           resetAIStateForRound(aiContext, aiSpawn, navGraph);
 
           if (navGraph) {
@@ -1219,6 +1220,18 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       resetPlayerState,
       camera,
     ]);
+
+    React.useLayoutEffect(() => {
+      if (!isOpponentPerceptibleToPlayer(status, props.mode)) {
+        if (aiCharacterGroup.current && !alwaysShowAI) {
+          aiCharacterGroup.current.visible = false;
+        }
+        playerSeesAiRef.current = false;
+        aiNoiseLevelRef.current = 0;
+        playerLookAtTarget.current = null;
+        aiLookAtTarget.current = null;
+      }
+    }, [status, props.mode, alwaysShowAI, roundSessionId, props.match.currentRound]);
 
     // Handle Camera Fitting & Responsive Zoom on R3F Viewport Resize, Fullscreen, or Mode Change
     useEffect(() => {
@@ -2213,6 +2226,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       const playerIsFrozen = status === GameStatus.PREP && (isPlayerSeeker || isPrepIntro);
       const finalPlayerCanMove =
         (status === GameStatus.PLAYING || status === GameStatus.PREP) && !playerIsFrozen;
+      const canPerceiveOpponent = isOpponentPerceptibleToPlayer(status, props.mode);
 
       // Compute camera-relative directional input for door entry / exit selection (matches player.ts)
       const isDoorJumpDown = !!keys.current[' '];
@@ -2335,38 +2349,40 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
 
         if (finalPlayerCanMove && isDoorJumpDown && !doorJumpLockRef.current && exitDoor) {
           const exitedBuildingId = pDoor.buildingId;
-          lastPlayerHouseExitRef.current = {
-            buildingId: exitedBuildingId,
-            door: exitDoor,
-            clock: state.clock.elapsedTime,
-          };
-
-          // If AI is entering or already inside this same house, it sees which door the player exited
           const aiDoorNow = aiDoorStateRef.current;
-          if (aiDoorNow.phase !== 'outside' && aiDoorNow.buildingId === exitedBuildingId) {
-            if (!isPlayerSeeker) {
-              // AI is Seeker: rush straight out the exact same door to catch the player
-              aiDoorNow.exitDoor = exitDoor;
-              aiDoorNow.holdDuration = 0.08;
-              aiLastKnownPlayerPos.current.set(
-                exitDoor.outsideX + exitDoor.normalX * 2.5,
-                0,
-                exitDoor.outsideZ + exitDoor.normalZ * 2.5,
-              );
-              aiHasLastKnownPlayerPos.current = true;
-              aiPath.current = [];
-              aiPathIndex.current = 0;
-              setAiEmoji('❗');
-            } else {
-              // AI is Hider: flee through the door farthest from the Seeker's exit
-              const fleeDoor = pickFarthestExitDoor(bDoors, exitDoor);
-              aiDoorNow.exitDoor = fleeDoor;
-              aiDoorNow.holdDuration = fleeDoor.doorIndex === exitDoor.doorIndex ? 0.55 : 0.12;
-              aiLastKnownPlayerPos.current.set(exitDoor.outsideX, 0, exitDoor.outsideZ);
-              aiHasLastKnownPlayerPos.current = true;
-              aiPath.current = [];
-              aiPathIndex.current = 0;
-              setAiEmoji('💨');
+          if (status === GameStatus.PLAYING) {
+            lastPlayerHouseExitRef.current = {
+              buildingId: exitedBuildingId,
+              door: exitDoor,
+              clock: state.clock.elapsedTime,
+            };
+
+            // If AI is entering or already inside this same house, it sees which door the player exited
+            if (aiDoorNow.phase !== 'outside' && aiDoorNow.buildingId === exitedBuildingId) {
+              if (!isPlayerSeeker) {
+                // AI is Seeker: rush straight out the exact same door to catch the player
+                aiDoorNow.exitDoor = exitDoor;
+                aiDoorNow.holdDuration = 0.08;
+                aiLastKnownPlayerPos.current.set(
+                  exitDoor.outsideX + exitDoor.normalX * 2.5,
+                  0,
+                  exitDoor.outsideZ + exitDoor.normalZ * 2.5,
+                );
+                aiHasLastKnownPlayerPos.current = true;
+                aiPath.current = [];
+                aiPathIndex.current = 0;
+                setAiEmoji('❗');
+              } else {
+                // AI is Hider: flee through the door farthest from the Seeker's exit
+                const fleeDoor = pickFarthestExitDoor(bDoors, exitDoor);
+                aiDoorNow.exitDoor = fleeDoor;
+                aiDoorNow.holdDuration = fleeDoor.doorIndex === exitDoor.doorIndex ? 0.55 : 0.12;
+                aiLastKnownPlayerPos.current.set(exitDoor.outsideX, 0, exitDoor.outsideZ);
+                aiHasLastKnownPlayerPos.current = true;
+                aiPath.current = [];
+                aiPathIndex.current = 0;
+                setAiEmoji('💨');
+              }
             }
           }
 
@@ -2448,14 +2464,17 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           if (homeownerGrumbleTimerRef.current <= 0) {
             // Starts calm (~1.55s) and accelerates to furious (~0.45s)
             homeownerGrumbleTimerRef.current = 1.55 - anger * 1.1 + Math.random() * 0.25;
-            const dist = pDoor.phase === 'inside' ? 0 : playerPos.current.distanceTo(aiPos.current);
-            soundEffects.playHomeownerGrumble({ distance: dist, pan: 0, anger });
-            homeownerPulseRef.current.seq += 1;
-            homeownerPulseRef.current.anger = anger;
-            homeownerPulseRef.current.doorIndex =
-              pDoor.phase === 'inside'
-                ? pDoor.enteredDoorIndex
-                : (aiDoorStateRef.current.door?.doorIndex ?? 0);
+            if (canPerceiveOpponent || !isPlayerSeeker || pDoor.phase === 'inside') {
+              const dist =
+                pDoor.phase === 'inside' ? 0 : playerPos.current.distanceTo(aiPos.current);
+              soundEffects.playHomeownerGrumble({ distance: dist, pan: 0, anger });
+              homeownerPulseRef.current.seq += 1;
+              homeownerPulseRef.current.anger = anger;
+              homeownerPulseRef.current.doorIndex =
+                pDoor.phase === 'inside'
+                  ? pDoor.enteredDoorIndex
+                  : (aiDoorStateRef.current.door?.doorIndex ?? 0);
+            }
           }
         } else {
           homeownerAngerRef.current = 0;
@@ -2649,7 +2668,8 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         addDestinationMode,
         playerPos: playerPos.current,
         playerVel: playerVel.current,
-        playerNoiseLevel: physicsOutput.noiseLevel ?? 0,
+        playerNoiseLevel:
+          !canPerceiveOpponent && !isPlayerSeeker ? 0 : (physicsOutput.noiseLevel ?? 0),
         collisionGrid: mapData.collisionGrid,
         bGrid: mapData.bGrid,
         wGrid: mapData.wGrid,
@@ -2761,7 +2781,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
               ),
           );
 
-      aiNoiseLevelRef.current = aiPhysicsOutput.noiseLevel ?? 0;
+      aiNoiseLevelRef.current = canPerceiveOpponent ? (aiPhysicsOutput.noiseLevel ?? 0) : 0;
 
       // AI Door Shortcuts & Evasion Jukes through multi-door buildings
       const aiDoorState = aiDoorStateRef.current;
@@ -2887,7 +2907,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
             aiDoorState.timer = 0;
             aiDoorState.holdDuration = holdDur;
             aiVel.current.set(0, 0, 0);
-            if (aiPos.current.distanceTo(playerPos.current) < 24) {
+            if (canPerceiveOpponent && aiPos.current.distanceTo(playerPos.current) < 24) {
               soundEffects.playDoorToggle(true);
             }
             break;
@@ -2939,7 +2959,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
               aiCharacterGroup.current.position.copy(aiPos.current);
               aiCharacterGroup.current.rotation.y = Math.atan2(ex.normalX, ex.normalZ);
             }
-            if (aiPos.current.distanceTo(playerPos.current) < 24) {
+            if (canPerceiveOpponent && aiPos.current.distanceTo(playerPos.current) < 24) {
               soundEffects.playDoorToggle(false);
             }
           }
@@ -3748,11 +3768,12 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           });
 
           if (
-            aiEvents.jump ||
-            aiEvents.land ||
-            aiEvents.footstep ||
-            aiEvents.ladderStep ||
-            aiEvents.wallClimb
+            canPerceiveOpponent &&
+            (aiEvents.jump ||
+              aiEvents.land ||
+              aiEvents.footstep ||
+              aiEvents.ladderStep ||
+              aiEvents.wallClimb)
           ) {
             const dxAi = aiPos.current.x - playerPos.current.x;
             const dyAi = aiPos.current.y - playerPos.current.y;
@@ -4204,6 +4225,13 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
             aiPos={aiPos}
             aiNoiseLevelRef={aiNoiseLevelRef}
             hasVisualContactRef={playerSeesAiRef}
+            muted={
+              props.mode === GameMode.HIDE_AND_SEEK &&
+              (status === GameStatus.PREP ||
+                status === GameStatus.ROUND_OVER ||
+                status === GameStatus.GAME_OVER ||
+                isFullReplayUI)
+            }
           />
         )}
         {(props.mode === GameMode.HIDE_AND_SEEK ||

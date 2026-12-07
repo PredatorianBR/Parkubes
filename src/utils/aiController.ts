@@ -767,6 +767,13 @@ const reusableAiInput: AIInput = {
 };
 
 /**
+ * During Hide & Seek countdown (PREP), the Seeker must neither see nor hear the Hider.
+ */
+export function isOpponentPerceptibleToPlayer(status: GameStatus, mode: GameMode): boolean {
+  return !(status === GameStatus.PREP && mode === GameMode.HIDE_AND_SEEK);
+}
+
+/**
  * Resets all AI navigation, stuck, and perception state for round start or respawn.
  */
 export function resetAIStateForRound(
@@ -952,6 +959,13 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
       ai.searchLookTimer.current = duration;
     }
   };
+
+  if (status === GameStatus.PREP && mode === GameMode.HIDE_AND_SEEK && isAISeeker) {
+    human.sightTimer = 0;
+    human.noiseTimer = 0;
+    ai.heardEmojiTimer.current = 0;
+    ai.hasLastKnownPlayerPos.current = false;
+  }
 
   if (isAIMovementActive && aiCanMove && navGraph) {
     const distToPlayer = ai.pos.current.distanceTo(playerPos);
@@ -4126,9 +4140,12 @@ export function syncAIVisualsAndGaze(
   const distBetween = ai.pos.current.distanceTo(playerPos);
   const LOOK_AT_MAX_DISTANCE = 16.0;
   let eyeToEyeClear: boolean | null = null;
+  const isAISeekerPrepBlind =
+    status === GameStatus.PREP && mode === GameMode.HIDE_AND_SEEK && isAISeeker;
+  const isPlayerPrepBlind = !isOpponentPerceptibleToPlayer(status, mode);
 
   let aiSeesPlayer = false;
-  if (distBetween <= LOOK_AT_MAX_DISTANCE) {
+  if (!isAISeekerPrepBlind && distBetween <= LOOK_AT_MAX_DISTANCE) {
     scratchEyeA.set(ai.pos.current.x, ai.pos.current.y + 1.4, ai.pos.current.z);
     scratchEyeB.set(playerPos.x, playerPos.y + 1.4, playerPos.z);
     eyeToEyeClear = checkLineOfSight(scratchEyeA, scratchEyeB, collisionGrid);
@@ -4147,7 +4164,9 @@ export function syncAIVisualsAndGaze(
       aiHasVisualContact ||
       ai.fleeTimer.current < 2.5 ||
       (ai.path.current.length > 0 && ai.pathIndex.current < ai.path.current.length));
-  if (aiSeesPlayer && !isHiderActivelyEvading) {
+  if (isAISeekerPrepBlind) {
+    ai.lookAtTarget.current = null;
+  } else if (aiSeesPlayer && !isHiderActivelyEvading) {
     ai.lookAtTarget.current = playerPos;
     if (!isAIHider && aiInput.moveDir.lengthSq() < 0.01 && aiCharacterGroup) {
       const dx = playerPos.x - ai.pos.current.x;
@@ -4196,7 +4215,11 @@ export function syncAIVisualsAndGaze(
     ai.pos.current.y < 0.6 && Boolean(wheatCells && wheatCells.has(ix * worldSize + iz));
   const aiHiddenInWheat = aiInWheat && isAIHiding && !aiPhysicsOutput.pMoving;
   const wheatRevealDist = getWheatRevealDistance(playerSpeed, playerIsRunning, playerIsRolling);
-  if (distBetween < 45.0 && !(aiHiddenInWheat && distBetween > wheatRevealDist)) {
+  if (
+    !isPlayerPrepBlind &&
+    distBetween < 45.0 &&
+    !(aiHiddenInWheat && distBetween > wheatRevealDist)
+  ) {
     if (eyeToEyeClear === null) {
       scratchEyeA.set(ai.pos.current.x, ai.pos.current.y + 1.4, ai.pos.current.z);
       scratchEyeB.set(playerPos.x, playerPos.y + 1.4, playerPos.z);
