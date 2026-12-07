@@ -48,6 +48,12 @@ import {
   updateAIDecisionAndInput,
 } from '../utils/aiController';
 import { generateDistributedFlags, REQUIRED_FLAGS, TOTAL_FLAGS } from '../utils/flags';
+import {
+  MatchWinner,
+  computeNextAdaptiveAssist,
+  decayAssistForNewMatch,
+  determineMatchWinner,
+} from '../utils/matchResult';
 import { VoxelGround } from './environment/VoxelGround';
 import { VoxelWater } from './environment/VoxelWater';
 import { WheatField } from './environment/WheatField';
@@ -280,7 +286,8 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       >
     >(new Map());
     const lastRoundPlayerWonRef = useRef<boolean | null>(null);
-    const playerRoundWonRef = useRef<Map<number, boolean>>(new Map());
+    const lastProcessedAssistRoundKeyRef = useRef('');
+    const lastMatchWinnerRef = useRef<MatchWinner | null>(null);
     const aiAssistRef = useRef(0);
     const [replayDisplayFlags, setReplayDisplayFlags] = useState<FlagObjective[] | null>(null);
     const activeReplayFlagsRoundRef = useRef<number | null>(null);
@@ -1014,8 +1021,33 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         roundEndedRef.current = false;
       }
       if (status === GameStatus.ROUND_OVER || status === GameStatus.GAME_OVER) {
-        const pWon = lastRoundPlayerWonRef.current ?? props.match.currentRound % 2 !== 0;
-        playerRoundWonRef.current.set(props.match.currentRound, pWon);
+        const recordedWinner =
+          props.match.roundWinners.length > 0
+            ? props.match.roundWinners[props.match.roundWinners.length - 1]
+            : null;
+        const pWon = recordedWinner
+          ? recordedWinner === 'player'
+          : (lastRoundPlayerWonRef.current ?? props.match.currentRound % 2 !== 0);
+        const assistRoundKey = `${roundSessionId}-${props.match.currentRound}-${props.match.roundWinners.length}`;
+        if (
+          props.mode === GameMode.HIDE_AND_SEEK &&
+          lastProcessedAssistRoundKeyRef.current !== assistRoundKey
+        ) {
+          lastProcessedAssistRoundKeyRef.current = assistRoundKey;
+          aiAssistRef.current = computeNextAdaptiveAssist(
+            aiAssistRef.current,
+            pWon,
+            props.match.scorePlayer,
+            props.match.scoreAI,
+          );
+        }
+        if (status === GameStatus.GAME_OVER) {
+          lastMatchWinnerRef.current = determineMatchWinner(
+            props.match.scorePlayer,
+            props.match.scoreAI,
+            props.mode,
+          );
+        }
         if (replayBufferRef.current.length >= 2) {
           roundReplaysRef.current.set(props.match.currentRound, {
             frames: replayBufferRef.current.slice(),
@@ -1037,8 +1069,6 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           (status === GameStatus.PREP && props.match.currentRound === 1)
         ) {
           roundReplaysRef.current.clear();
-          playerRoundWonRef.current.clear();
-          aiAssistRef.current = 0;
         }
         lastRoundPlayerWonRef.current = null;
         visualStateRef.current.roundOutcome = null;
@@ -1055,7 +1085,16 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         lastAutoReplayZoomRef.current = null;
         onReplayActiveChange?.({ phase: 'none', playerWon: false });
       }
-    }, [status, roundSessionId, props.match.currentRound, onReplayActiveChange]);
+    }, [
+      status,
+      roundSessionId,
+      props.match.currentRound,
+      props.match.roundWinners,
+      props.match.scorePlayer,
+      props.match.scoreAI,
+      props.mode,
+      onReplayActiveChange,
+    ]);
 
     // Handle Match Start or Respawn (PREP status — guarded by roundSessionId so pause/resume in PREP doesn't respawn)
     useEffect(() => {
@@ -1065,16 +1104,15 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         lastSpawnedKeyRef.current = spawnKey;
         roundEndedRef.current = false;
 
-        // Hidden difficulty relief: scales with consecutive player losses immediately before this round
-        let lossStreak = 0;
-        for (let r = props.match.currentRound - 1; r >= 1; r--) {
-          if (playerRoundWonRef.current.get(r) === false) lossStreak++;
-          else break;
+        if (props.mode !== GameMode.HIDE_AND_SEEK) {
+          aiAssistRef.current = 0;
+        } else if (props.match.currentRound === 1) {
+          aiAssistRef.current = decayAssistForNewMatch(
+            aiAssistRef.current,
+            lastMatchWinnerRef.current,
+          );
+          lastMatchWinnerRef.current = null;
         }
-        aiAssistRef.current =
-          props.mode === GameMode.HIDE_AND_SEEK && lossStreak > 0
-            ? Math.min(1, 0.45 + 0.25 * (lossStreak - 1))
-            : 0;
 
         if (props.mode === GameMode.HIDE_AND_SEEK) {
           const pQuad = (Math.floor(Math.random() * 4) + 1) as 1 | 2 | 3 | 4;
@@ -2841,6 +2879,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           }
 
           if (chosenExit) {
+            holdDur += aiAssistRef.current * 0.45;
             aiDoorState.phase = 'entering';
             aiDoorState.buildingId = entryDoor.buildingId;
             aiDoorState.door = entryDoor;

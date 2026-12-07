@@ -34,6 +34,8 @@ import {
   BASE_MAX_ROUNDS,
   OVERTIME_ROUNDS_STEP,
   advanceToNextRound,
+  computeNextAdaptiveAssist,
+  decayAssistForNewMatch,
   determineMatchWinner,
   isOvertimeJustTriggered,
   resolveRoundOutcome,
@@ -3951,5 +3953,378 @@ describe('AIController - Map Border Corner Avoidance & Breakout', () => {
     expect(retreatedIntoTip).toBe(false);
     expect(getMapCornerFactor(ai.pos.current.x, ai.pos.current.z, halfSize)).toBeLessThan(0.08);
     expect(minDist).toBeGreaterThan(1.5);
+  });
+});
+
+describe('Adaptive Difficulty - Dynamic Relief & Natural AI Imperfections', () => {
+  it('computes adaptive assist progression on losses, gradual win decay, and rematch carry-over', () => {
+    let assist = 0;
+    assist = computeNextAdaptiveAssist(assist, false, 0, 1);
+    expect(assist).toBeCloseTo(0.55, 5);
+    assist = computeNextAdaptiveAssist(assist, false, 0, 2);
+    expect(assist).toBeCloseTo(0.85, 5);
+    assist = computeNextAdaptiveAssist(assist, false, 0, 3);
+    expect(assist).toBeCloseTo(1.0, 5);
+
+    // Trailing win decays gently (-0.2), tied win (-0.3), leading win (-0.45)
+    assist = computeNextAdaptiveAssist(assist, true, 1, 3);
+    expect(assist).toBeCloseTo(0.8, 5);
+    assist = computeNextAdaptiveAssist(assist, true, 2, 2);
+    expect(assist).toBeCloseTo(0.5, 5);
+    assist = computeNextAdaptiveAssist(assist, true, 3, 2);
+    expect(assist).toBeCloseTo(0.05, 5);
+    assist = computeNextAdaptiveAssist(assist, true, 4, 2);
+    expect(assist).toBe(0);
+
+    // Rematch carry-over
+    expect(decayAssistForNewMatch(0.85, 'ai')).toBeCloseTo(0.7225, 4);
+    expect(decayAssistForNewMatch(0.4, 'ai')).toBeCloseTo(0.5, 4);
+    expect(decayAssistForNewMatch(0.85, 'player')).toBe(0);
+    expect(decayAssistForNewMatch(0.8, null)).toBeCloseTo(0.4, 4);
+  });
+
+  it('applies both visual and audio reaction delays for Seeker and Hider when assist = 0.8 vs instant at assist = 0', () => {
+    const worldSize = 40;
+    const collisionGrid = new SpatialHashGrid(worldSize);
+    const empty = createEmptyGrid(worldSize);
+    const graph = new NavigationGraph({
+      objects: [],
+      collisionGrid,
+      bGrid: empty,
+      wGrid: empty,
+      sGrid: empty,
+      tGrid: empty,
+      ladderZones: [],
+      worldSize,
+    });
+    const playerPos = new THREE.Vector3(0, 0, -8);
+    const playerVel = new THREE.Vector3(0, 0, 0);
+    const dt = 0.1;
+
+    for (const currentRound of [1, 2]) {
+      const aiZero = createTestAIContext(new THREE.Vector3(0, 0, 0));
+      resetAIStateForRound(aiZero, new THREE.Vector3(0, 0, 0), graph);
+      const firstZero = updateAIDecisionAndInput(aiZero, {
+        dt,
+        status: GameStatus.PLAYING,
+        mode: GameMode.HIDE_AND_SEEK,
+        currentRound,
+        worldSize,
+        addDestinationMode: false,
+        playerPos,
+        playerVel,
+        playerNoiseLevel: 14.0,
+        collisionGrid,
+        bGrid: empty,
+        wGrid: empty,
+        ladderZones: [],
+        navGraph: graph,
+        onEmojiChange: () => {},
+        assist: 0,
+      });
+      expect(firstZero.aiHasVisualContact).toBe(true);
+      expect(firstZero.aiHasHeardNoise).toBe(true);
+
+      const aiAssisted = createTestAIContext(new THREE.Vector3(0, 0, 0));
+      resetAIStateForRound(aiAssisted, new THREE.Vector3(0, 0, 0), graph);
+      const sawFrames: boolean[] = [];
+      const heardFrames: boolean[] = [];
+      for (let i = 0; i < 10; i++) {
+        const res = updateAIDecisionAndInput(aiAssisted, {
+          dt,
+          status: GameStatus.PLAYING,
+          mode: GameMode.HIDE_AND_SEEK,
+          currentRound,
+          worldSize,
+          addDestinationMode: false,
+          playerPos,
+          playerVel,
+          playerNoiseLevel: 14.0,
+          collisionGrid,
+          bGrid: empty,
+          wGrid: empty,
+          ladderZones: [],
+          navGraph: graph,
+          onEmojiChange: () => {},
+          assist: 0.8,
+        });
+        sawFrames.push(res.aiHasVisualContact);
+        heardFrames.push(res.aiHasHeardNoise);
+      }
+      // At dt=0.1 and assist=0.8: noise threshold = 0.52s (~step 6), sight threshold = 0.76s (~step 8)
+      expect(heardFrames[0]).toBe(false);
+      expect(heardFrames[3]).toBe(false);
+      expect(heardFrames[6]).toBe(true);
+      expect(sawFrames[0]).toBe(false);
+      expect(sawFrames[5]).toBe(false);
+      expect(sawFrames[9]).toBe(true);
+    }
+  });
+
+  it('disables Seeker predictive interception lead and abandons blind local search earlier when assist = 0.9', () => {
+    const worldSize = 40;
+    const collisionGrid = new SpatialHashGrid(worldSize);
+    collisionGrid.insert({ minX: -2, maxX: 2, minY: 0, maxY: 6.3, minZ: 4, maxZ: 8 });
+    const empty = createEmptyGrid(worldSize);
+    const graph = new NavigationGraph({
+      objects: [],
+      collisionGrid,
+      bGrid: empty,
+      wGrid: empty,
+      sGrid: empty,
+      tGrid: empty,
+      ladderZones: [],
+      worldSize,
+    });
+
+    // 1. Predictive interception lead disabled when assist = 0.9 vs enabled when assist = 0
+    const fastPos = new THREE.Vector3(0, 0, -10);
+    const fastVel = new THREE.Vector3(10, 0, 0);
+
+    const seekerNormal = createTestAIContext(new THREE.Vector3(0, 0, 0));
+    resetAIStateForRound(seekerNormal, new THREE.Vector3(0, 0, 0), graph);
+    updateAIDecisionAndInput(seekerNormal, {
+      dt: 0.1,
+      status: GameStatus.PLAYING,
+      mode: GameMode.HIDE_AND_SEEK,
+      currentRound: 1,
+      worldSize,
+      addDestinationMode: false,
+      playerPos: fastPos,
+      playerVel: fastVel,
+      playerNoiseLevel: 14.0,
+      collisionGrid,
+      bGrid: empty,
+      wGrid: empty,
+      ladderZones: [],
+      navGraph: graph,
+      onEmojiChange: () => {},
+      assist: 0,
+    });
+    expect(seekerNormal.targetPosRef.current.x).toBeGreaterThan(fastPos.x + 1.0);
+
+    const seekerAssisted = createTestAIContext(new THREE.Vector3(0, 0, 0));
+    resetAIStateForRound(seekerAssisted, new THREE.Vector3(0, 0, 0), graph);
+    for (let i = 0; i < 12; i++) {
+      updateAIDecisionAndInput(seekerAssisted, {
+        dt: 0.1,
+        status: GameStatus.PLAYING,
+        mode: GameMode.HIDE_AND_SEEK,
+        currentRound: 1,
+        worldSize,
+        addDestinationMode: false,
+        playerPos: fastPos,
+        playerVel: fastVel,
+        playerNoiseLevel: 14.0,
+        collisionGrid,
+        bGrid: empty,
+        wGrid: empty,
+        ladderZones: [],
+        navGraph: graph,
+        onEmojiChange: () => {},
+        assist: 0.9,
+      });
+    }
+    expect(seekerAssisted.targetPosRef.current.x).toBeCloseTo(fastPos.x, 5);
+
+    // 2. Blind local search gives up sooner at assist = 0.9 (maxSearchTime = 12 - 0.9*5.5 = 7.05s)
+    const behindWallPos = new THREE.Vector3(0, 0, 12);
+    const quietVel = new THREE.Vector3(0, 0, 0);
+    const makeSearcher = () => {
+      const ctx = createTestAIContext(new THREE.Vector3(0, 0, 0));
+      resetAIStateForRound(ctx, new THREE.Vector3(0, 0, 0), graph);
+      ctx.hasLastKnownPlayerPos.current = true;
+      ctx.lastKnownPlayerPos.current.set(0, 0, 12);
+      ctx.searchTimer.current = 7.4;
+      return ctx;
+    };
+    const sNormal = makeSearcher();
+    const sAssist = makeSearcher();
+    updateAIDecisionAndInput(sNormal, {
+      dt: 0.1,
+      status: GameStatus.PLAYING,
+      mode: GameMode.HIDE_AND_SEEK,
+      currentRound: 1,
+      worldSize,
+      addDestinationMode: false,
+      playerPos: behindWallPos,
+      playerVel: quietVel,
+      playerNoiseLevel: 0,
+      collisionGrid,
+      bGrid: empty,
+      wGrid: empty,
+      ladderZones: [],
+      navGraph: graph,
+      onEmojiChange: () => {},
+      assist: 0,
+    });
+    updateAIDecisionAndInput(sAssist, {
+      dt: 0.1,
+      status: GameStatus.PLAYING,
+      mode: GameMode.HIDE_AND_SEEK,
+      currentRound: 1,
+      worldSize,
+      addDestinationMode: false,
+      playerPos: behindWallPos,
+      playerVel: quietVel,
+      playerNoiseLevel: 0,
+      collisionGrid,
+      bGrid: empty,
+      wGrid: empty,
+      ladderZones: [],
+      navGraph: graph,
+      onEmojiChange: () => {},
+      assist: 0.9,
+    });
+    expect(sNormal.hasLastKnownPlayerPos.current).toBe(true);
+    expect(sAssist.hasLastKnownPlayerPos.current).toBe(false);
+  });
+
+  it('produces frequent mistimed landing rolls and periodic sprint breathers at assist = 1.0 vs assist = 0', () => {
+    const worldSize = 60;
+    const collisionGrid = new SpatialHashGrid(worldSize);
+    const empty = createEmptyGrid(worldSize);
+    const graph = new NavigationGraph({
+      objects: [],
+      collisionGrid,
+      bGrid: empty,
+      wGrid: empty,
+      sGrid: empty,
+      tGrid: empty,
+      ladderZones: [],
+      worldSize,
+    });
+
+    // 1. Roll mistiming over 40 airborne events
+    const countRollMisses = (assist: number) => {
+      const ctx = createTestAIContext(new THREE.Vector3(0, 0, 0));
+      resetAIStateForRound(ctx, new THREE.Vector3(0, 0, 0), graph);
+      let misses = 0;
+      for (let i = 0; i < 40; i++) {
+        ctx.isGrounded.current = true;
+        ctx.pos.current.y = 0;
+        ctx.vel.current.y = 0;
+        updateAIDecisionAndInput(ctx, {
+          dt: 1 / 60,
+          status: GameStatus.PLAYING,
+          mode: GameMode.HIDE_AND_SEEK,
+          currentRound: 1,
+          worldSize,
+          addDestinationMode: false,
+          playerPos: new THREE.Vector3(0, 0, 15),
+          playerVel: new THREE.Vector3(),
+          playerNoiseLevel: 14.0,
+          collisionGrid,
+          bGrid: empty,
+          wGrid: empty,
+          ladderZones: [],
+          navGraph: graph,
+          onEmojiChange: () => {},
+          assist,
+        });
+
+        ctx.isGrounded.current = false;
+        ctx.pos.current.y = 5;
+        ctx.vel.current.y = -4;
+        ctx.airTimeHighPoint.current = 8;
+        const airDec = updateAIDecisionAndInput(ctx, {
+          dt: 1 / 60,
+          status: GameStatus.PLAYING,
+          mode: GameMode.HIDE_AND_SEEK,
+          currentRound: 1,
+          worldSize,
+          addDestinationMode: false,
+          playerPos: new THREE.Vector3(0, 0, 15),
+          playerVel: new THREE.Vector3(),
+          playerNoiseLevel: 14.0,
+          collisionGrid,
+          bGrid: empty,
+          wGrid: empty,
+          ladderZones: [],
+          navGraph: graph,
+          onEmojiChange: () => {},
+          assist,
+        });
+        if (!airDec.aiInput.attemptRoll) misses++;
+      }
+      return misses;
+    };
+
+    expect(countRollMisses(0)).toBe(0);
+    const assistedMisses = countRollMisses(1.0);
+    expect(assistedMisses).toBeGreaterThanOrEqual(16);
+    expect(assistedMisses).toBeLessThanOrEqual(38);
+
+    // 2. Periodic sprint breathers during a sustained 5.5s straight open-field chase
+    const runChase = (assist: number) => {
+      const ctx = createTestAIContext(new THREE.Vector3(0, 0, -24));
+      resetAIStateForRound(ctx, new THREE.Vector3(0, 0, -24), graph);
+      const cam = new THREE.PerspectiveCamera();
+      const keys = { current: {} };
+      let walkFramesWithStamina = 0;
+      for (let f = 0; f < 330; f++) {
+        ctx.stamina.current = 90; // Keep stamina ample so only periodic sprint breathers drop run
+        ctx.isExhausted.current = false;
+        const dec = updateAIDecisionAndInput(ctx, {
+          dt: 1 / 60,
+          status: GameStatus.PLAYING,
+          mode: GameMode.HIDE_AND_SEEK,
+          currentRound: 1,
+          worldSize,
+          addDestinationMode: false,
+          playerPos: new THREE.Vector3(0, 0, 20),
+          playerVel: new THREE.Vector3(),
+          playerNoiseLevel: 14.0,
+          collisionGrid,
+          bGrid: empty,
+          wGrid: empty,
+          ladderZones: [],
+          navGraph: graph,
+          onEmojiChange: () => {},
+          assist,
+        });
+        if (f >= 75 && dec.aiInput.moveDir.lengthSq() > 0.1 && !dec.aiInput.run) {
+          walkFramesWithStamina++;
+        }
+        updatePlayerPhysics(
+          1 / 60,
+          ctx.pos.current,
+          ctx.vel.current,
+          ctx.isGrounded,
+          ctx.isCharging,
+          ctx.landingAnimTimer,
+          ctx.jumpDelayTimer,
+          ctx.airTimeHighPoint,
+          ctx.stamina,
+          ctx.stunTimer,
+          ctx.stunTimer.current > 0,
+          keys,
+          ctx.lastDir,
+          ctx.jumpPressedPrev,
+          1.0,
+          collisionGrid,
+          empty,
+          empty,
+          worldSize,
+          dec.aiCanMove,
+          ctx.rollTimer,
+          ctx.jumpBufferTimer,
+          ctx.isRolling,
+          ctx.stumbleTimer,
+          ctx.stumbleVelocity,
+          cam,
+          ctx.lastFallDist,
+          -1,
+          0,
+          [],
+          dec.aiInput,
+          ctx.ladderState,
+        );
+      }
+      return walkFramesWithStamina;
+    };
+
+    expect(runChase(0)).toBe(0);
+    expect(runChase(1.0)).toBeGreaterThan(15);
   });
 });

@@ -168,10 +168,15 @@ interface AIHumanState {
   committedFlagId: string | null;
   gazeTarget: THREE.Vector3;
   sightTimer: number;
+  noiseTimer: number;
   rollDecided: boolean;
   rollMiss: boolean;
   ledgeWait: number;
   ledgeWaitTarget: number;
+  jumpBotch: 'none' | 'late' | 'short';
+  landingJogTimer: number;
+  sprintLapseCooldown: number;
+  sprintLapseTimer: number;
   ladderRetreatZoneIndex: number;
   retreatAvoidIds: string[];
   retreatAvoidTimer: number;
@@ -234,10 +239,15 @@ function getHumanState(ai: AIContext): AIHumanState {
       committedFlagId: null,
       gazeTarget: new THREE.Vector3(),
       sightTimer: 0,
+      noiseTimer: 0,
       rollDecided: false,
       rollMiss: false,
       ledgeWait: 0,
       ledgeWaitTarget: 0,
+      jumpBotch: 'none',
+      landingJogTimer: 0,
+      sprintLapseCooldown: 0,
+      sprintLapseTimer: 0,
       ladderRetreatZoneIndex: -1,
       retreatAvoidIds: [],
       retreatAvoidTimer: 0,
@@ -248,7 +258,7 @@ function getHumanState(ai: AIContext): AIHumanState {
 }
 
 /**
- * Delays acknowledging a fresh sighting by up to ~0.5s scaled by `assist` (0 = instant).
+ * Delays acknowledging a fresh sighting by up to ~0.95s scaled by `assist` (0 = instant).
  * Once acknowledged, contact is kept until the target is lost, so it just looks like a slow reflex.
  */
 function applyReactionDelay(
@@ -263,9 +273,30 @@ function applyReactionDelay(
   }
   if (rawContact) {
     human.sightTimer += dt;
-    return human.sightTimer >= assist * 0.5;
+    return human.sightTimer >= assist * 0.95;
   }
   human.sightTimer = Math.max(0, human.sightTimer - dt * 2);
+  return false;
+}
+
+/**
+ * Delays reacting to footsteps/splashes by up to ~0.65s scaled by `assist` (0 = instant).
+ */
+function applyNoiseReactionDelay(
+  human: AIHumanState,
+  rawHeard: boolean,
+  dt: number,
+  assist: number,
+): boolean {
+  if (assist <= 0) {
+    human.noiseTimer = 0;
+    return rawHeard;
+  }
+  if (rawHeard) {
+    human.noiseTimer += dt;
+    return human.noiseTimer >= assist * 0.65;
+  }
+  human.noiseTimer = Math.max(0, human.noiseTimer - dt * 2);
   return false;
 }
 
@@ -896,6 +927,17 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
     ai.lateralDetourTimer.current = Math.max(0, ai.lateralDetourTimer.current - dt);
   }
 
+  const clampedAssist = Math.max(0, Math.min(1, assist));
+  if (human.landingJogTimer > 0) {
+    human.landingJogTimer = Math.max(0, human.landingJogTimer - dt);
+  }
+  if (human.sprintLapseTimer > 0) {
+    human.sprintLapseTimer = Math.max(0, human.sprintLapseTimer - dt);
+  }
+  const effectiveVisionDist = clampedAssist > 0 ? 40.0 - clampedAssist * 14.0 : 40.0;
+  const effectiveNoiseLevel =
+    clampedAssist > 0 ? playerNoiseLevel * (1 - clampedAssist * 0.35) : playerNoiseLevel;
+
   let isWaitingForStamina = false;
   let isScanningLookAround = false;
   let playerMovingTowardsAi = false;
@@ -920,19 +962,22 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
       scratchHead.set(playerPos.x, playerPos.y + 1.4, playerPos.z);
       scratchTorso.set(playerPos.x, playerPos.y + 0.7, playerPos.z);
 
-      const aiWheatRevealDist = getWheatRevealDistance(
+      const rawWheatRevealDist = getWheatRevealDistance(
         ai.smoothedMoveSpeed.current,
         Boolean(ai.visualStateRef.current.isRunning),
         ai.isRolling.current,
       );
+      const aiWheatRevealDist =
+        clampedAssist > 0 ? rawWheatRevealDist * (1 - clampedAssist * 0.25) : rawWheatRevealDist;
       aiHasVisualContact =
-        distToPlayer < 40.0 &&
+        distToPlayer < effectiveVisionDist &&
         !(playerHiddenInWheat && distToPlayer > aiWheatRevealDist) &&
         (checkLineOfSight(scratchEyeA, scratchHead, collisionGrid) ||
           checkLineOfSight(scratchEyeA, scratchTorso, collisionGrid));
 
-      aiHasVisualContact = applyReactionDelay(human, aiHasVisualContact, dt, assist);
-      aiHasHeardNoise = playerNoiseLevel > 0 && distToPlayer <= playerNoiseLevel;
+      aiHasVisualContact = applyReactionDelay(human, aiHasVisualContact, dt, clampedAssist);
+      const rawSeekerHeard = effectiveNoiseLevel > 0 && distToPlayer <= effectiveNoiseLevel;
+      aiHasHeardNoise = applyNoiseReactionDelay(human, rawSeekerHeard, dt, clampedAssist);
       if (aiHasHeardNoise) {
         ai.heardEmojiTimer.current = 1.8;
       }
@@ -960,21 +1005,24 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
         ai.avoidNodeIds.current.clear();
         ai.routeRepeatCount.current = 0;
 
-        // Predictive interception in open ground when player is moving fast (direct aim within 3.2m)
+        // Predictive interception in open ground when player is moving fast (reduced/disabled under assist)
         targetPos.copy(playerPos);
         const speedSq = playerVel.x * playerVel.x + playerVel.z * playerVel.z;
         if (distToPlayer > 3.5 && distToPlayer < 26.0 && speedSq > 4.0) {
-          const leadTime = Math.min(0.45, distToPlayer / 30.0);
-          scratchProjected.set(
-            playerPos.x + playerVel.x * leadTime,
-            playerPos.y,
-            playerPos.z + playerVel.z * leadTime,
-          );
-          if (
-            navGraph.isDirectWalkable(playerPos, scratchProjected, collisionGrid) &&
-            navGraph.isDirectWalkable(ai.pos.current, scratchProjected, collisionGrid)
-          ) {
-            targetPos.copy(scratchProjected);
+          const leadTime =
+            Math.min(0.45, distToPlayer / 30.0) * Math.max(0, 1 - clampedAssist * 1.35);
+          if (leadTime > 0.02) {
+            scratchProjected.set(
+              playerPos.x + playerVel.x * leadTime,
+              playerPos.y,
+              playerPos.z + playerVel.z * leadTime,
+            );
+            if (
+              navGraph.isDirectWalkable(playerPos, scratchProjected, collisionGrid) &&
+              navGraph.isDirectWalkable(ai.pos.current, scratchProjected, collisionGrid)
+            ) {
+              targetPos.copy(scratchProjected);
+            }
           }
         }
 
@@ -1054,7 +1102,8 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
           const distToLast = ai.pos.current.distanceTo(ai.lastKnownPlayerPos.current);
           let activeSpot = activeSearchSpots.get(ai) ?? null;
 
-          if (ai.searchTimer.current > 12.0) {
+          const maxSearchTime = 12.0 - clampedAssist * 5.5;
+          if (ai.searchTimer.current > maxSearchTime) {
             ai.hasLastKnownPlayerPos.current = false;
             ai.searchTimer.current = 0;
             ai.localSearchCount.current = 0;
@@ -1072,12 +1121,13 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
                 ai.localSearchCount.current++;
                 activeSpot = null;
                 activeSearchSpots.delete(ai);
-                triggerLookAroundScan(0.55 + Math.random() * 0.25);
+                triggerLookAroundScan(0.55 + clampedAssist * 0.45 + Math.random() * 0.25);
               }
             }
 
             if (!activeSpot) {
-              if (ai.localSearchCount.current < 3) {
+              const maxLocalChecks = clampedAssist >= 0.85 ? 1 : clampedAssist >= 0.5 ? 2 : 3;
+              if (ai.localSearchCount.current < maxLocalChecks) {
                 const searchSpots = navGraph.findNearbySearchSpots(
                   ai.lastKnownPlayerPos.current,
                   3.0,
@@ -1137,7 +1187,7 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
 
           if (needsNewPatrolTarget) {
             if (arrivedAtPatrol) {
-              triggerLookAroundScan(0.6 + Math.random() * 0.3);
+              triggerLookAroundScan(0.6 + clampedAssist * 0.45 + Math.random() * 0.3);
             }
             ai.wanderTargetTimer.current = 0;
             const patrol = navGraph.findReachablePatrolTarget(
@@ -1226,7 +1276,7 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
         );
 
         let rawVisualLOS = false;
-        if (distToPlayer < 40.0) {
+        if (distToPlayer < effectiveVisionDist) {
           scratchEyeA.set(playerPos.x, playerPos.y + 1.4, playerPos.z);
           scratchEyeB.set(ai.pos.current.x, ai.pos.current.y + 1.4, ai.pos.current.z);
           // Eye-to-eye LOS is symmetric — test it once instead of twice
@@ -1251,7 +1301,7 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
           if (spottedInWheat) {
             aiHasVisualContact = true;
             human.wheatSpotReactionTimer += dt;
-            if (human.wheatSpotReactionTimer < 0.35 && distToPlayer > 3.2) {
+            if (human.wheatSpotReactionTimer < 0.35 + clampedAssist * 0.55 && distToPlayer > 3.2) {
               holdingWheatSpotReaction = true;
               isHiderHoldingWheatBeat = true;
             }
@@ -1264,17 +1314,20 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
           human.wheatSpotReactionTimer = 0;
         }
 
-        aiHasVisualContact = applyReactionDelay(human, aiHasVisualContact, dt, assist);
-        aiHasHeardNoise = playerNoiseLevel > 0 && distToPlayer <= playerNoiseLevel;
+        aiHasVisualContact = applyReactionDelay(human, aiHasVisualContact, dt, clampedAssist);
+        const rawHiderHeard = effectiveNoiseLevel > 0 && distToPlayer <= effectiveNoiseLevel;
+        aiHasHeardNoise = applyNoiseReactionDelay(human, rawHiderHeard, dt, clampedAssist);
         if (aiHasHeardNoise) {
           ai.heardEmojiTimer.current = 1.8;
         }
 
         scratchProjected.copy(playerPos).addScaledVector(playerVel, 1.5);
         const projectedDistToAi = ai.pos.current.distanceTo(scratchProjected);
+        const proximitySenseDist = Math.max(4.5, 9.0 - clampedAssist * 4.5);
         playerMovingTowardsAi =
           (!aiHiddenInWheatNow || aiHasVisualContact || distToPlayer < 3.4) &&
-          (aiHasHeardNoise || (status === GameStatus.PLAYING && distToPlayer < 9.0)) &&
+          (aiHasHeardNoise ||
+            (status === GameStatus.PLAYING && distToPlayer < proximitySenseDist)) &&
           (distToPlayer < 4.0 ||
             (playerVel.length() > 0.4 && projectedDistToAi < distToPlayer - 0.35));
 
@@ -1361,10 +1414,10 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
             targetInMapCorner ||
             distSeekerToCurrentSpot < distToPlayer + 2.0);
         const fleeCooldown = immediateThreatReplan
-          ? 0.15
+          ? 0.15 + clampedAssist * 0.45
           : aiHasVisualContact && distToPlayer < 12.0
-            ? 0.75
-            : 1.8;
+            ? 0.75 + clampedAssist * 0.7
+            : 1.8 + clampedAssist * 0.6;
         const shouldFleeFromPlayer =
           !isHiderMidClimb && inActiveThreat && ai.fleeTimer.current >= fleeCooldown;
 
@@ -1465,7 +1518,8 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
               const dxF = f.x - scratchEyeA.x;
               const dyF = f.y + 1.2 - scratchEyeA.y;
               const dzF = f.z - scratchEyeA.z;
-              if (dxF * dxF + dyF * dyF + dzF * dzF > 1600.0) continue; // 40m max vision range
+              const maxFlagDist = 40.0 - clampedAssist * 18.0;
+              if (dxF * dxF + dyF * dyF + dzF * dzF > maxFlagDist * maxFlagDist) continue;
               if (
                 collisionGrid.hasLineOfSight3D(
                   scratchEyeA.x,
@@ -1500,7 +1554,7 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
               const dzF = f.z - ai.pos.current.z;
               const distAi = Math.hypot(dxF, dzF);
               const distSeeker = Math.hypot(f.x - playerPos.x, f.z - playerPos.z);
-              if (distToPlayer < 16.0 && distAi > 4.5 && toSeekerLen > 0.1) {
+              if (distToPlayer < 16.0 + clampedAssist * 8.0 && distAi > 4.5 && toSeekerLen > 0.1) {
                 const dotToSeeker =
                   (dxF / distAi) * (toSeekerX / toSeekerLen) +
                   (dzF / distAi) * (toSeekerZ / toSeekerLen);
@@ -2837,8 +2891,12 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
           !isAiInOrOnWater &&
           distToPlayer < 16.0;
 
-        const restLowCutoff = isUrgent ? 12.0 : 35.0;
-        const restResumeCutoff = isUrgent ? 32.0 : 68.0;
+        const restLowCutoff = isUrgent
+          ? clampedAssist > 0
+            ? Math.max(0, 12.0 * (1 - clampedAssist))
+            : 12.0
+          : 35.0;
+        const restResumeCutoff = isUrgent ? 32.0 + clampedAssist * 18.0 : 68.0;
         if (ai.stamina.current <= restLowCutoff) {
           human.isRestingSprint = true;
         } else if (ai.stamina.current >= restResumeCutoff) {
@@ -3516,7 +3574,18 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
                 const isMovingForward = reusableAiInput.moveDir.lengthSq() > 0.1;
                 if (isAtLedgeOrWater && isMovingForward) {
                   if (human.ledgeWait <= 0) {
-                    human.ledgeWaitTarget = assist > 0 ? Math.random() * assist * 0.16 : 0;
+                    if (clampedAssist > 0 && Math.random() < clampedAssist * 0.45) {
+                      if (Math.random() < 0.5) {
+                        human.jumpBotch = 'late';
+                        human.ledgeWaitTarget = 0.16 + Math.random() * 0.12;
+                      } else {
+                        human.jumpBotch = 'short';
+                        human.ledgeWaitTarget = 0;
+                      }
+                    } else {
+                      human.jumpBotch = 'none';
+                      human.ledgeWaitTarget = 0;
+                    }
                   }
                   human.ledgeWait += dt;
                   if (human.ledgeWait >= human.ledgeWaitTarget) {
@@ -3524,15 +3593,22 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
                   }
                 } else {
                   human.ledgeWait = 0;
+                  human.jumpBotch = 'none';
                 }
               }
             } else {
               // Airborne across gap: hold jump while rising so variable-jump gravity stays 1x,
-              // and trigger Coyote jump if just stepped off the ledge
+              // and trigger Coyote jump if just stepped off the ledge (unless the jump was mistimed)
               reusableAiInput.run = true;
               reusableAiInput.climb = ai.stamina.current > 0;
-              reusableAiInput.jump =
-                ai.vel.current.y > 0 || (ai.vel.current.y > -4.0 && !ai.jumpPressedPrev.current);
+              if (human.jumpBotch === 'late') {
+                reusableAiInput.jump = ai.vel.current.y > 0;
+              } else if (human.jumpBotch === 'short') {
+                reusableAiInput.jump = ai.vel.current.y > 10.5;
+              } else {
+                reusableAiInput.jump =
+                  ai.vel.current.y > 0 || (ai.vel.current.y > -4.0 && !ai.jumpPressedPrev.current);
+              }
               reusableAiInput.attemptRoll = true;
               reusableAiInput.moveDir.copy(scratchDir);
             }
@@ -3635,24 +3711,33 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
               Math.cos(desiredAngle - currentAngle),
             );
             const absDiff = Math.abs(angleDiff);
-            if (isUrgent && absDiff > 1.75) {
+            if (isUrgent && absDiff > 1.75 && clampedAssist < 0.4) {
               // Real thumbstick reversal (>100°): cut directly across stick center so Hider never arcs forward toward Seeker
               human.smoothedMoveDir.copy(reusableAiInput.moveDir).normalize();
               reusableAiInput.moveDir.copy(human.smoothedMoveDir);
             } else {
-              const turnRate =
+              const baseTurnRate =
                 isTightCorridor || (activeNode.isCorner && absDiff > 0.65)
                   ? 18.5
                   : isUrgent
                     ? 16.0
                     : 11.0;
+              const turnRate =
+                clampedAssist > 0
+                  ? Math.max(6.5, baseTurnRate * (1 - clampedAssist * 0.45))
+                  : baseTurnRate;
               const maxStep = turnRate * dt;
               const nextAngle = currentAngle + THREE.MathUtils.clamp(angleDiff, -maxStep, maxStep);
               human.smoothedMoveDir.set(Math.sin(nextAngle), 0, Math.cos(nextAngle));
 
+              const minCornerEase = clampedAssist > 0 ? 0.74 - clampedAssist * 0.14 : 0.74;
               const cornerEase =
                 absDiff > 0.45
-                  ? THREE.MathUtils.clamp(1.0 - (absDiff - 0.45) * 0.26, 0.74, 1.0)
+                  ? THREE.MathUtils.clamp(
+                      1.0 - (absDiff - 0.45) * (0.26 + clampedAssist * 0.12),
+                      minCornerEase,
+                      1.0,
+                    )
                   : 1.0;
               const isFinalWalkNode =
                 ai.pathIndex.current === ai.path.current.length - 1 &&
@@ -3822,16 +3907,53 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
     reusableAiInput.attemptRoll = true;
   }
 
-  // Dynamic assist: decide once per airborne event whether the roll is mistimed
+  const isAiOnLadder =
+    ai.ladderState.current.isClimbing ||
+    ai.ladderState.current.isLadderMounting ||
+    ai.ladderState.current.isLadderHanging ||
+    ai.ladderState.current.isLadderSliding;
+
+  // Dynamic assist: decide once per airborne event whether the roll is mistimed,
+  // briefly hesitate to jog after an unrolled heavy landing, and take periodic sprint breathers
   if (ai.isGrounded.current) {
+    if (
+      human.rollDecided &&
+      human.rollMiss &&
+      ai.lastFallDist.current >= 3.0 &&
+      clampedAssist > 0
+    ) {
+      human.landingJogTimer = 0.25 + clampedAssist * 0.35;
+    }
     human.rollDecided = false;
     human.rollMiss = false;
+    if (human.ledgeWait <= 0) {
+      human.jumpBotch = 'none';
+    }
   } else if (!human.rollDecided) {
     human.rollDecided = true;
-    human.rollMiss = assist > 0 && Math.random() < assist * 0.4;
+    human.rollMiss = clampedAssist > 0 && Math.random() < clampedAssist * 0.72;
   }
   if (human.rollMiss) {
     reusableAiInput.attemptRoll = false;
+  }
+
+  if (human.landingJogTimer > 0 && ai.isGrounded.current && !reusableAiInput.jump) {
+    reusableAiInput.run = false;
+  } else if (clampedAssist > 0 && ai.isGrounded.current && !isAiOnLadder) {
+    if (human.sprintLapseTimer > 0 && !reusableAiInput.jump) {
+      reusableAiInput.run = false;
+    } else if (reusableAiInput.run && !reusableAiInput.jump) {
+      if (human.sprintLapseCooldown <= 0) {
+        human.sprintLapseCooldown = 3.6 - clampedAssist * 1.4 + Math.random() * 1.4;
+      } else {
+        human.sprintLapseCooldown -= dt;
+        if (human.sprintLapseCooldown <= 0) {
+          human.sprintLapseTimer = 0.45 + clampedAssist * 0.55 + Math.random() * 0.25;
+          human.sprintLapseCooldown = 3.6 - clampedAssist * 1.4 + Math.random() * 1.4;
+          reusableAiInput.run = false;
+        }
+      }
+    }
   }
 
   return {
