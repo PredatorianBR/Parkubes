@@ -12,14 +12,14 @@ export const WATER_RING_DRAG = 2.4;
 export const WATER_DROPLET_MIN_Y = WATER_SURFACE_Y + 0.02;
 
 export const WATER_SPLASH_DROPLET_COLORS = [
-  '#ffffff',
-  '#f0f9ff',
   '#e0f2fe',
   '#bae6fd',
-  '#e0f2fe',
+  '#93c5fd',
+  '#bae6fd',
+  '#f0f9ff',
 ] as const;
 
-export const WATER_SPLASH_RING_COLORS = ['#ffffff', '#f0f9ff', '#e0f2fe'] as const;
+export const WATER_SPLASH_RING_COLORS = ['#e0f2fe', '#bae6fd', '#f0f9ff'] as const;
 
 export type WaterSplashParticleKind = 'waterDroplet' | 'waterRing';
 
@@ -49,10 +49,10 @@ export function computeWaterRingScale(
   out: THREE.Vector3,
 ): THREE.Vector3 {
   const lifeRatio = maxLife > 0 ? Math.max(0, Math.min(1, life / maxLife)) : 0;
-  const grow = 0.75 + (1 - lifeRatio) * 0.65;
-  const fade = Math.min(1.0, lifeRatio * 2.2);
+  const grow = 0.7 + (1 - lifeRatio) * 0.45;
+  const fade = Math.min(1.0, lifeRatio * 1.8);
   const s = baseScale * grow * fade;
-  out.set(s * 1.55, Math.max(0.06, s * 0.32), s * 1.55);
+  out.set(s * 1.15, Math.max(0.05, s * 0.25), s * 1.15);
   return out;
 }
 

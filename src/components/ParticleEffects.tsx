@@ -305,52 +305,32 @@ export const ParticleEffects: React.FC<{
           );
         } else if (justLanded && fallDistance > 1.5) {
           if (isWaterSurface) {
-            if (fallDistance > 2.2) {
-              const extraDrops = Math.min(26, 12 + Math.floor((fallDistance - 2.0) * 2.5));
-              const plungeBoost = Math.min(3.5, (fallDistance - 2.0) * 0.45);
+            if (fallDistance > 5.5) {
+              const extraDrops = Math.min(12, 6 + Math.floor((fallDistance - 5.0) * 1.2));
+              const plungeBoost = Math.min(1.6, (fallDistance - 5.0) * 0.2);
               for (let i = 0; i < extraDrops; i++) {
                 const angle = Math.random() * Math.PI * 2;
-                const radius = 0.2 + Math.random() * 0.7;
+                const radius = 0.15 + Math.random() * 0.45;
                 const cosA = Math.cos(angle);
                 const sinA = Math.sin(angle);
-                const radialSpeed = 1.8 + Math.random() * 2.7;
+                const radialSpeed = 1.1 + Math.random() * 1.6;
                 scratchSpawnPos.set(
                   playerPos.x + cosA * radius,
-                  WATER_SPLASH_DROPLET_BASE_Y + Math.random() * 0.35,
+                  WATER_SPLASH_DROPLET_BASE_Y + Math.random() * 0.25,
                   playerPos.z + sinA * radius,
                 );
                 scratchVel.set(
                   cosA * radialSpeed,
-                  4.6 + Math.random() * 3.8 + plungeBoost,
+                  3.0 + Math.random() * 2.0 + plungeBoost,
                   sinA * radialSpeed,
                 );
                 spawnParticle(
                   scratchSpawnPos,
                   scratchVel,
                   WATER_SPLASH_DROPLET_COLORS[i % WATER_SPLASH_DROPLET_COLORS.length],
-                  0.28 + Math.random() * 0.22,
-                  0.6 + Math.random() * 0.3,
-                  'waterDroplet',
-                  angle,
-                );
-              }
-              for (let i = 0; i < 12; i++) {
-                const angle = (i / 12) * Math.PI * 2 + (Math.random() - 0.5) * 0.15;
-                scratchDir.set(Math.cos(angle), 0, Math.sin(angle));
-                scratchSpawnPos.set(
-                  playerPos.x + scratchDir.x * 0.3,
-                  WATER_SPLASH_RING_Y,
-                  playerPos.z + scratchDir.z * 0.3,
-                );
-                const speed = 3.2 + Math.random() * 2.2;
-                scratchVel.set(scratchDir.x * speed, 0, scratchDir.z * speed);
-                spawnParticle(
-                  scratchSpawnPos,
-                  scratchVel,
-                  WATER_SPLASH_RING_COLORS[i % WATER_SPLASH_RING_COLORS.length],
-                  0.34 + Math.random() * 0.16,
+                  0.17 + Math.random() * 0.11,
                   0.45 + Math.random() * 0.2,
-                  'waterRing',
+                  'waterDroplet',
                   angle,
                 );
               }
@@ -398,58 +378,58 @@ export const ParticleEffects: React.FC<{
           const dropHeight =
             peakAirYRef.current !== null ? Math.max(0, peakAirYRef.current - WATER_SURFACE_Y) : 0;
           const impact = computeWaterSplashImpactFactor(dropHeight, downwardSpeed);
-          const dropCount = 28 + Math.round(impact * 16);
-          const centralThreshold = Math.ceil(dropCount * 0.35);
+          const dropCount = 14 + Math.round(impact * 8);
+          const centralThreshold = Math.ceil(dropCount * 0.3);
 
           for (let i = 0; i < dropCount; i++) {
             const isCentral = i < centralThreshold;
             const angle = Math.random() * Math.PI * 2;
-            const radius = isCentral ? 0.15 + Math.random() * 0.35 : 0.3 + Math.random() * 0.65;
+            const radius = isCentral ? 0.12 + Math.random() * 0.25 : 0.25 + Math.random() * 0.48;
             const cosA = Math.cos(angle);
             const sinA = Math.sin(angle);
             scratchSpawnPos.set(
               playerPos.x + cosA * radius,
-              WATER_SPLASH_DROPLET_BASE_Y + Math.random() * 0.35,
+              WATER_SPLASH_DROPLET_BASE_Y + Math.random() * 0.2,
               playerPos.z + sinA * radius,
             );
             const radialSpeed =
-              (isCentral ? 0.8 + Math.random() * 1.6 : 1.6 + Math.random() * 3.2) *
-              (0.85 + impact * 0.45);
+              (isCentral ? 0.6 + Math.random() * 1.1 : 1.1 + Math.random() * 2.0) *
+              (0.85 + impact * 0.3);
             const upSpeed =
-              4.2 +
-              Math.random() * 3.6 +
-              impact * (2.0 + Math.random() * 2.2) +
-              (isCentral ? 1.4 : 0);
+              2.6 +
+              Math.random() * 1.8 +
+              impact * (1.2 + Math.random() * 1.1) +
+              (isCentral ? 0.5 : 0);
             scratchVel.set(cosA * radialSpeed, upSpeed, sinA * radialSpeed);
             spawnParticle(
               scratchSpawnPos,
               scratchVel,
               WATER_SPLASH_DROPLET_COLORS[i % WATER_SPLASH_DROPLET_COLORS.length],
-              0.26 + Math.random() * 0.22 + impact * 0.08,
-              0.65 + Math.random() * 0.3,
+              0.16 + Math.random() * 0.12 + impact * 0.04,
+              0.45 + Math.random() * 0.2,
               'waterDroplet',
               angle,
             );
           }
 
-          const ringCount = 22 + Math.round(impact * 8);
+          const ringCount = 12 + Math.round(impact * 4);
           for (let i = 0; i < ringCount; i++) {
             const angle = (i / ringCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.14;
-            const radius = 0.35 + Math.random() * 0.25;
+            const radius = 0.28 + Math.random() * 0.18;
             scratchDir.set(Math.cos(angle), 0, Math.sin(angle));
             scratchSpawnPos.set(
               playerPos.x + scratchDir.x * radius,
               WATER_SPLASH_RING_Y,
               playerPos.z + scratchDir.z * radius,
             );
-            const speed = (4.2 + Math.random() * 2.4) * (0.85 + impact * 0.4);
+            const speed = (2.6 + Math.random() * 1.3) * (0.85 + impact * 0.3);
             scratchVel.set(scratchDir.x * speed, 0, scratchDir.z * speed);
             spawnParticle(
               scratchSpawnPos,
               scratchVel,
               WATER_SPLASH_RING_COLORS[i % WATER_SPLASH_RING_COLORS.length],
-              0.34 + Math.random() * 0.18 + impact * 0.06,
-              0.55 + Math.random() * 0.25,
+              0.2 + Math.random() * 0.1 + impact * 0.04,
+              0.38 + Math.random() * 0.16,
               'waterRing',
               angle,
             );
@@ -459,45 +439,45 @@ export const ParticleEffects: React.FC<{
         if (wasInWater.current && !isInWater) {
           wetTimer.current = 3.0;
 
-          for (let i = 0; i < 22; i++) {
+          for (let i = 0; i < 10; i++) {
             const angle = Math.random() * Math.PI * 2;
-            const radius = 0.15 + Math.random() * 0.55;
+            const radius = 0.15 + Math.random() * 0.4;
             const cosA = Math.cos(angle);
             const sinA = Math.sin(angle);
             scratchSpawnPos.set(
               playerPos.x + cosA * radius,
-              WATER_SPLASH_DROPLET_BASE_Y + 0.05 + Math.random() * 0.25,
+              WATER_SPLASH_DROPLET_BASE_Y + Math.random() * 0.2,
               playerPos.z + sinA * radius,
             );
-            const radialSpeed = 1.4 + Math.random() * 2.4;
-            scratchVel.set(cosA * radialSpeed, 3.6 + Math.random() * 4.2, sinA * radialSpeed);
+            const radialSpeed = 1.0 + Math.random() * 1.5;
+            scratchVel.set(cosA * radialSpeed, 2.4 + Math.random() * 2.2, sinA * radialSpeed);
             spawnParticle(
               scratchSpawnPos,
               scratchVel,
               WATER_SPLASH_DROPLET_COLORS[i % WATER_SPLASH_DROPLET_COLORS.length],
-              0.24 + Math.random() * 0.22,
-              0.55 + Math.random() * 0.25,
+              0.15 + Math.random() * 0.12,
+              0.4 + Math.random() * 0.18,
               'waterDroplet',
               angle,
             );
           }
 
-          for (let i = 0; i < 18; i++) {
-            const angle = (i / 18) * Math.PI * 2 + (Math.random() - 0.5) * 0.15;
+          for (let i = 0; i < 10; i++) {
+            const angle = (i / 10) * Math.PI * 2 + (Math.random() - 0.5) * 0.15;
             scratchDir.set(Math.cos(angle), 0, Math.sin(angle));
             scratchSpawnPos.set(
-              playerPos.x + scratchDir.x * 0.25,
+              playerPos.x + scratchDir.x * 0.22,
               WATER_SPLASH_RING_Y,
-              playerPos.z + scratchDir.z * 0.25,
+              playerPos.z + scratchDir.z * 0.22,
             );
-            const speed = 3.2 + Math.random() * 2.0;
+            const speed = 2.0 + Math.random() * 1.1;
             scratchVel.set(scratchDir.x * speed, 0, scratchDir.z * speed);
             spawnParticle(
               scratchSpawnPos,
               scratchVel,
               WATER_SPLASH_RING_COLORS[i % WATER_SPLASH_RING_COLORS.length],
-              0.3 + Math.random() * 0.14,
-              0.45 + Math.random() * 0.2,
+              0.18 + Math.random() * 0.09,
+              0.32 + Math.random() * 0.14,
               'waterRing',
               angle,
             );
@@ -531,65 +511,65 @@ export const ParticleEffects: React.FC<{
               .addScaledVector(scratchRight, -side * 0.4);
             scratchLegPos.y = WATER_SPLASH_SWIM_Y;
 
-            for (let i = 0; i < 5; i++) {
+            for (let i = 0; i < 3; i++) {
               scratchSpawnPos.set(
-                scratchArmPos.x + (Math.random() - 0.5) * 0.35,
-                WATER_SPLASH_SWIM_Y + Math.random() * 0.1,
-                scratchArmPos.z + (Math.random() - 0.5) * 0.35,
+                scratchArmPos.x + (Math.random() - 0.5) * 0.3,
+                WATER_SPLASH_SWIM_Y + Math.random() * 0.08,
+                scratchArmPos.z + (Math.random() - 0.5) * 0.3,
               );
               scratchVel.set(
-                (Math.random() - 0.5) * 1.8,
-                2.4 + Math.random() * 2.2,
-                (Math.random() - 0.5) * 1.8,
+                (Math.random() - 0.5) * 1.3,
+                1.6 + Math.random() * 1.4,
+                (Math.random() - 0.5) * 1.3,
               );
               spawnParticle(
                 scratchSpawnPos,
                 scratchVel,
                 WATER_SPLASH_DROPLET_COLORS[i % WATER_SPLASH_DROPLET_COLORS.length],
-                0.22 + Math.random() * 0.18,
-                0.48 + Math.random() * 0.24,
+                0.14 + Math.random() * 0.1,
+                0.34 + Math.random() * 0.16,
                 'waterDroplet',
               );
             }
 
-            for (let i = 0; i < 3; i++) {
+            for (let i = 0; i < 2; i++) {
               const angle = Math.random() * Math.PI * 2;
               scratchDir.set(Math.cos(angle), 0, Math.sin(angle));
               scratchSpawnPos.set(
-                scratchArmPos.x + scratchDir.x * 0.2,
+                scratchArmPos.x + scratchDir.x * 0.18,
                 WATER_SPLASH_RING_Y,
-                scratchArmPos.z + scratchDir.z * 0.2,
+                scratchArmPos.z + scratchDir.z * 0.18,
               );
-              const speed = 1.8 + Math.random() * 1.0;
+              const speed = 1.2 + Math.random() * 0.7;
               scratchVel.set(scratchDir.x * speed, 0, scratchDir.z * speed);
               spawnParticle(
                 scratchSpawnPos,
                 scratchVel,
                 WATER_SPLASH_RING_COLORS[i % WATER_SPLASH_RING_COLORS.length],
-                0.24 + Math.random() * 0.1,
-                0.35 + Math.random() * 0.15,
+                0.16 + Math.random() * 0.07,
+                0.28 + Math.random() * 0.12,
                 'waterRing',
                 angle,
               );
             }
 
-            for (let i = 0; i < 4; i++) {
+            for (let i = 0; i < 2; i++) {
               scratchSpawnPos.set(
-                scratchLegPos.x + (Math.random() - 0.5) * 0.35,
-                WATER_SPLASH_SWIM_Y + Math.random() * 0.08,
-                scratchLegPos.z + (Math.random() - 0.5) * 0.35,
+                scratchLegPos.x + (Math.random() - 0.5) * 0.3,
+                WATER_SPLASH_SWIM_Y + Math.random() * 0.06,
+                scratchLegPos.z + (Math.random() - 0.5) * 0.3,
               );
               scratchVel.set(
-                (Math.random() - 0.5) * 1.4,
-                1.8 + Math.random() * 1.6,
-                (Math.random() - 0.5) * 1.4,
+                (Math.random() - 0.5) * 1.0,
+                1.2 + Math.random() * 1.1,
+                (Math.random() - 0.5) * 1.0,
               );
               spawnParticle(
                 scratchSpawnPos,
                 scratchVel,
                 WATER_SPLASH_DROPLET_COLORS[(i + 1) % WATER_SPLASH_DROPLET_COLORS.length],
-                0.18 + Math.random() * 0.14,
-                0.4 + Math.random() * 0.22,
+                0.12 + Math.random() * 0.09,
+                0.3 + Math.random() * 0.14,
                 'waterDroplet',
               );
             }
@@ -676,7 +656,7 @@ export const ParticleEffects: React.FC<{
           } else {
             const lifeRatio = p.maxLife > 0 ? Math.max(0, p.life / p.maxLife) : 0;
             const s = p.scale * Math.min(1.0, lifeRatio * 1.6);
-            const stretchY = 1 + Math.min(0.55, Math.abs(p.vel.y) * 0.055);
+            const stretchY = 1 + Math.min(0.28, Math.abs(p.vel.y) * 0.035);
             dummy.position.copy(p.pos);
             dummy.scale.set(s, s * stretchY, s);
             dummy.rotation.set(p.vel.z * 0.08, p.yaw, -p.vel.x * 0.08);
@@ -720,7 +700,7 @@ export const ParticleEffects: React.FC<{
         renderOrder={2}
       >
         <boxGeometry args={[1, 1, 1]} />
-        <meshBasicMaterial transparent opacity={0.9} depthWrite={false} />
+        <meshBasicMaterial transparent opacity={0.78} depthWrite={false} />
       </instancedMesh>
     );
   },
