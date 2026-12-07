@@ -1,10 +1,13 @@
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
 import {
+  CLIMB_THRESHOLD,
   CollisionBox,
   FALL_DAMAGE_HEIGHT,
   MAP_BOUND_MARGIN,
   NOISE_WATER_ENTER,
+  PLAYER_HEIGHT,
+  PLAYER_RADIUS,
   SpatialHashGrid,
   WATER_DEPTH_LEVEL,
   WATER_SURFACE_Y,
@@ -12,7 +15,14 @@ import {
 import { updatePlayerPhysics } from './player';
 import { NumberMinHeap } from './heap';
 import { buildMergedBoxesGeometry, greedyMesh2D } from './geometryBatch';
-import { findSpawnPos, generateCityLevel, getSpawnQuadrant } from './levelGen';
+import {
+  MIN_RUIN_PILLAR_GAP,
+  MIN_WALKABLE_GAP,
+  computeBoxGap2D,
+  findSpawnPos,
+  generateCityLevel,
+  getSpawnQuadrant,
+} from './levelGen';
 import {
   HOMEOWNER_EVICT_STUN_DURATION,
   HOMEOWNER_MAX_ANGER_DURATION,
@@ -5105,5 +5115,317 @@ describe('water splash visibility & above-surface kinematics', () => {
 
     expect(maxY).toBeGreaterThan(1.5);
     expect(lowestAliveY).toBeGreaterThan(WATER_SURFACE_Y);
+  });
+});
+
+describe('map generation walkable gap clearance (no deceptive narrow traps)', () => {
+  it('computes 2D AABB gap distance accurately for touching, axial, and diagonal separations', () => {
+    const base = { minX: 0, maxX: 2, minZ: 0, maxZ: 2 };
+    expect(computeBoxGap2D(base, { minX: 2, maxX: 4, minZ: 0, maxZ: 2 })).toBe(0);
+    expect(computeBoxGap2D(base, { minX: 1, maxX: 3, minZ: 1, maxZ: 3 })).toBe(0);
+    // 1-tile axial gap (< 2 * PLAYER_RADIUS = 1.6m)
+    expect(computeBoxGap2D(base, { minX: 3, maxX: 5, minZ: 0, maxZ: 2 })).toBe(1);
+    // (1, 1) diagonal gap (< 2 * PLAYER_RADIUS = 1.6m)
+    expect(computeBoxGap2D(base, { minX: 3, maxX: 5, minZ: 3, maxZ: 5 })).toBeCloseTo(
+      Math.SQRT2,
+      6,
+    );
+    // 2-tile axial gap (> 2 * PLAYER_RADIUS = 1.6m)
+    expect(computeBoxGap2D(base, { minX: 4, maxX: 6, minZ: 0, maxZ: 2 })).toBe(MIN_WALKABLE_GAP);
+    // 3-tile ruin clearance
+    expect(computeBoxGap2D(base, { minX: 5, maxX: 7, minZ: 0, maxZ: 2 })).toBe(MIN_RUIN_PILLAR_GAP);
+  });
+
+  it('never generates deceptive < 2m blocking gaps across multiple generated maps and presets', () => {
+    const presets = [
+      {
+        name: 'default',
+        ratios: { ...DEFAULT_MAP_PRESET.ratios },
+      },
+      {
+        name: 'heavy-ruins',
+        ratios: { house: 10, factory: 10, highrise: 10, farm: 10, ruins: 60, foliage: 20 },
+      },
+      {
+        name: 'dense-urban',
+        ratios: { house: 45, factory: 35, highrise: 10, farm: 0, ruins: 10, foliage: 10 },
+      },
+    ];
+
+    const worldSize = 60;
+    const halfSize = Math.floor(worldSize / 2);
+    let totalRuinsObserved = 0;
+
+    for (const preset of presets) {
+      for (let run = 0; run < 4; run++) {
+        const level = generateCityLevel(
+          new THREE.Vector2(0, 0),
+          {
+            worldSize,
+            playerSpeed: 0.85,
+            staminaDuration: 2.0,
+            cameraZoom: 15,
+            cameraFollow: true,
+            ratios: { ...preset.ratios },
+            riverWidth: DEFAULT_MAP_PRESET.riverWidth,
+            riverFlow: DEFAULT_MAP_PRESET.riverFlow,
+          },
+          run + 1,
+        );
+
+        const ruins = level.objects.filter((o) => o.type === 'ruin');
+        totalRuinsObserved += ruins.length;
+
+        // Every pair of distinct ruin pillars must respect >= MIN_RUIN_PILLAR_GAP
+        for (let i = 0; i < ruins.length; i++) {
+          const a = ruins[i];
+          const boxA = {
+            minX: a.position[0] - a.scale[0] / 2,
+            maxX: a.position[0] + a.scale[0] / 2,
+            minZ: a.position[2] - a.scale[2] / 2,
+            maxZ: a.position[2] + a.scale[2] / 2,
+          };
+          for (let j = i + 1; j < ruins.length; j++) {
+            const b = ruins[j];
+            const boxB = {
+              minX: b.position[0] - b.scale[0] / 2,
+              maxX: b.position[0] + b.scale[0] / 2,
+              minZ: b.position[2] - b.scale[2] / 2,
+              maxZ: b.position[2] + b.scale[2] / 2,
+            };
+            const gap = computeBoxGap2D(boxA, boxB);
+            expect(gap, `${preset.name}#${run} ruin pair gap=${gap}`).toBeGreaterThanOrEqual(
+              MIN_RUIN_PILLAR_GAP - 0.001,
+            );
+          }
+        }
+
+        // Deduplicated ground-level blocking boxes across the full map
+        const allBoxes = Array.from(new Set(level.collisionGrid.query(0, 0, worldSize)));
+        const groundBlocking = allBoxes.filter(
+          (b) => b.maxY > CLIMB_THRESHOLD && b.minY < PLAYER_HEIGHT,
+        );
+
+        // Group flush/overlapping strips belonging to the same structure via union-find
+        const parent = groundBlocking.map((_, idx) => idx);
+        const find = (x: number): number => {
+          let r = x;
+          while (parent[r] !== r) r = parent[r];
+          while (parent[x] !== r) {
+            const nxt = parent[x];
+            parent[x] = r;
+            x = nxt;
+          }
+          return r;
+        };
+        const union = (aIdx: number, bIdx: number) => {
+          const ra = find(aIdx);
+          const rb = find(bIdx);
+          if (ra !== rb) parent[rb] = ra;
+        };
+
+        for (let i = 0; i < groundBlocking.length; i++) {
+          const a = groundBlocking[i];
+          // Must also keep walkable clearance inside map borders
+          expect(a.minX).toBeGreaterThanOrEqual(-halfSize + MIN_WALKABLE_GAP - 0.001);
+          expect(a.maxX).toBeLessThanOrEqual(halfSize - MIN_WALKABLE_GAP + 0.001);
+          expect(a.minZ).toBeGreaterThanOrEqual(-halfSize + MIN_WALKABLE_GAP - 0.001);
+          expect(a.maxZ).toBeLessThanOrEqual(halfSize - MIN_WALKABLE_GAP + 0.001);
+
+          for (let j = i + 1; j < groundBlocking.length; j++) {
+            if (computeBoxGap2D(a, groundBlocking[j]) <= 0.01) {
+              union(i, j);
+            }
+          }
+        }
+
+        // Every pair of boxes in DIFFERENT connected components must stay >= MIN_WALKABLE_GAP apart
+        for (let i = 0; i < groundBlocking.length; i++) {
+          const a = groundBlocking[i];
+          const compA = find(i);
+          for (let j = i + 1; j < groundBlocking.length; j++) {
+            if (find(j) === compA) continue;
+            const b = groundBlocking[j];
+            const gap = computeBoxGap2D(a, b);
+            expect(
+              gap,
+              `${preset.name}#${run} inter-structure ground gap=${gap.toFixed(3)} between (${a.minX},${a.minZ})-(${a.maxX},${a.maxZ}) and (${b.minX},${b.minZ})-(${b.maxX},${b.maxZ})`,
+            ).toBeGreaterThanOrEqual(MIN_WALKABLE_GAP - 0.001);
+          }
+        }
+
+        // Exact 2D solid-occupancy check catches any intra-building 1m pockets or diagonal pinches
+        const solid = Array.from({ length: worldSize }, () =>
+          new Array<boolean>(worldSize).fill(false),
+        );
+        for (let gx = 0; gx < worldSize; gx++) {
+          const cx = gx - halfSize + 0.5;
+          for (let gz = 0; gz < worldSize; gz++) {
+            const cz = gz - halfSize + 0.5;
+            for (const b of groundBlocking) {
+              if (cx > b.minX && cx < b.maxX && cz > b.minZ && cz < b.maxZ) {
+                solid[gx][gz] = true;
+                break;
+              }
+            }
+          }
+        }
+        for (let gx = 1; gx < worldSize - 1; gx++) {
+          for (let gz = 1; gz < worldSize - 1; gz++) {
+            if (!solid[gx][gz]) {
+              expect(
+                solid[gx - 1][gz] && solid[gx + 1][gz],
+                `${preset.name}#${run} 1m horizontal trap at (${gx - halfSize},${gz - halfSize})`,
+              ).toBe(false);
+              expect(
+                solid[gx][gz - 1] && solid[gx][gz + 1],
+                `${preset.name}#${run} 1m vertical trap at (${gx - halfSize},${gz - halfSize})`,
+              ).toBe(false);
+            }
+          }
+        }
+        for (let gx = 0; gx < worldSize - 1; gx++) {
+          for (let gz = 0; gz < worldSize - 1; gz++) {
+            const pinch =
+              (solid[gx][gz] &&
+                solid[gx + 1][gz + 1] &&
+                !solid[gx + 1][gz] &&
+                !solid[gx][gz + 1]) ||
+              (!solid[gx][gz] && !solid[gx + 1][gz + 1] && solid[gx + 1][gz] && solid[gx][gz + 1]);
+            expect(
+              pinch,
+              `${preset.name}#${run} diagonal pinch at (${gx - halfSize},${gz - halfSize})`,
+            ).toBe(false);
+          }
+        }
+
+        // Per-building rooftop obstacles (roof ACs & roof-mounted chimneys)
+        for (const obj of level.objects) {
+          const roofBoxes: { minX: number; maxX: number; minZ: number; maxZ: number }[] = [];
+          for (const ac of obj.acs ?? []) {
+            if (ac.type !== 'roof') continue;
+            const rotated = Math.abs(Math.sin(ac.rotation)) > 0.5;
+            const ew = rotated ? ac.scale[2] : ac.scale[0];
+            const ed = rotated ? ac.scale[0] : ac.scale[2];
+            roofBoxes.push({
+              minX: ac.pos[0] - ew / 2,
+              maxX: ac.pos[0] + ew / 2,
+              minZ: ac.pos[2] - ed / 2,
+              maxZ: ac.pos[2] + ed / 2,
+            });
+          }
+          for (const ch of obj.attachedChimneys ?? []) {
+            if (ch.pos[1] - ch.scale[1] / 2 < obj.scale[1] / 2 - 0.5) continue;
+            const rotated = ch.rotation !== undefined && Math.abs(Math.sin(ch.rotation)) > 0.5;
+            const ew = rotated ? ch.scale[2] : ch.scale[0];
+            const ed = rotated ? ch.scale[0] : ch.scale[2];
+            roofBoxes.push({
+              minX: ch.pos[0] - ew / 2,
+              maxX: ch.pos[0] + ew / 2,
+              minZ: ch.pos[2] - ed / 2,
+              maxZ: ch.pos[2] + ed / 2,
+            });
+          }
+          for (let i = 0; i < roofBoxes.length; i++) {
+            for (let j = i + 1; j < roofBoxes.length; j++) {
+              const gap = computeBoxGap2D(roofBoxes[i], roofBoxes[j]);
+              expect(
+                gap,
+                `${preset.name}#${run} rooftop obstacle gap=${gap.toFixed(3)}`,
+              ).toBeGreaterThanOrEqual(MIN_WALKABLE_GAP - 0.001);
+            }
+          }
+        }
+      }
+    }
+
+    expect(totalRuinsObserved).toBeGreaterThan(0);
+  });
+
+  it('allows the character physics cylinder (radius 0.8) to pass smoothly between MIN_RUIN_PILLAR_GAP pillars', () => {
+    const worldSize = 40;
+    const collisionGrid = new SpatialHashGrid(worldSize);
+    const empty = createEmptyGrid(worldSize);
+    // Two 2x2 tall ruin pillars separated by MIN_RUIN_PILLAR_GAP (3.0m) along X: [-3.5,-1.5] and [1.5,3.5]
+    collisionGrid.insert({ minX: -3.5, maxX: -1.5, minY: 0, maxY: 3.5, minZ: -1, maxZ: 1 });
+    collisionGrid.insert({ minX: 1.5, maxX: 3.5, minY: 0, maxY: 3.5, minZ: -1, maxZ: 1 });
+
+    // Start off-center by 0.5m toward one pillar and walk straight +Z through the gap
+    const pos = new THREE.Vector3(0.5, 0, -4.0);
+    const vel = new THREE.Vector3(0, 0, 0);
+    const isGrounded = { current: true };
+    const isCharging = { current: false };
+    const landingAnimTimer = { current: 0 };
+    const jumpDelayTimer = { current: 0 };
+    const airTimeHighPoint = { current: 0 };
+    const stamina = { current: 100 };
+    const stunTimer = { current: 0 };
+    const keys: { current: Record<string, boolean> } = { current: {} };
+    const lastDir = { current: new THREE.Vector2(0, 1) };
+    const jumpPressedPrev = { current: false };
+    const rollTimer = { current: 0 };
+    const jumpBufferTimer = { current: 0 };
+    const isRolling = { current: false };
+    const stumbleTimer = { current: 0 };
+    const stumbleVelocity = { current: new THREE.Vector3(0, 0, 0) };
+    const cam = new THREE.OrthographicCamera(-10, 10, 10, -10, 0.1, 1000);
+    cam.position.set(0, 10, 0);
+    cam.lookAt(0, 0, 0);
+    cam.up.set(0, 0, -1);
+    cam.updateMatrixWorld(true);
+    const lastFallDist = { current: 0 };
+    const ladderState = createTestAIContext(pos).ladderState;
+
+    const walkInput = {
+      moveDir: new THREE.Vector3(0, 0, 1),
+      jump: false,
+      run: false,
+      climb: false,
+      charge: false,
+      attemptRoll: false,
+      grabLadder: false,
+      ladderUp: false,
+      ladderDown: false,
+    };
+
+    expect(2 * PLAYER_RADIUS).toBeLessThan(MIN_RUIN_PILLAR_GAP);
+    for (let i = 0; i < 60; i++) {
+      updatePlayerPhysics(
+        1 / 60,
+        pos,
+        vel,
+        isGrounded,
+        isCharging,
+        landingAnimTimer,
+        jumpDelayTimer,
+        airTimeHighPoint,
+        stamina,
+        stunTimer,
+        false,
+        keys,
+        lastDir,
+        jumpPressedPrev,
+        1.0,
+        collisionGrid,
+        empty,
+        empty,
+        worldSize,
+        true,
+        rollTimer,
+        jumpBufferTimer,
+        isRolling,
+        stumbleTimer,
+        stumbleVelocity,
+        cam,
+        lastFallDist,
+        -1,
+        0,
+        [],
+        walkInput,
+        ladderState,
+      );
+    }
+
+    expect(pos.z).toBeGreaterThan(3.0);
   });
 });
