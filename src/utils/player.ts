@@ -415,6 +415,7 @@ export const updatePlayerPhysics = (
     isRunning:
       scratchActions.run &&
       inputDir.lengthSq() > 0 &&
+      (!nextState.isGrounded || !!nextState.didMoveHorizontally) &&
       stamina.current > STAMINA_EXHAUSTION_THRESHOLD &&
       !exhaustedSprintRefs.has(pos),
     isCharging: nextState.isCharging,

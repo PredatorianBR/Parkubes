@@ -65,6 +65,15 @@ export const STAMINA_RECOVERY_IDLE = 25.0;
 export const STAMINA_RECOVERY_WALK = 5.0;
 export const STAMINA_EXHAUSTION_THRESHOLD = 0.1;
 export const STAMINA_EXHAUSTION_RECOVERY_THRESHOLD = 15.0;
+export const MIN_EFFECTIVE_MOVE_RATIO = 0.15;
+
+export function hasEffectiveHorizontalMovement(
+  actualHorizontalDist: number,
+  intendedHorizontalDist: number,
+): boolean {
+  if (intendedHorizontalDist <= 1e-5) return false;
+  return actualHorizontalDist >= Math.max(1e-4, intendedHorizontalDist * MIN_EFFECTIVE_MOVE_RATIO);
+}
 
 // Noise Levels
 export const NOISE_IDLE = 0;
@@ -776,6 +785,7 @@ export interface EntityPhysicsState {
   wallClimbProgress: number;
   wallClimbDir: THREE.Vector2;
   isInWater?: boolean;
+  didMoveHorizontally?: boolean;
 }
 
 export interface PhysicsInput {
@@ -881,6 +891,7 @@ export const updateEntityPhysics = (
   const startPosZ = current.pos.z;
   next.noiseLevel = NOISE_IDLE;
   next.lastFallDistance = 0;
+  next.didMoveHorizontally = false;
   const wasWallClimbing = current.isWallClimbing;
   // Reset wall climbing state each frame; it will be re-set if a ledge is actively being scaled
   next.isWallClimbing = false;
@@ -1335,9 +1346,10 @@ export const updateEntityPhysics = (
   let drainedGroundSprint = false;
   let shouldRecoverStamina = false;
   const isMoving = currentMoveDir.lengthSq() > 0;
+  const wasGroundedBeforeMove = next.isGrounded;
   const isLadderState = next.isClimbing || next.isLadderSliding || next.isLadderHanging;
 
-  // Running in water drains stamina but doesn't give much speed boost (actual stamina update is deferred until after wall-climb check)
+  // Running in water drains stamina but doesn't give much speed boost (actual stamina update is deferred until after wall-climb & collision checks)
   if (!isLadderState && !wasWallClimbing) {
     if (actions.run && next.stamina > 0 && isMoving && !next.isCharging && !next.isRolling) {
       const staminaFactor = Math.max(0, Math.min(1, next.stamina / STAMINA_MAX));
@@ -1353,11 +1365,6 @@ export const updateEntityPhysics = (
     } else {
       shouldRecoverStamina = true;
     }
-  }
-
-  if (isMoving && next.isGrounded && !next.isCharging) {
-    next.noiseLevel = isRunning ? NOISE_RUN : NOISE_WALK;
-    if (next.isRolling) next.noiseLevel = NOISE_RUN;
   }
 
   let steppedUpH = -Infinity;
@@ -1573,17 +1580,6 @@ export const updateEntityPhysics = (
     }
   }
 
-  // Apply sprint drain or idle/walk stamina recovery ONLY on non-ladder, non-wall-climbing frames
-  // so frame 1 of wall-climbing never double-dips sprint cost or adds walk recovery.
-  if (!isLadderState && !wasWallClimbing && !next.isWallClimbing) {
-    if (drainedGroundSprint) {
-      next.stamina = Math.max(0, next.stamina - STAMINA_RUN_COST * dt);
-    } else if (shouldRecoverStamina) {
-      const recoveryRate = isMoving ? STAMINA_RECOVERY_WALK : STAMINA_RECOVERY_IDLE;
-      next.stamina = Math.min(STAMINA_MAX, next.stamina + recoveryRate * dt);
-    }
-  }
-
   next.pos.y += next.vel.y * dt;
 
   // 6. Landing / Grounding
@@ -1721,6 +1717,40 @@ export const updateEntityPhysics = (
   // Resolve wall collisions AFTER landing logic to prevent sideways teleportation
   resolveWallCollisions(next.pos, next.vel, world);
   resolveWallCollisions(next.pos, next.vel, world);
+
+  // Measure actual horizontal displacement after wall resolution & border bounds (before passive river drift)
+  const clampedPostX = THREE.MathUtils.clamp(next.pos.x, mapMinBound, mapMaxBound);
+  const clampedPostZ = THREE.MathUtils.clamp(next.pos.z, mapMinBound, mapMaxBound);
+  const actualHorizontalDist = Math.hypot(clampedPostX - startPosX, clampedPostZ - startPosZ);
+  const intendedHorizontalDist = isMoving
+    ? speed * Math.hypot(currentMoveDir.x, currentMoveDir.z)
+    : 0;
+  const actuallyMovedHorizontally = hasEffectiveHorizontalMovement(
+    actualHorizontalDist,
+    intendedHorizontalDist,
+  );
+  next.didMoveHorizontally = actuallyMovedHorizontally;
+
+  if (wasGroundedBeforeMove && !next.isCharging) {
+    if (next.isRolling) {
+      next.noiseLevel = Math.max(next.noiseLevel, NOISE_RUN);
+    } else if (actuallyMovedHorizontally) {
+      next.noiseLevel = Math.max(next.noiseLevel, isRunning ? NOISE_RUN : NOISE_WALK);
+    }
+  }
+
+  // Apply sprint drain or idle/walk stamina recovery ONLY on non-ladder, non-wall-climbing frames
+  // and never drain sprint stamina when blocked/pinned against an obstacle without moving horizontally.
+  if (!isLadderState && !wasWallClimbing && !next.isWallClimbing) {
+    if (drainedGroundSprint && actuallyMovedHorizontally) {
+      next.stamina = Math.max(0, next.stamina - STAMINA_RUN_COST * dt);
+    } else if (shouldRecoverStamina || (drainedGroundSprint && !actuallyMovedHorizontally)) {
+      const recoveryRate = actuallyMovedHorizontally
+        ? STAMINA_RECOVERY_WALK
+        : STAMINA_RECOVERY_IDLE;
+      next.stamina = Math.min(STAMINA_MAX, next.stamina + recoveryRate * dt);
+    }
+  }
 
   // --- FINAL CURRENT FLOW APPLICATION ---
   if (isInWater && world.riverOrientation !== -1) {

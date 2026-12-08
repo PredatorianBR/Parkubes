@@ -49,7 +49,13 @@ function makeEntity(stamina: number) {
   };
 }
 
-function step(e: ReturnType<typeof makeEntity>, keys: Keys, ai?: AiIn, dt = 1 / 60) {
+function step(
+  e: ReturnType<typeof makeEntity>,
+  keys: Keys,
+  ai?: AiIn,
+  dt = 1 / 60,
+  collisionGrid = grid,
+) {
   return updatePlayerPhysics(
     dt,
     e.pos,
@@ -66,7 +72,7 @@ function step(e: ReturnType<typeof makeEntity>, keys: Keys, ai?: AiIn, dt = 1 / 
     e.lastDir,
     e.jumpPressedPrev,
     1.0,
-    grid,
+    collisionGrid,
     zeroGrid,
     zeroGrid,
     WORLD,
@@ -92,12 +98,15 @@ describe('stamina parity player vs AI', () => {
   it('sprint drains identically and exhaustion recovers at the same threshold', () => {
     const p = makeEntity(100);
     const a = makeEntity(100);
+    p.pos.set(0, 0, 60);
+    a.pos.set(0, 0, 60);
     for (let i = 0; i < 60 * 120 && p.stamina.current > 0.1; i++) {
       step(p, { w: true, shift: true });
       step(a, {}, { moveDir: fwd(), jump: false, run: true });
       expect(p.stamina.current).toBeCloseTo(a.stamina.current, 5);
       expect(p.stamina.current).toBeGreaterThanOrEqual(0);
     }
+    expect(p.stamina.current).toBeLessThanOrEqual(0.1);
     // Recovery while still holding sprint
     let pResumed = -1;
     let aResumed = -1;
@@ -153,5 +162,34 @@ describe('stamina parity player vs AI', () => {
       k.pos.distanceTo(new THREE.Vector3()),
       3,
     );
+  });
+
+  it('never drains stamina for player (keyboard/analog) or AI when blocked against an obstacle', () => {
+    const blockedGrid = new SpatialHashGrid(WORLD);
+    blockedGrid.insert({ minX: -5, maxX: 5, minY: 0, maxY: 6, minZ: -2.0, maxZ: -0.82 });
+
+    const kb = makeEntity(60);
+    const analog = makeEntity(60);
+    const ai = makeEntity(60);
+
+    for (let i = 0; i < 60; i++) {
+      const kbRes = step(kb, { w: true, shift: true }, undefined, 1 / 60, blockedGrid);
+      const analogRes = step(
+        analog,
+        { analog: { x: 0, y: -0.95 } },
+        undefined,
+        1 / 60,
+        blockedGrid,
+      );
+      const aiRes = step(ai, {}, { moveDir: fwd(), jump: false, run: true }, 1 / 60, blockedGrid);
+
+      expect(kbRes.isRunning).toBe(false);
+      expect(analogRes.isRunning).toBe(false);
+      expect(aiRes.isRunning).toBe(false);
+    }
+
+    expect(kb.stamina.current).toBeGreaterThanOrEqual(60);
+    expect(analog.stamina.current).toBeCloseTo(kb.stamina.current, 5);
+    expect(ai.stamina.current).toBeCloseTo(kb.stamina.current, 5);
   });
 });

@@ -5,12 +5,15 @@ import {
   CollisionBox,
   FALL_DAMAGE_HEIGHT,
   MAP_BOUND_MARGIN,
+  MIN_EFFECTIVE_MOVE_RATIO,
   NOISE_WATER_ENTER,
   PLAYER_HEIGHT,
   PLAYER_RADIUS,
+  STAMINA_MAX,
   SpatialHashGrid,
   WATER_DEPTH_LEVEL,
   WATER_SURFACE_Y,
+  hasEffectiveHorizontalMovement,
 } from './physics';
 import { updatePlayerPhysics } from './player';
 import { NumberMinHeap } from './heap';
@@ -5662,5 +5665,145 @@ describe('small jumpable bushes & ratio controls', () => {
 
     const walkPass = runPass(false);
     expect(walkPass.finalZ).toBeGreaterThan(2.5);
+  });
+});
+
+describe('stationary stamina protection when blocked against obstacles', () => {
+  it('detects effective horizontal movement vs blocked jitter and zero intent', () => {
+    expect(hasEffectiveHorizontalMovement(0.25, 0.25)).toBe(true);
+    expect(hasEffectiveHorizontalMovement(0.25 * Math.SQRT1_2, 0.25)).toBe(true);
+    expect(hasEffectiveHorizontalMovement(0, 0.25)).toBe(false);
+    expect(hasEffectiveHorizontalMovement(0.25 * (MIN_EFFECTIVE_MOVE_RATIO * 0.5), 0.25)).toBe(
+      false,
+    );
+    expect(hasEffectiveHorizontalMovement(0.1, 0)).toBe(false);
+  });
+
+  it('never drains stamina when sprinting directly into a wall or map border, but still drains on diagonal wall slides', () => {
+    const worldSize = 40;
+    const halfSize = Math.floor(worldSize / 2);
+    const collisionGrid = new SpatialHashGrid(worldSize);
+    const empty = createEmptyGrid(worldSize);
+    collisionGrid.insert({ minX: -6, maxX: 6, minY: 0, maxY: 6, minZ: 1.0, maxZ: 3.0 });
+
+    const cam = new THREE.OrthographicCamera(-10, 10, 10, -10, 0.1, 1000);
+    cam.position.set(0, 10, 0);
+    cam.lookAt(0, 0, 0);
+    cam.up.set(0, 0, -1);
+    cam.updateMatrixWorld(true);
+
+    const runScenario = (
+      startPos: THREE.Vector3,
+      moveDir: THREE.Vector3,
+      startStamina: number,
+      steps: number,
+    ) => {
+      const pos = startPos.clone();
+      const vel = new THREE.Vector3(0, 0, 0);
+      const isGrounded = { current: true };
+      const isCharging = { current: false };
+      const landingAnimTimer = { current: 0 };
+      const jumpDelayTimer = { current: 0 };
+      const airTimeHighPoint = { current: 0 };
+      const stamina = { current: startStamina };
+      const stunTimer = { current: 0 };
+      const keys: { current: Record<string, boolean> } = { current: {} };
+      const lastDir = { current: new THREE.Vector2(0, 1) };
+      const jumpPressedPrev = { current: false };
+      const rollTimer = { current: 0 };
+      const jumpBufferTimer = { current: 0 };
+      const isRolling = { current: false };
+      const stumbleTimer = { current: 0 };
+      const stumbleVelocity = { current: new THREE.Vector3(0, 0, 0) };
+      const lastFallDist = { current: 0 };
+      const ladderState = createTestAIContext(pos).ladderState;
+      let anyRunning = false;
+
+      for (let i = 0; i < steps; i++) {
+        const res = updatePlayerPhysics(
+          1 / 60,
+          pos,
+          vel,
+          isGrounded,
+          isCharging,
+          landingAnimTimer,
+          jumpDelayTimer,
+          airTimeHighPoint,
+          stamina,
+          stunTimer,
+          false,
+          keys,
+          lastDir,
+          jumpPressedPrev,
+          1.0,
+          collisionGrid,
+          empty,
+          empty,
+          worldSize,
+          true,
+          rollTimer,
+          jumpBufferTimer,
+          isRolling,
+          stumbleTimer,
+          stumbleVelocity,
+          cam,
+          lastFallDist,
+          -1,
+          0,
+          [],
+          {
+            moveDir,
+            jump: false,
+            run: true,
+            climb: false,
+            charge: false,
+            attemptRoll: false,
+            grabLadder: false,
+            ladderUp: false,
+            ladderDown: false,
+          },
+          ladderState,
+        );
+        if (res.isRunning) anyRunning = true;
+        expect(stamina.current).toBeLessThanOrEqual(STAMINA_MAX);
+      }
+
+      return { endPos: pos, endStamina: stamina.current, anyRunning };
+    };
+
+    // 1. Pinned flush against wall while holding sprint -> zero drain & recovers stamina
+    const wallFlushZ = 1.0 - PLAYER_RADIUS;
+    const pinnedWall = runScenario(
+      new THREE.Vector3(0, 0, wallFlushZ),
+      new THREE.Vector3(0, 0, 1),
+      50,
+      60,
+    );
+    expect(pinnedWall.endPos.z).toBeCloseTo(wallFlushZ, 3);
+    expect(pinnedWall.endStamina).toBeGreaterThan(50);
+    expect(pinnedWall.anyRunning).toBe(false);
+
+    // 2. Pinned flush against map border while sprinting outward -> zero drain
+    const borderX = halfSize - MAP_BOUND_MARGIN;
+    const pinnedBorder = runScenario(
+      new THREE.Vector3(borderX, 0, -5),
+      new THREE.Vector3(1, 0, 0),
+      50,
+      60,
+    );
+    expect(pinnedBorder.endPos.x).toBeCloseTo(borderX, 3);
+    expect(pinnedBorder.endStamina).toBeGreaterThan(50);
+    expect(pinnedBorder.anyRunning).toBe(false);
+
+    // 3. Sliding diagonally along the wall actually translates along +X and drains sprint stamina
+    const diagonalSlide = runScenario(
+      new THREE.Vector3(0, 0, wallFlushZ),
+      new THREE.Vector3(1, 0, 1).normalize(),
+      100,
+      45,
+    );
+    expect(diagonalSlide.endPos.x).toBeGreaterThan(3.0);
+    expect(diagonalSlide.endStamina).toBeLessThan(100);
+    expect(diagonalSlide.anyRunning).toBe(true);
   });
 });
