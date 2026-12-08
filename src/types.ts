@@ -63,6 +63,7 @@ export interface PhysicsState {
   isLadderMounting?: boolean;
   isInWater?: boolean;
   didMoveHorizontally?: boolean;
+  didSprintHorizontally?: boolean;
 }
 
 export interface GameSettings {

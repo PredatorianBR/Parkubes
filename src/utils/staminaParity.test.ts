@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
-import { SpatialHashGrid, STAMINA_EXHAUSTION_RECOVERY_THRESHOLD } from './physics';
+import { PLAYER_RADIUS, SpatialHashGrid, STAMINA_EXHAUSTION_RECOVERY_THRESHOLD } from './physics';
 import { updatePlayerPhysics } from './player';
 import { LadderState } from '../types';
 
@@ -189,6 +189,88 @@ describe('stamina parity player vs AI', () => {
     }
 
     expect(kb.stamina.current).toBeGreaterThanOrEqual(60);
+    expect(analog.stamina.current).toBeCloseTo(kb.stamina.current, 5);
+    expect(ai.stamina.current).toBeCloseTo(kb.stamina.current, 5);
+  });
+
+  it('maintains parity with zero stamina drain when pushing a wall at 15°-30° angles under isometric camera', () => {
+    const wallGrid = new SpatialHashGrid(WORLD);
+    wallGrid.insert({
+      minX: 15,
+      maxX: 35,
+      minY: 0,
+      maxY: 6,
+      minZ: -35,
+      maxZ: -25 - PLAYER_RADIUS - 0.01,
+    });
+
+    const isoCam = new THREE.OrthographicCamera(-10, 10, 10, -10, 0.1, 1000);
+    isoCam.position.set(100, 100, 100);
+    isoCam.lookAt(25, 0, -25);
+    isoCam.updateMatrixWorld(true);
+
+    const runIsoStep = (e: ReturnType<typeof makeEntity>, keys: Keys, ai?: AiIn) => {
+      isoCam.lookAt(e.pos.x, 0, e.pos.z);
+      isoCam.updateMatrixWorld(true);
+      return updatePlayerPhysics(
+        1 / 60,
+        e.pos,
+        e.vel,
+        e.isGrounded,
+        e.isCharging,
+        e.landingAnimTimer,
+        e.jumpDelayTimer,
+        e.airTimeHighPoint,
+        e.stamina,
+        e.stunTimer,
+        false,
+        { current: keys },
+        e.lastDir,
+        e.jumpPressedPrev,
+        1.0,
+        wallGrid,
+        zeroGrid,
+        zeroGrid,
+        WORLD,
+        true,
+        e.rollTimer,
+        e.jumpBufferTimer,
+        e.isRolling,
+        e.stumbleTimer,
+        e.stumbleVel,
+        isoCam,
+        e.lastFallDist,
+        -1,
+        0,
+        [],
+        ai,
+        e.ladder,
+      );
+    };
+
+    const kb = makeEntity(60);
+    const analog = makeEntity(60);
+    const ai = makeEntity(60);
+    kb.pos.set(25, 0, -25);
+    analog.pos.set(25, 0, -25);
+    ai.pos.set(25, 0, -25);
+
+    const angRad = (25 * Math.PI) / 180;
+    const angledMoveDir = new THREE.Vector3(Math.sin(angRad), 0, -Math.cos(angRad)).normalize();
+
+    for (let i = 0; i < 60; i++) {
+      const kbRes = runIsoStep(kb, { w: true, d: true, shift: true });
+      const analogRes = runIsoStep(analog, {
+        analog: { x: Math.SQRT1_2, y: -Math.SQRT1_2 },
+      });
+      const aiRes = runIsoStep(ai, {}, { moveDir: angledMoveDir, jump: false, run: true });
+
+      expect(kbRes.isRunning).toBe(false);
+      expect(analogRes.isRunning).toBe(false);
+      expect(aiRes.isRunning).toBe(false);
+    }
+
+    expect(kb.stamina.current).toBeGreaterThan(60);
     expect(analog.stamina.current).toBeCloseTo(kb.stamina.current, 5);
     expect(ai.stamina.current).toBeCloseTo(kb.stamina.current, 5);
   });

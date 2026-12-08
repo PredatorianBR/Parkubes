@@ -6,6 +6,7 @@ import {
   FALL_DAMAGE_HEIGHT,
   MAP_BOUND_MARGIN,
   MIN_EFFECTIVE_MOVE_RATIO,
+  MIN_SPRINT_FORWARD_RATIO,
   NOISE_WATER_ENTER,
   PLAYER_HEIGHT,
   PLAYER_RADIUS,
@@ -14,6 +15,7 @@ import {
   WATER_DEPTH_LEVEL,
   WATER_SURFACE_Y,
   hasEffectiveHorizontalMovement,
+  hasEffectiveSprintProgress,
 } from './physics';
 import { updatePlayerPhysics } from './player';
 import { NumberMinHeap } from './heap';
@@ -5679,7 +5681,28 @@ describe('stationary stamina protection when blocked against obstacles', () => {
     expect(hasEffectiveHorizontalMovement(0.1, 0)).toBe(false);
   });
 
-  it('never drains stamina when sprinting directly into a wall or map border, but still drains on diagonal wall slides', () => {
+  it('evaluates directional sprint progress across wall-push angles, river pushback, and open swimming', () => {
+    expect(MIN_SPRINT_FORWARD_RATIO).toBe(0.45);
+    const intended = 0.25;
+    // Open ground sprint
+    expect(hasEffectiveSprintProgress(intended, intended, intended)).toBe(true);
+    // 45° diagonal wall slide (sin^2(45°) = 0.50 >= 0.45)
+    expect(hasEffectiveSprintProgress(intended * 0.5, intended * 0.5, intended)).toBe(true);
+    // Shallow/angled wall pushes (10°, 20°, 35° off normal -> sin^2 = 0.03, 0.12, 0.33 < 0.45)
+    for (const deg of [10, 20, 35]) {
+      const ratio = Math.sin((deg * Math.PI) / 180) ** 2;
+      expect(hasEffectiveSprintProgress(intended * ratio, intended * ratio, intended)).toBe(false);
+    }
+    // River pushback oscillation pin against border/wall (pre > 0, post = 0) and cross-current pin
+    expect(hasEffectiveSprintProgress(intended * 0.6, 0, intended)).toBe(false);
+    expect(hasEffectiveSprintProgress(0, 0, intended)).toBe(false);
+    // Open-water upstream sprint (full pre-current progress, attenuated positive post-current progress)
+    expect(hasEffectiveSprintProgress(intended, intended * 0.45, intended)).toBe(true);
+    // Zero movement intent
+    expect(hasEffectiveSprintProgress(0.1, 0.1, 0)).toBe(false);
+  });
+
+  it('never drains stamina when sprinting directly or at shallow angles into a wall or map border, but still drains on 45° diagonal slides', () => {
     const worldSize = 40;
     const halfSize = Math.floor(worldSize / 2);
     const collisionGrid = new SpatialHashGrid(worldSize);
@@ -5783,7 +5806,20 @@ describe('stationary stamina protection when blocked against obstacles', () => {
     expect(pinnedWall.endStamina).toBeGreaterThan(50);
     expect(pinnedWall.anyRunning).toBe(false);
 
-    // 2. Pinned flush against map border while sprinting outward -> zero drain
+    // 2. Angled wall pushes at 10°, 20°, and 35° off the wall normal -> zero drain & not running
+    for (const deg of [10, 20, 35]) {
+      const rad = (deg * Math.PI) / 180;
+      const angledPush = runScenario(
+        new THREE.Vector3(0, 0, wallFlushZ),
+        new THREE.Vector3(Math.sin(rad), 0, Math.cos(rad)).normalize(),
+        50,
+        45,
+      );
+      expect(angledPush.endStamina).toBeGreaterThan(50);
+      expect(angledPush.anyRunning).toBe(false);
+    }
+
+    // 3. Pinned flush against map border while sprinting outward -> zero drain
     const borderX = halfSize - MAP_BOUND_MARGIN;
     const pinnedBorder = runScenario(
       new THREE.Vector3(borderX, 0, -5),
@@ -5795,7 +5831,7 @@ describe('stationary stamina protection when blocked against obstacles', () => {
     expect(pinnedBorder.endStamina).toBeGreaterThan(50);
     expect(pinnedBorder.anyRunning).toBe(false);
 
-    // 3. Sliding diagonally along the wall actually translates along +X and drains sprint stamina
+    // 4. Sliding diagonally (45°) along the wall actually translates along +X and drains sprint stamina
     const diagonalSlide = runScenario(
       new THREE.Vector3(0, 0, wallFlushZ),
       new THREE.Vector3(1, 0, 1).normalize(),
@@ -5805,5 +5841,222 @@ describe('stationary stamina protection when blocked against obstacles', () => {
     expect(diagonalSlide.endPos.x).toBeGreaterThan(3.0);
     expect(diagonalSlide.endStamina).toBeLessThan(100);
     expect(diagonalSlide.anyRunning).toBe(true);
+  });
+
+  it('never drains stamina under real OrbitControls isometric camera yaw drift when pushing walls via keyboard or joystick', () => {
+    const worldSize = 96;
+    const empty = createEmptyGrid(worldSize);
+    const isoCam = new THREE.OrthographicCamera(-10, 10, 10, -10, 0.1, 1000);
+    isoCam.position.set(100, 100, 100);
+
+    const runCamWallCase = (
+      px: number,
+      pz: number,
+      wallAxis: 'Z' | 'X',
+      keysInput: { [key: string]: boolean | { x: number; y: number } | undefined },
+    ) => {
+      const grid = new SpatialHashGrid(worldSize);
+      if (wallAxis === 'Z') {
+        grid.insert({
+          minX: px - 20,
+          maxX: px + 20,
+          minY: 0,
+          maxY: 12,
+          minZ: pz - 10,
+          maxZ: pz - PLAYER_RADIUS - 0.01,
+        });
+      } else {
+        grid.insert({
+          minX: px - 10,
+          maxX: px - PLAYER_RADIUS - 0.01,
+          minY: 0,
+          maxY: 12,
+          minZ: pz - 20,
+          maxZ: pz + 20,
+        });
+      }
+
+      const pos = new THREE.Vector3(px, 0, pz);
+      const vel = new THREE.Vector3();
+      const isGrounded = { current: true };
+      const isCharging = { current: false };
+      const landingAnimTimer = { current: 0 };
+      const jumpDelayTimer = { current: 0 };
+      const airTimeHighPoint = { current: 0 };
+      const stamina = { current: 60 };
+      const stunTimer = { current: 0 };
+      const keys = { current: keysInput };
+      const lastDir = { current: new THREE.Vector2(0, -1) };
+      const jumpPressedPrev = { current: false };
+      const rollTimer = { current: 0 };
+      const jumpBufferTimer = { current: 0 };
+      const isRolling = { current: false };
+      const stumbleTimer = { current: 0 };
+      const stumbleVelocity = { current: new THREE.Vector3() };
+      const lastFallDist = { current: 0 };
+      const ladderState = createTestAIContext(pos).ladderState;
+      let anyRunning = false;
+
+      for (let i = 0; i < 60; i++) {
+        isoCam.lookAt(pos.x, 0, pos.z);
+        isoCam.updateMatrixWorld(true);
+        const res = updatePlayerPhysics(
+          1 / 60,
+          pos,
+          vel,
+          isGrounded,
+          isCharging,
+          landingAnimTimer,
+          jumpDelayTimer,
+          airTimeHighPoint,
+          stamina,
+          stunTimer,
+          false,
+          keys,
+          lastDir,
+          jumpPressedPrev,
+          1.0,
+          grid,
+          empty,
+          empty,
+          worldSize,
+          true,
+          rollTimer,
+          jumpBufferTimer,
+          isRolling,
+          stumbleTimer,
+          stumbleVelocity,
+          isoCam,
+          lastFallDist,
+          -1,
+          0,
+          [],
+          undefined,
+          ladderState,
+        );
+        if (res.isRunning) anyRunning = true;
+      }
+
+      return { endStamina: stamina.current, anyRunning };
+    };
+
+    for (const [px, pz] of [
+      [25, -25],
+      [-25, 25],
+    ]) {
+      const zKb = runCamWallCase(px, pz, 'Z', { w: true, d: true, shift: true });
+      expect(zKb.endStamina).toBeGreaterThan(60);
+      expect(zKb.anyRunning).toBe(false);
+
+      const xKb = runCamWallCase(px, pz, 'X', { w: true, a: true, shift: true });
+      expect(xKb.endStamina).toBeGreaterThan(60);
+      expect(xKb.anyRunning).toBe(false);
+
+      const joy45 = runCamWallCase(px, pz, 'Z', {
+        analog: { x: Math.SQRT1_2, y: -Math.SQRT1_2 },
+      });
+      expect(joy45.endStamina).toBeGreaterThan(60);
+      expect(joy45.anyRunning).toBe(false);
+    }
+  });
+
+  it('never drains stamina during river current pushback against a border/wall while open-water upstream sprinting still drains', () => {
+    const worldSize = 40;
+    const halfSize = Math.floor(worldSize / 2);
+    const grid = new SpatialHashGrid(worldSize);
+    const empty = createEmptyGrid(worldSize);
+    const waterGrid = Array.from({ length: worldSize }, () => new Array<number>(worldSize).fill(1));
+
+    const cam = new THREE.OrthographicCamera(-10, 10, 10, -10, 0.1, 1000);
+    cam.position.set(0, 10, 0);
+    cam.lookAt(0, 0, 0);
+    cam.up.set(0, 0, -1);
+    cam.updateMatrixWorld(true);
+
+    const runRiverScenario = (startX: number, startStamina: number) => {
+      const pos = new THREE.Vector3(startX, WATER_DEPTH_LEVEL, 0);
+      const vel = new THREE.Vector3();
+      const isGrounded = { current: true };
+      const isCharging = { current: false };
+      const landingAnimTimer = { current: 0 };
+      const jumpDelayTimer = { current: 0 };
+      const airTimeHighPoint = { current: WATER_DEPTH_LEVEL };
+      const stamina = { current: startStamina };
+      const stunTimer = { current: 0 };
+      const keys: { current: Record<string, boolean> } = { current: {} };
+      const lastDir = { current: new THREE.Vector2(1, 0) };
+      const jumpPressedPrev = { current: false };
+      const rollTimer = { current: 0 };
+      const jumpBufferTimer = { current: 0 };
+      const isRolling = { current: false };
+      const stumbleTimer = { current: 0 };
+      const stumbleVelocity = { current: new THREE.Vector3() };
+      const lastFallDist = { current: 0 };
+      const ladderState = createTestAIContext(pos).ladderState;
+      let anyRunning = false;
+
+      for (let i = 0; i < 60; i++) {
+        const res = updatePlayerPhysics(
+          1 / 60,
+          pos,
+          vel,
+          isGrounded,
+          isCharging,
+          landingAnimTimer,
+          jumpDelayTimer,
+          airTimeHighPoint,
+          stamina,
+          stunTimer,
+          false,
+          keys,
+          lastDir,
+          jumpPressedPrev,
+          1.0,
+          grid,
+          empty,
+          waterGrid,
+          worldSize,
+          true,
+          rollTimer,
+          jumpBufferTimer,
+          isRolling,
+          stumbleTimer,
+          stumbleVelocity,
+          cam,
+          lastFallDist,
+          1, // E->W (-X flow), so sprinting +X swims upstream
+          2,
+          [],
+          {
+            moveDir: new THREE.Vector3(1, 0, 0),
+            jump: false,
+            run: true,
+            climb: false,
+            charge: false,
+            attemptRoll: false,
+            grabLadder: false,
+            ladderUp: false,
+            ladderDown: false,
+          },
+          ladderState,
+        );
+        if (res.isRunning) anyRunning = true;
+      }
+
+      return { endPos: pos, endStamina: stamina.current, anyRunning };
+    };
+
+    // Pinned against +X map border fighting -X river current -> zero net progress, recovers stamina
+    const borderX = halfSize - MAP_BOUND_MARGIN;
+    const pinnedRiver = runRiverScenario(borderX, 50);
+    expect(Math.abs(pinnedRiver.endPos.x - borderX)).toBeLessThan(0.15);
+    expect(pinnedRiver.endStamina).toBeGreaterThan(50);
+    expect(pinnedRiver.anyRunning).toBe(false);
+
+    // Swimming upstream in open water -> makes forward progress and drains sprint stamina
+    const openRiver = runRiverScenario(0, 100);
+    expect(openRiver.endPos.x).toBeGreaterThan(2.5);
+    expect(openRiver.endStamina).toBeLessThan(100);
+    expect(openRiver.anyRunning).toBe(true);
   });
 });
