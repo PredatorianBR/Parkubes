@@ -31,12 +31,16 @@ import {
   getSpawnQuadrant,
 } from './levelGen';
 import {
+  CHIMNEY_ENTER_DURATION,
   HOMEOWNER_EVICT_STUN_DURATION,
   HOMEOWNER_MAX_ANGER_DURATION,
   HOMEOWNER_REENTRY_EVICT_DELAY,
   createHomeownerBuildingState,
+  extractBuildingChimneys,
   extractBuildingDoors,
   findAdjacentDoorForEntry,
+  findChimneyForEntry,
+  isDownwardChimneyInput,
   onBuildingEntered,
   pickFarthestExitDoor,
   pickRandomDoor,
@@ -67,7 +71,7 @@ import {
   computeOccludedBuildingIds,
   isPositionOnTopOfBuilding,
 } from './occlusion';
-import { GameMode, GameStatus, LadderState, MatchState, VisualState } from '../types';
+import { GameMode, GameStatus, LadderState, MatchState, VisualState, VoxelObject } from '../types';
 import { generateDistributedFlags } from './flags';
 import {
   BASE_MAX_ROUNDS,
@@ -6058,5 +6062,169 @@ describe('stationary stamina protection when blocked against obstacles', () => {
     expect(openRiver.endPos.x).toBeGreaterThan(2.5);
     expect(openRiver.endStamina).toBeLessThan(100);
     expect(openRiver.anyRunning).toBe(true);
+  });
+});
+
+describe('chimney descent into houses', () => {
+  it('extracts attached and legacy chimneys with world coordinates and rotation, skipping doorless buildings', () => {
+    const objects: VoxelObject[] = [
+      {
+        id: 'house-1',
+        position: [10, 3, -4],
+        scale: [8, 6, 8],
+        color: '#cbd5e1',
+        type: 'box',
+        doors: [{ pos: [0, -1, 4], rot: [0, 0, 0], type: 'standard' }],
+        attachedChimneys: [
+          {
+            pos: [-2, 1, -4.5],
+            scale: [2, 8, 2],
+            color: '#7f1d1d',
+            rotation: Math.PI / 2,
+          },
+        ],
+      },
+      {
+        id: 'factory-1',
+        position: [-20, 4, 12],
+        scale: [12, 8, 12],
+        color: '#94a3b8',
+        type: 'factory',
+        doors: [{ pos: [0, -1, 6], rot: [0, 0, 0], type: 'industrial' }],
+        attachedChimneys: [
+          {
+            pos: [3, 7, -2],
+            scale: [2, 6, 3],
+            color: '#94a3b8',
+            rotation: Math.PI / 2,
+          },
+        ],
+      },
+      {
+        id: 'doorless-ruin',
+        position: [0, 2, 0],
+        scale: [6, 4, 6],
+        color: '#78716c',
+        type: 'box',
+        attachedChimneys: [{ pos: [0, 2, 0], scale: [2, 6, 2], color: '#7f1d1d', rotation: 0 }],
+      },
+    ];
+
+    const chimneys = extractBuildingChimneys(objects);
+    expect(chimneys).toHaveLength(2);
+
+    expect(chimneys[0]).toMatchObject({
+      buildingId: 'house-1',
+      buildingCenterX: 10,
+      buildingCenterZ: -4,
+      worldX: 8,
+      worldZ: -8.5,
+      topY: 8,
+      baseY: 0,
+      halfWidth: 1,
+      halfDepth: 1,
+      isIndustrial: false,
+    });
+
+    // Factory rotated chimney swaps scale[0]=2 and scale[2]=3 -> halfWidth=1.5, halfDepth=1
+    expect(chimneys[1]).toMatchObject({
+      buildingId: 'factory-1',
+      buildingCenterX: -20,
+      buildingCenterZ: 12,
+      worldX: -17,
+      worldZ: 10,
+      topY: 14,
+      baseY: 8,
+      halfWidth: 1.5,
+      halfDepth: 1,
+      isIndustrial: true,
+    });
+
+    expect(CHIMNEY_ENTER_DURATION).toBeGreaterThan(0.4);
+  });
+
+  it('requires downward directional input and standing directly on top of the chimney', () => {
+    // Downward inputs (S / ArrowDown / downward joystick / diagonal down)
+    expect(isDownwardChimneyInput(0, -1)).toBe(true);
+    expect(isDownwardChimneyInput(0.7, -0.7)).toBe(true);
+    expect(isDownwardChimneyInput(-1, -1)).toBe(true);
+    expect(isDownwardChimneyInput(0, -0.6)).toBe(true);
+
+    // Non-downward or shallow sideways inputs must be rejected
+    expect(isDownwardChimneyInput(0, 0)).toBe(false);
+    expect(isDownwardChimneyInput(0, 1)).toBe(false);
+    expect(isDownwardChimneyInput(1, 0)).toBe(false);
+    expect(isDownwardChimneyInput(-1, 0)).toBe(false);
+    expect(isDownwardChimneyInput(0.95, -0.3)).toBe(false);
+
+    const chimneys = extractBuildingChimneys([
+      {
+        id: 'house-2',
+        position: [12, 3, 12],
+        scale: [8, 6, 8],
+        color: '#cbd5e1',
+        type: 'box',
+        doors: [{ pos: [0, -1, 4], rot: [0, 0, 0], type: 'standard' }],
+        attachedChimneys: [{ pos: [2, 1, 4.5], scale: [2, 8, 2], color: '#7f1d1d', rotation: 0 }],
+      },
+    ]);
+
+    // Centered and slightly off-center on chimney top (topY = 8)
+    expect(findChimneyForEntry(14, 8, 16.5, chimneys)?.buildingId).toBe('house-2');
+    expect(findChimneyForEntry(15.1, 8.15, 17.4, chimneys)?.buildingId).toBe('house-2');
+
+    // Standing on adjacent roof (y=6.3), ground (y=0), jumping high above, or beside chimney -> null
+    expect(findChimneyForEntry(14, 6.3, 16.5, chimneys)).toBeNull();
+    expect(findChimneyForEntry(14, 0, 16.5, chimneys)).toBeNull();
+    expect(findChimneyForEntry(14, 9.0, 16.5, chimneys)).toBeNull();
+    expect(findChimneyForEntry(10, 8, 12, chimneys)).toBeNull();
+  });
+
+  it('links generated city map chimneys to enterable buildings with matching collision topY', () => {
+    const presetsToCheck = [
+      DEFAULT_MAP_PRESET,
+      MAP_PRESETS.find((p) => p.id === 'industrial') ?? DEFAULT_MAP_PRESET,
+    ];
+    let totalChimneysChecked = 0;
+
+    for (let pIdx = 0; pIdx < presetsToCheck.length; pIdx++) {
+      const preset = presetsToCheck[pIdx];
+      const map = generateCityLevel(
+        new THREE.Vector2(0, 0),
+        {
+          worldSize: 96,
+          playerSpeed: 1,
+          staminaDuration: 6,
+          ratios: { ...preset.ratios },
+          riverWidth: preset.riverWidth,
+          riverFlow: preset.riverFlow,
+          cameraZoom: 22,
+          cameraFollow: true,
+        },
+        101 + pIdx,
+      );
+
+      const { doorsByBuilding } = extractBuildingDoors(map.objects);
+      const chimneys = extractBuildingChimneys(map.objects);
+      totalChimneysChecked += chimneys.length;
+
+      for (const ch of chimneys) {
+        const bDoors = doorsByBuilding.get(ch.buildingId) ?? [];
+        expect(bDoors.length).toBeGreaterThan(0);
+
+        const colTop = map.collisionGrid.getHighestTopBelow(ch.worldX, ch.worldZ, ch.topY + 0.05);
+        expect(colTop).toBeGreaterThanOrEqual(ch.topY - 0.01);
+        expect(findChimneyForEntry(ch.worldX, ch.topY, ch.worldZ, chimneys)?.id).toBe(ch.id);
+      }
+    }
+
+    expect(totalChimneysChecked).toBeGreaterThan(0);
+  });
+
+  it('plays the Mario-style pipe descent sound safely without throwing in headless test environments', () => {
+    expect(() => soundEffects.playChimneyPipeDescent()).not.toThrow();
+    expect(() =>
+      soundEffects.playChimneyPipeDescent({ distance: 6, pan: -0.25, isOpponent: false }),
+    ).not.toThrow();
   });
 });

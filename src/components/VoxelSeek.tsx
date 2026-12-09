@@ -17,12 +17,17 @@ import { useControls } from '../hooks/useControls';
 import { useGameStore } from '../store/gameStore';
 import { generateCityLevel, findSpawnPos, getSpawnQuadrant } from '../utils/levelGen';
 import {
+  BuildingChimneyInfo,
   BuildingDoorInfo,
+  CHIMNEY_ENTER_DURATION,
   HOMEOWNER_EVICT_STUN_DURATION,
   HomeownerBuildingState,
   createHomeownerBuildingState,
+  extractBuildingChimneys,
   extractBuildingDoors,
   findAdjacentDoorForEntry,
+  findChimneyForEntry,
+  isDownwardChimneyInput,
   onBuildingEntered,
   pickFarthestExitDoor,
   pickRandomDoor,
@@ -39,6 +44,7 @@ import {
   segmentIntersectsAABB3D,
   CLIMB_THRESHOLD,
   MAP_BOUND_MARGIN,
+  PLAYER_HEIGHT,
   STAMINA_MAX,
   STAMINA_RECOVERY_IDLE,
   STAMINA_RECOVERY_WALK,
@@ -632,15 +638,21 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       litBuildingIdRef.current = id;
     }, []);
     const playerDoorStateRef = useRef<{
-      phase: 'outside' | 'entering' | 'inside' | 'exiting' | 'evicting';
+      phase: 'outside' | 'entering' | 'chimney-entering' | 'inside' | 'exiting' | 'evicting';
       buildingId: string | null;
       door: BuildingDoorInfo | null;
+      chimney: BuildingChimneyInfo | null;
+      chimneyStartX: number;
+      chimneyStartZ: number;
       timer: number;
       enteredDoorIndex: number;
     }>({
       phase: 'outside',
       buildingId: null,
       door: null,
+      chimney: null,
+      chimneyStartX: 0,
+      chimneyStartZ: 0,
       timer: 0,
       enteredDoorIndex: 0,
     });
@@ -687,6 +699,11 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       return extractBuildingDoors(mapData.objects);
     }, [mapData]);
 
+    const buildingChimneys = useMemo(() => {
+      if (!mapData) return [] as BuildingChimneyInfo[];
+      return extractBuildingChimneys(mapData.objects);
+    }, [mapData]);
+
     const resetPlayerState = React.useCallback(
       (spawn: THREE.Vector3, aiInitialVisible = true, clearHomeownerAnger = true) => {
         playerPos.current.copy(spawn);
@@ -715,12 +732,19 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         playerAudioTrackerRef.current = createMovementAudioTracker();
         aiAudioTrackerRef.current = createMovementAudioTracker();
         visualStateRef.current.roundOutcome = null;
+        visualStateRef.current.isEnteringChimney = false;
         aiVisualStateRef.current.roundOutcome = null;
+        if (characterGroup.current) {
+          characterGroup.current.scale.set(1, 1, 1);
+        }
 
         playerDoorStateRef.current = {
           phase: 'outside',
           buildingId: null,
           door: null,
+          chimney: null,
+          chimneyStartX: 0,
+          chimneyStartZ: 0,
           timer: 0,
           enteredDoorIndex: 0,
         };
@@ -2266,6 +2290,8 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       if (!isDoorJumpDown) {
         doorJumpLockRef.current = false;
       }
+      let rawInputX = 0;
+      let rawInputZ = 0;
       let doorInputX = 0;
       let doorInputZ = 0;
       if (finalPlayerCanMove) {
@@ -2293,6 +2319,8 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           if (keys.current['d'] || keys.current['arrowright']) rawX += 1;
           if (keys.current['a'] || keys.current['arrowleft']) rawX -= 1;
         }
+        rawInputX = rawX;
+        rawInputZ = rawZ;
         if (Math.hypot(rawX, rawZ) > 0.15) {
           doorInputX = rightX * rawX + camFwd.x * rawZ;
           doorInputZ = rightZ * rawX + camFwd.z * rawZ;
@@ -2311,25 +2339,54 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           !playerLadderState.current.isClimbing &&
           visualStateRef.current.currentSurface !== 1
         ) {
-          const adjDoor = findAdjacentDoorForEntry(
-            playerPos.current.x,
-            playerPos.current.y,
-            playerPos.current.z,
-            doorInputX,
-            doorInputZ,
-            buildingDoorsIndex.allDoors,
-          );
-          if (adjDoor) {
-            pDoor.phase = 'entering';
-            pDoor.buildingId = adjDoor.buildingId;
-            pDoor.door = adjDoor;
+          const chimneyMatch =
+            isDownwardChimneyInput(rawInputX, rawInputZ) &&
+            (isGrounded.current || Math.abs(playerVel.current.y) <= 1.5)
+              ? findChimneyForEntry(
+                  playerPos.current.x,
+                  playerPos.current.y,
+                  playerPos.current.z,
+                  buildingChimneys,
+                )
+              : null;
+
+          if (chimneyMatch) {
+            pDoor.phase = 'chimney-entering';
+            pDoor.buildingId = chimneyMatch.buildingId;
+            pDoor.door = null;
+            pDoor.chimney = chimneyMatch;
+            pDoor.chimneyStartX = playerPos.current.x;
+            pDoor.chimneyStartZ = playerPos.current.z;
             pDoor.timer = 0;
-            pDoor.enteredDoorIndex = adjDoor.doorIndex;
+            pDoor.enteredDoorIndex = 0;
             doorJumpLockRef.current = true;
             playerVel.current.set(0, 0, 0);
             jumpBufferTimer.current = 0;
-            soundEffects.playDoorToggle(true);
+            isGrounded.current = false;
+            soundEffects.playChimneyPipeDescent();
             doorIntercepted = true;
+          } else {
+            const adjDoor = findAdjacentDoorForEntry(
+              playerPos.current.x,
+              playerPos.current.y,
+              playerPos.current.z,
+              doorInputX,
+              doorInputZ,
+              buildingDoorsIndex.allDoors,
+            );
+            if (adjDoor) {
+              pDoor.phase = 'entering';
+              pDoor.buildingId = adjDoor.buildingId;
+              pDoor.door = adjDoor;
+              pDoor.chimney = null;
+              pDoor.timer = 0;
+              pDoor.enteredDoorIndex = adjDoor.doorIndex;
+              doorJumpLockRef.current = true;
+              playerVel.current.set(0, 0, 0);
+              jumpBufferTimer.current = 0;
+              soundEffects.playDoorToggle(true);
+              doorIntercepted = true;
+            }
           }
         }
       }
@@ -2379,6 +2436,52 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           }
           playerPos.current.set(d.buildingCenterX, 0, d.buildingCenterZ);
           if (characterGroup.current) {
+            characterGroup.current.visible = false;
+          }
+        }
+      } else if (pDoor.phase === 'chimney-entering' && pDoor.chimney) {
+        doorIntercepted = true;
+        pDoor.timer += dt;
+        const t = Math.min(1, pDoor.timer / CHIMNEY_ENTER_DURATION);
+        const ch = pDoor.chimney;
+
+        // Quickly center over the chimney shaft and sink straight down like Mario entering a pipe
+        const centerT = Math.min(1, t / 0.22);
+        const sinkX = THREE.MathUtils.lerp(pDoor.chimneyStartX, ch.worldX, centerT);
+        const sinkZ = THREE.MathUtils.lerp(pDoor.chimneyStartZ, ch.worldZ, centerT);
+        const sinkY = THREE.MathUtils.lerp(ch.topY, ch.topY - (PLAYER_HEIGHT + 0.4), t);
+        playerPos.current.set(sinkX, sinkY, sinkZ);
+        playerVel.current.set(0, 0, 0);
+        activeDoorAnimRef.current = null;
+
+        if (characterGroup.current) {
+          characterGroup.current.visible = t < 0.96;
+          characterGroup.current.position.copy(playerPos.current);
+          // Slightly tuck XZ so the character fits cleanly inside the 2x2 brick shaft at any rotation
+          characterGroup.current.scale.set(0.84, 1, 0.84);
+        }
+
+        if (t >= 1) {
+          pDoor.phase = 'inside';
+          pDoor.timer = 0;
+          pDoor.chimney = null;
+          syncLitBuildingId(ch.buildingId);
+          const existingHomeowner = homeownerStateByBuildingRef.current.get(ch.buildingId);
+          if (existingHomeowner) {
+            onBuildingEntered(existingHomeowner);
+            if (
+              existingHomeowner.evictedBefore ||
+              existingHomeowner.elapsed >= existingHomeowner.delay
+            ) {
+              homeownerGrumbleTimerRef.current = 0;
+            }
+          }
+          playerPos.current.set(ch.buildingCenterX, 0, ch.buildingCenterZ);
+          playerVel.current.set(0, 0, 0);
+          isGrounded.current = true;
+          airTimeHighPoint.current = 0;
+          if (characterGroup.current) {
+            characterGroup.current.scale.set(1, 1, 1);
             characterGroup.current.visible = false;
           }
         }
@@ -2535,6 +2638,14 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           soundEffects.playDoorToggle(false);
           playerJustFinishedEvict = true;
         }
+      }
+
+      if (
+        characterGroup.current &&
+        pDoor.phase !== 'chimney-entering' &&
+        characterGroup.current.scale.x !== 1
+      ) {
+        characterGroup.current.scale.set(1, 1, 1);
       }
 
       if (doorIntercepted) {
@@ -3842,6 +3953,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       const isPlayerMoving = physicsOutput.pMoving || rawMoveSpeed > 0.15;
       const isPlayerStandingStill =
         !isPlayerMoving &&
+        pDoor.phase !== 'chimney-entering' &&
         physicsOutput.isGrounded &&
         !physicsOutput.effectiveStunned &&
         !physicsOutput.isRolling &&
@@ -3888,6 +4000,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       vs.ladderFaceAngle = physicsOutput.ladderFaceAngle;
       vs.isWallClimbing = physicsOutput.isWallClimbing;
       vs.wallClimbProgress = physicsOutput.wallClimbProgress;
+      vs.isEnteringChimney = pDoor.phase === 'chimney-entering';
 
       // Speed-synchronized footstep, jump & landing sound effects (Player + spatial nearby AI)
       if (status === GameStatus.PLAYING || status === GameStatus.PREP) {
@@ -4199,6 +4312,9 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         standingSet.clear();
       } else {
         collectStandingBuildingIds(playerPos.current, buildingOcclusionEntries, standingSet);
+        if (pDoor.phase === 'chimney-entering' && pDoor.buildingId) {
+          standingSet.add(pDoor.buildingId);
+        }
       }
 
       computeOccludedBuildingIds(

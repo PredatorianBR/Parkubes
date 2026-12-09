@@ -206,5 +206,6 @@ export interface VisualState {
   isWallClimbing?: boolean;
   wallClimbProgress?: number;
   isInWheat?: boolean;
+  isEnteringChimney?: boolean;
   roundOutcome?: 'celebrate' | 'cry' | null;
 }

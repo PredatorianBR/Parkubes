@@ -282,3 +282,129 @@ export function pickRandomDoor(
 export function shouldResetHomeownerAngerForRound(mode: GameMode, currentRound: number): boolean {
   return mode !== GameMode.HIDE_AND_SEEK || currentRound <= 1;
 }
+
+export const CHIMNEY_ENTER_DURATION = 0.72;
+
+export interface BuildingChimneyInfo {
+  id: string;
+  buildingId: string;
+  buildingCenterX: number;
+  buildingCenterZ: number;
+  worldX: number;
+  worldZ: number;
+  topY: number;
+  baseY: number;
+  halfWidth: number;
+  halfDepth: number;
+  isIndustrial: boolean;
+}
+
+export function extractBuildingChimneys(objects: VoxelObject[]): BuildingChimneyInfo[] {
+  const chimneys: BuildingChimneyInfo[] = [];
+
+  for (let i = 0; i < objects.length; i++) {
+    const obj = objects[i];
+    // Only extract chimneys for buildings that also have at least one exit door
+    if (!obj.doors || obj.doors.length === 0) continue;
+
+    const bx = obj.position[0];
+    const by = obj.position[1];
+    const bz = obj.position[2];
+    const isIndustrial = obj.type === 'factory';
+
+    if (obj.attachedChimneys && obj.attachedChimneys.length > 0) {
+      for (let c = 0; c < obj.attachedChimneys.length; c++) {
+        const ch = obj.attachedChimneys[c];
+        let dW = ch.scale[0];
+        const dH = ch.scale[1];
+        let dD = ch.scale[2];
+        if (ch.rotation !== undefined && Math.abs(Math.sin(ch.rotation)) > 0.5) {
+          const temp = dW;
+          dW = dD;
+          dD = temp;
+        }
+        const worldX = bx + ch.pos[0];
+        const absY = by + ch.pos[1];
+        const worldZ = bz + ch.pos[2];
+
+        chimneys.push({
+          id: `${obj.id}:chimney:${c}`,
+          buildingId: obj.id,
+          buildingCenterX: bx,
+          buildingCenterZ: bz,
+          worldX,
+          worldZ,
+          topY: absY + dH / 2,
+          baseY: absY - dH / 2,
+          halfWidth: dW / 2,
+          halfDepth: dD / 2,
+          isIndustrial,
+        });
+      }
+    }
+
+    if (obj.chimney) {
+      const worldX = obj.chimney.position[0];
+      const absY = obj.chimney.position[1];
+      const worldZ = obj.chimney.position[2];
+      const dW = obj.chimney.scale[0];
+      const dH = obj.chimney.scale[1];
+      const dD = obj.chimney.scale[2];
+
+      chimneys.push({
+        id: `${obj.id}:chimney:legacy`,
+        buildingId: obj.id,
+        buildingCenterX: bx,
+        buildingCenterZ: bz,
+        worldX,
+        worldZ,
+        topY: absY + dH / 2,
+        baseY: absY - dH / 2,
+        halfWidth: dW / 2,
+        halfDepth: dD / 2,
+        isIndustrial,
+      });
+    }
+  }
+
+  return chimneys;
+}
+
+/**
+ * Checks whether the player is pressing downward (S / ArrowDown / downward joystick drag)
+ * to enter a chimney when standing on top of it and pressing Jump.
+ */
+export function isDownwardChimneyInput(rawInputX: number, rawInputZ: number): boolean {
+  return rawInputZ <= -0.35 && Math.abs(rawInputZ) >= Math.abs(rawInputX) * 0.6;
+}
+
+/**
+ * Finds the chimney the character is standing directly on top of.
+ */
+export function findChimneyForEntry(
+  posX: number,
+  posY: number,
+  posZ: number,
+  chimneys: BuildingChimneyInfo[],
+  horizontalMargin = 0.45,
+  verticalTolerance = 0.45,
+): BuildingChimneyInfo | null {
+  let best: BuildingChimneyInfo | null = null;
+  let bestDistSq = Infinity;
+
+  for (let i = 0; i < chimneys.length; i++) {
+    const ch = chimneys[i];
+    if (Math.abs(posY - ch.topY) > verticalTolerance) continue;
+    const dx = Math.abs(posX - ch.worldX);
+    const dz = Math.abs(posZ - ch.worldZ);
+    if (dx > ch.halfWidth + horizontalMargin || dz > ch.halfDepth + horizontalMargin) continue;
+
+    const distSq = dx * dx + dz * dz;
+    if (distSq < bestDistSq) {
+      bestDistSq = distSq;
+      best = ch;
+    }
+  }
+
+  return best;
+}

@@ -239,7 +239,9 @@ class SoundEffectsEngine {
             master: parsed.master !== undefined ? clamp01(parsed.master) : DEFAULT_VOLUMES.master,
             ui: parsed.ui !== undefined ? clamp01(parsed.ui) : DEFAULT_VOLUMES.ui,
             footsteps:
-              parsed.footsteps !== undefined ? clamp01(parsed.footsteps) : DEFAULT_VOLUMES.footsteps,
+              parsed.footsteps !== undefined
+                ? clamp01(parsed.footsteps)
+                : DEFAULT_VOLUMES.footsteps,
             opponent:
               parsed.opponent !== undefined ? clamp01(parsed.opponent) : DEFAULT_VOLUMES.opponent,
             effects:
@@ -331,11 +333,7 @@ class SoundEffectsEngine {
     if (channel === 'master' && this.ctx && this.masterGain) {
       const now = this.ctx.currentTime;
       this.masterGain.gain.cancelScheduledValues(now);
-      this.masterGain.gain.setTargetAtTime(
-        this.muted ? 0 : 0.75 * this.volumes.master,
-        now,
-        0.02,
-      );
+      this.masterGain.gain.setTargetAtTime(this.muted ? 0 : 0.75 * this.volumes.master, now, 0.02);
     }
     return { ...this.volumes };
   }
@@ -586,10 +584,7 @@ class SoundEffectsEngine {
     const channelVol = opts.isOpponent ? this.volumes.opponent : this.volumes.footsteps;
     const ownScale = opts.isOpponent ? 0.9 : 0.42;
     const vol =
-      (0.2 + speedClamped * 0.36 + (opts.isRunning ? 0.1 : 0)) *
-      spatial *
-      ownScale *
-      channelVol;
+      (0.2 + speedClamped * 0.36 + (opts.isRunning ? 0.1 : 0)) * spatial * ownScale * channelVol;
     if (vol < 0.005) return;
 
     if (opts.surface === 'water') {
@@ -632,17 +627,9 @@ class SoundEffectsEngine {
     // Surface acoustic tuning
     const isHard = opts.surface === 'asphalt' || opts.surface === 'concrete';
     const baseFilterFreq =
-      opts.surface === 'concrete'
-        ? 2150
-        : opts.surface === 'asphalt'
-          ? 1650
-          : 780;
+      opts.surface === 'concrete' ? 2150 : opts.surface === 'asphalt' ? 1650 : 780;
     const baseThumpFreq =
-      opts.surface === 'concrete'
-        ? 195
-        : opts.surface === 'asphalt'
-          ? 155
-          : 112;
+      opts.surface === 'concrete' ? 195 : opts.surface === 'asphalt' ? 155 : 112;
     const dur = opts.isRunning ? 0.048 : 0.065;
 
     // 1. Textured shoe-surface scuff / tap
@@ -651,10 +638,7 @@ class SoundEffectsEngine {
     const filter = ctx.createBiquadFilter();
     filter.type = 'bandpass';
     filter.Q.value = isHard ? 1.5 : 0.9;
-    filter.frequency.setValueAtTime(
-      baseFilterFreq * pitchMult * (0.85 + speedClamped * 0.3),
-      now,
-    );
+    filter.frequency.setValueAtTime(baseFilterFreq * pitchMult * (0.85 + speedClamped * 0.3), now);
 
     const noiseGain = ctx.createGain();
     noiseGain.gain.setValueAtTime(0.001, now);
@@ -732,7 +716,10 @@ class SoundEffectsEngine {
     bp.type = 'bandpass';
     bp.Q.value = opts.surface === 'water' ? 1.8 : 1.2;
     bp.frequency.setValueAtTime((opts.surface === 'water' ? 420 : 340) * jitter, now);
-    bp.frequency.exponentialRampToValueAtTime((opts.surface === 'water' ? 1650 : 1450) * jitter, now + 0.11);
+    bp.frequency.exponentialRampToValueAtTime(
+      (opts.surface === 'water' ? 1650 : 1450) * jitter,
+      now + 0.11,
+    );
 
     const wGain = ctx.createGain();
     wGain.gain.setValueAtTime(0.001, now);
@@ -961,10 +948,108 @@ class SoundEffectsEngine {
   }
 
   /**
+   * Plays a classic NES Mario Bros.-inspired 3-chug descending pipe warp sound
+   * when entering a building through its rooftop chimney.
+   */
+  public playChimneyPipeDescent(opts?: {
+    distance?: number;
+    pan?: number;
+    isOpponent?: boolean;
+  }): void {
+    if (this.muted) return;
+    const distance = opts?.distance ?? 0;
+    const spatial = this.computeSpatialGain(distance, 22.0);
+    if (spatial < 0.02) return;
+
+    const channelVol = opts?.isOpponent ? this.volumes.opponent : this.volumes.effects;
+    const vol = 0.34 * spatial * channelVol;
+    if (vol < 0.005) return;
+
+    const ctx = this.ensureContext();
+    if (!ctx || ctx.state !== 'running') return;
+
+    const now = ctx.currentTime;
+    const dest = this.createDestination(ctx, opts?.pan ?? 0);
+
+    // Classic 3-burst stepped square sweep ("chug-chug-chug") paired with resonant triangle octave body
+    const burstOffsets = [0.0, 0.2, 0.4];
+    const stepFreqs = [587, 466, 370, 293, 220, 165, 123];
+    const stepDur = 0.019;
+    const burstDur = stepFreqs.length * stepDur + 0.02;
+
+    const lpf = ctx.createBiquadFilter();
+    lpf.type = 'lowpass';
+    lpf.Q.value = 1.2;
+    lpf.frequency.setValueAtTime(2200, now);
+    lpf.connect(dest);
+
+    for (let b = 0; b < burstOffsets.length; b++) {
+      const start = now + burstOffsets[b];
+
+      const sq = ctx.createOscillator();
+      sq.type = 'square';
+      const tri = ctx.createOscillator();
+      tri.type = 'triangle';
+
+      for (let s = 0; s < stepFreqs.length; s++) {
+        const tStep = start + s * stepDur;
+        const f = stepFreqs[s];
+        sq.frequency.setValueAtTime(f, tStep);
+        tri.frequency.setValueAtTime(f * 0.5, tStep);
+      }
+
+      const sqGain = ctx.createGain();
+      sqGain.gain.setValueAtTime(0.001, start);
+      sqGain.gain.linearRampToValueAtTime(vol * 0.32, start + 0.006);
+      sqGain.gain.setValueAtTime(vol * 0.28, start + burstDur - 0.035);
+      sqGain.gain.exponentialRampToValueAtTime(0.001, start + burstDur);
+
+      const triGain = ctx.createGain();
+      triGain.gain.setValueAtTime(0.001, start);
+      triGain.gain.linearRampToValueAtTime(vol * 0.18, start + 0.006);
+      triGain.gain.setValueAtTime(vol * 0.15, start + burstDur - 0.035);
+      triGain.gain.exponentialRampToValueAtTime(0.001, start + burstDur);
+
+      sq.connect(sqGain);
+      sqGain.connect(lpf);
+      tri.connect(triGain);
+      triGain.connect(dest);
+
+      sq.start(start);
+      sq.stop(start + burstDur + 0.015);
+      tri.start(start);
+      tri.stop(start + burstDur + 0.015);
+    }
+
+    // Subtle descending brick/air shaft whisper to ground the retro effect in the voxel world
+    if (this.noiseBuffer) {
+      const slide = ctx.createBufferSource();
+      slide.buffer = this.noiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.Q.value = 1.6;
+      bp.frequency.setValueAtTime(560, now);
+      bp.frequency.exponentialRampToValueAtTime(220, now + 0.58);
+
+      const sGain = ctx.createGain();
+      sGain.gain.setValueAtTime(0.001, now);
+      sGain.gain.linearRampToValueAtTime(vol * 0.08, now + 0.04);
+      sGain.gain.exponentialRampToValueAtTime(0.001, now + 0.6);
+
+      slide.connect(bp);
+      bp.connect(sGain);
+      sGain.connect(dest);
+      slide.start(now, Math.random() * 0.3, 0.62);
+    }
+  }
+
+  /**
    * Synthesizes a cartoon-style angry human voice grumbling/yelling using dual vocal formant filters.
    * `anger` (0..1) progressively increases volume, pitch intensity, syllable count, speed, and range.
    */
-  public playHomeownerGrumble(opts: { distance?: number; pan?: number; anger?: number } = {}): void {
+  public playHomeownerGrumble(
+    opts: { distance?: number; pan?: number; anger?: number } = {},
+  ): void {
     if (this.muted || this.volumes.effects < 0.01) return;
     const ctx = this.ensureContext();
     if (!ctx || ctx.state !== 'running') return;
@@ -994,7 +1079,7 @@ class SoundEffectsEngine {
     let t = now;
 
     for (let i = 0; i < syllableCount; i++) {
-      const dur = (0.095 - anger * 0.03) + Math.random() * 0.04;
+      const dur = 0.095 - anger * 0.03 + Math.random() * 0.04;
       const [f1Freq, f2Freq] = vowels[Math.floor(Math.random() * vowels.length)];
       const pitchStart = basePitch * (0.9 + Math.random() * (0.25 + anger * 0.25));
       const pitchEnd =
