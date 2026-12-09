@@ -58,6 +58,11 @@ const scratchState: EntityPhysicsState = {
   isWallClimbing: false,
   wallClimbProgress: 0,
   wallClimbDir: wallClimbDirScratch,
+  isInWater: false,
+  didMoveHorizontally: false,
+  didSprintHorizontally: false,
+  landedOnCushion: false,
+  cushionBounce: false,
 };
 
 const scratchActions: PhysicsInput['actions'] = {
@@ -130,6 +135,7 @@ export const updatePlayerPhysics = (
     faceAngle: number;
     railX: number;
     railZ: number;
+    isPole?: boolean;
   }[],
   aiInput?: {
     moveDir: THREE.Vector3;
@@ -437,5 +443,7 @@ export const updatePlayerPhysics = (
     justLanded,
     isWallClimbing: nextState.isWallClimbing,
     wallClimbProgress: nextState.wallClimbProgress,
+    landedOnCushion: !!nextState.landedOnCushion,
+    cushionBounce: !!nextState.cushionBounce,
   };
 };

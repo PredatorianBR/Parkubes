@@ -205,6 +205,7 @@ export const Character: React.FC<CharacterProps> = React.memo(
         const isWallClimbing = vs.isWallClimbing ?? _isWallClimbing;
         const wallClimbProgress = vs.wallClimbProgress ?? _wallClimbProgress;
         const isEnteringChimney = Boolean(vs.isEnteringChimney);
+        const isInHideProp = Boolean(vs.isInHideProp);
 
         const stunTimeLeft = stunTimerRef?.current || 0;
         const time = state.clock.elapsedTime;
@@ -256,7 +257,8 @@ export const Character: React.FC<CharacterProps> = React.memo(
           !isLadderSliding &&
           !isWallClimbing &&
           !isCharging &&
-          !isEnteringChimney;
+          !isEnteringChimney &&
+          !isInHideProp;
 
         const targetHiding = isActivelyHiding ? 1.0 : 0.0;
         if (hidingProgress.current < targetHiding) {
@@ -1321,7 +1323,7 @@ export const Character: React.FC<CharacterProps> = React.memo(
         }
 
         const isCharacterVisible = groupRef.current ? groupRef.current.visible !== false : visible;
-        const showXRayMeshes = !isEnteringChimney;
+        const showXRayMeshes = !isEnteringChimney && !isInHideProp;
         if (xrayHeadRef.current && xrayHeadRef.current.visible !== showXRayMeshes) {
           xrayHeadRef.current.visible = showXRayMeshes;
         }

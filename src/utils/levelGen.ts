@@ -1023,7 +1023,24 @@ export const generateCityLevel = (
       if (type === 'factory')
         baseColor = colors.factory[Math.floor(Math.random() * colors.factory.length)];
 
-      const assignedWindows: { pos: Position; rot: [number, number, number] }[] = [];
+      const assignedWindows: {
+        pos: Position;
+        rot: [number, number, number];
+        flowerBox?: { color: string; accentColor: string };
+      }[] = [];
+      const FLOWER_PAIRS: readonly [string, string][] = [
+        ['#f43f5e', '#facc15'],
+        ['#ec4899', '#fde047'],
+        ['#fb923c', '#fef08a'],
+        ['#a855f7', '#f472b6'],
+        ['#38bdf8', '#facc15'],
+      ];
+      const pickWindowFlowerBox = (): { color: string; accentColor: string } | undefined => {
+        const chance = type === 'house' ? 0.55 : type === 'highrise' ? 0.25 : 0;
+        if (chance <= 0 || Math.random() >= chance) return undefined;
+        const pair = FLOWER_PAIRS[Math.floor(Math.random() * FLOWER_PAIRS.length)];
+        return { color: pair[0], accentColor: pair[1] };
+      };
       const attachedChimneys: {
         pos: Position;
         scale: Position;
@@ -1045,6 +1062,14 @@ export const generateCityLevel = (
       }[] = [];
       const assignedLadders: { pos: Position; rot: [number, number, number]; height: number }[] =
         [];
+      const assignedAwnings: {
+        pos: Position;
+        rot: [number, number, number];
+        width: number;
+        depth: number;
+        color: string;
+        stripeColor: string;
+      }[] = [];
 
       let placedCount = 0;
       for (let i = 0; i < fillW; i++) {
@@ -1437,7 +1462,7 @@ export const generateCityLevel = (
                   pos: [worldX - cx, scaleY / 2 - height / 2, worldZ - cz],
                   scale: [2.0, scaleY, 2.0],
                   color: colors.chimneyResidential,
-                  smoke: Math.random() > 0.5,
+                  smoke: Math.random() < 0.6,
                   rotation: f.rot,
                 });
               }
@@ -1593,6 +1618,7 @@ export const generateCityLevel = (
               assignedWindows.push({
                 pos: [worldX - cx, worldYWin, worldZ - cz],
                 rot: f.rotVec,
+                flowerBox: pickWindowFlowerBox(),
               });
               f.hasWindow = true;
               groundFloorHasWindow = true;
@@ -1657,6 +1683,7 @@ export const generateCityLevel = (
                 assignedWindows.push({
                   pos: [worldX - cx, wY, worldZ - cz],
                   rot: f.rotVec,
+                  flowerBox: pickWindowFlowerBox(),
                 });
                 f.hasWindow = true;
                 groundFloorHasWindow = true;
@@ -1806,6 +1833,7 @@ export const generateCityLevel = (
               assignedWindows.push({
                 pos: [worldX - cx, worldYWin, worldZ - cz],
                 rot: f.rotVec,
+                flowerBox: pickWindowFlowerBox(),
               });
               f.hasWindow = true;
             }
@@ -1958,6 +1986,90 @@ export const generateCityLevel = (
                   break;
                 }
               }
+            }
+          }
+        }
+
+        // PASS 3.5: Protective Striped Awnings on houses and highrises (cushion falls from rooftops)
+        if (type === 'house' || type === 'highrise') {
+          const AWNING_COLORS: readonly [string, string][] = [
+            ['#dc2626', '#fef2f2'],
+            ['#2563eb', '#eff6ff'],
+            ['#16a34a', '#f0fdf4'],
+            ['#ea580c', '#fff7ed'],
+            ['#7c3aed', '#f5f3ff'],
+          ];
+          const canPlaceAwningAt = (
+            worldX: number,
+            worldZ: number,
+            normX: number,
+            normZ: number,
+          ) => {
+            const tanX = Math.abs(normX) > 0.5 ? 0 : 1;
+            const tanZ = Math.abs(normX) > 0.5 ? 1 : 0;
+            for (let t = -1; t <= 1; t++) {
+              for (let d = 1; d <= 2; d++) {
+                const wx = Math.floor(worldX + tanX * t + normX * d);
+                const wz = Math.floor(worldZ + tanZ * t + normZ * d);
+                const gx = wx + halfSize;
+                const gz = wz + halfSize;
+                if (gx < 2 || gx >= size - 2 || gz < 2 || gz >= size - 2) return false;
+                if (tGrid[gx][gz] !== 0 || chimneyProtrusionTiles.has(`${gx},${gz}`)) {
+                  return false;
+                }
+              }
+            }
+            const awLx = worldX + normX * 1.05 - cx;
+            const awLz = worldZ + normZ * 1.05 - cz;
+            for (const lad of assignedLadders) {
+              if (Math.hypot(awLx - lad.pos[0], awLz - lad.pos[2]) < 3.0) return false;
+            }
+            for (const ch of attachedChimneys) {
+              if (Math.hypot(awLx - ch.pos[0], awLz - ch.pos[2]) < 3.0) return false;
+            }
+            for (const existing of assignedAwnings) {
+              if (Math.hypot(awLx - existing.pos[0], awLz - existing.pos[2]) < 4.0) return false;
+            }
+            return true;
+          };
+
+          for (const door of assignedDoors) {
+            if (door.type !== 'standard' || Math.random() >= 0.75) continue;
+            const normX = Math.sin(door.rot[1]);
+            const normZ = Math.cos(door.rot[1]);
+            const worldX = cx + door.pos[0];
+            const worldZ = cz + door.pos[2];
+            if (!canPlaceAwningAt(worldX, worldZ, normX, normZ)) continue;
+
+            const pal = AWNING_COLORS[Math.floor(Math.random() * AWNING_COLORS.length)];
+            assignedAwnings.push({
+              pos: [worldX + normX * 1.05 - cx, 4.75 - height / 2, worldZ + normZ * 1.05 - cz],
+              rot: door.rot,
+              width: 3.2,
+              depth: 2.1,
+              color: pal[0],
+              stripeColor: pal[1],
+            });
+          }
+
+          if (assignedAwnings.length === 0 && height >= 12) {
+            for (const slot of groundSlots) {
+              const normX = slot.f.normal.dx;
+              const normZ = slot.f.normal.dz;
+              const wx = slot.worldPosX ?? slot.f.columns[slot.x].worldX + 0.5;
+              const wz = slot.worldPosZ ?? slot.f.columns[slot.x].worldZ + 0.5;
+              if (!canPlaceAwningAt(wx, wz, normX, normZ)) continue;
+
+              const pal = AWNING_COLORS[Math.floor(Math.random() * AWNING_COLORS.length)];
+              assignedAwnings.push({
+                pos: [wx + normX * 1.05 - cx, 4.75 - height / 2, wz + normZ * 1.05 - cz],
+                rot: slot.f.rotVec,
+                width: 3.2,
+                depth: 2.1,
+                color: pal[0],
+                stripeColor: pal[1],
+              });
+              break;
             }
           }
         }
@@ -2144,6 +2256,7 @@ export const generateCityLevel = (
           doors: assignedDoors,
           acs: assignedACs,
           ladders: assignedLadders,
+          awnings: assignedAwnings,
         };
         objects.push(buildingObj);
       };
@@ -2632,6 +2745,460 @@ export const generateCityLevel = (
     }
   }
 
+  // Interactive Street & Yard Props (Cars with alarms, Tractors near farms, Dumpsters, Bins/Crates, Streetlamps, Hydrants)
+  const doorAndLadderClearance = new Set<string>();
+  const markClearanceRadius = (wx: number, wz: number, radiusTiles: number) => {
+    const cxTile = Math.floor(wx + halfSize);
+    const czTile = Math.floor(wz + halfSize);
+    for (let dx = -radiusTiles; dx <= radiusTiles; dx++) {
+      for (let dz = -radiusTiles; dz <= radiusTiles; dz++) {
+        const nx = cxTile + dx;
+        const nz = czTile + dz;
+        if (nx >= 0 && nx < size && nz >= 0 && nz < size) {
+          doorAndLadderClearance.add(`${nx},${nz}`);
+        }
+      }
+    }
+  };
+  for (let oi = 0; oi < objects.length; oi++) {
+    const o = objects[oi];
+    if (o.doors) {
+      for (let di = 0; di < o.doors.length; di++) {
+        markClearanceRadius(
+          o.position[0] + o.doors[di].pos[0],
+          o.position[2] + o.doors[di].pos[2],
+          3,
+        );
+      }
+    }
+    if (o.ladders) {
+      for (let li = 0; li < o.ladders.length; li++) {
+        markClearanceRadius(
+          o.position[0] + o.ladders[li].pos[0],
+          o.position[2] + o.ladders[li].pos[2],
+          3,
+        );
+      }
+    }
+  }
+
+  const canPlaceGroundProp = (
+    gx: number,
+    gz: number,
+    tilesW: number,
+    tilesD: number,
+    surfaceCheck: (surf: number) => boolean,
+    clearance = MIN_WALKABLE_GAP,
+  ): boolean => {
+    if (
+      gx < MIN_WALKABLE_GAP ||
+      gx + tilesW > size - MIN_WALKABLE_GAP ||
+      gz < MIN_WALKABLE_GAP ||
+      gz + tilesD > size - MIN_WALKABLE_GAP
+    ) {
+      return false;
+    }
+    for (let dx = 0; dx < tilesW; dx++) {
+      for (let dz = 0; dz < tilesD; dz++) {
+        const sx = (gx + dx) * GRID_SCALE;
+        const sz = (gz + dz) * GRID_SCALE;
+        if (!surfaceCheck(sGrid[sx]?.[sz] ?? 0)) return false;
+      }
+    }
+    for (let dx = -clearance; dx < tilesW + clearance; dx++) {
+      for (let dz = -clearance; dz < tilesD + clearance; dz++) {
+        const nx = gx + dx;
+        const nz = gz + dz;
+        if (nx < 0 || nx >= size || nz < 0 || nz >= size) return false;
+        const key = `${nx},${nz}`;
+        if (
+          tGrid[nx][nz] !== 0 ||
+          chimneyProtrusionTiles.has(key) ||
+          doorAndLadderClearance.has(key) ||
+          isWaterLogic(nx - halfSize, nz - halfSize)
+        ) {
+          return false;
+        }
+      }
+    }
+    return true;
+  };
+
+  const occupyPropTiles = (gx: number, gz: number, tilesW: number, tilesD: number) => {
+    for (let dx = 0; dx < tilesW; dx++) {
+      for (let dz = 0; dz < tilesD; dz++) {
+        tGrid[gx + dx][gz + dz] = 7;
+      }
+    }
+  };
+
+  const hasFarmNeighbor = (gx: number, gz: number, minDist: number, maxDist: number): boolean => {
+    const x0 = Math.max(0, gx - maxDist);
+    const x1 = Math.min(size - 1, gx + maxDist);
+    const z0 = Math.max(0, gz - maxDist);
+    const z1 = Math.min(size - 1, gz + maxDist);
+    let found = false;
+    for (let nx = x0; nx <= x1; nx++) {
+      for (let nz = z0; nz <= z1; nz++) {
+        if (tGrid[nx][nz] === 4) {
+          const d = Math.hypot(nx - gx, nz - gz);
+          if (d < minDist) return false;
+          if (d <= maxDist) found = true;
+        }
+      }
+    }
+    return found;
+  };
+
+  const hasStreetOrYardNeighbor = (gx: number, gz: number): boolean => {
+    for (let dx = -2; dx <= 2; dx++) {
+      for (let dz = -2; dz <= 2; dz++) {
+        const s = sGrid[(gx + dx) * GRID_SCALE]?.[(gz + dz) * GRID_SCALE];
+        if (s === 2 || s === 3) return true;
+      }
+    }
+    return false;
+  };
+
+  const shuffleArray = <T>(arr: T[]): T[] => {
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = arr[i];
+      arr[i] = arr[j];
+      arr[j] = tmp;
+    }
+    return arr;
+  };
+
+  interface PropCandidate {
+    gx: number;
+    gz: number;
+    tw: number;
+    td: number;
+    horiz: boolean;
+    cxP: number;
+    czP: number;
+    tier: 1 | 2;
+  }
+
+  const collectPropCandidates = (
+    shapes: { tw: number; td: number; horiz: boolean }[],
+    preferredSurface: (s: number) => boolean,
+    fallbackSurface: ((s: number) => boolean) | null,
+    extraFilter?: (gx: number, gz: number, tw: number, td: number, tier: 1 | 2) => boolean,
+  ): PropCandidate[] => {
+    const tier1: PropCandidate[] = [];
+    const tier2: PropCandidate[] = [];
+    for (let gx = MIN_WALKABLE_GAP; gx < size - MIN_WALKABLE_GAP; gx++) {
+      for (let gz = MIN_WALKABLE_GAP; gz < size - MIN_WALKABLE_GAP; gz++) {
+        const sh = shapes[(gx + gz) % shapes.length];
+        if (canPlaceGroundProp(gx, gz, sh.tw, sh.td, preferredSurface, MIN_WALKABLE_GAP)) {
+          if (!extraFilter || extraFilter(gx, gz, sh.tw, sh.td, 1)) {
+            tier1.push({
+              gx,
+              gz,
+              tw: sh.tw,
+              td: sh.td,
+              horiz: sh.horiz,
+              cxP: gx - halfSize + sh.tw / 2,
+              czP: gz - halfSize + sh.td / 2,
+              tier: 1,
+            });
+          }
+        } else if (
+          fallbackSurface &&
+          canPlaceGroundProp(gx, gz, sh.tw, sh.td, fallbackSurface, MIN_WALKABLE_GAP)
+        ) {
+          if (!extraFilter || extraFilter(gx, gz, sh.tw, sh.td, 2)) {
+            tier2.push({
+              gx,
+              gz,
+              tw: sh.tw,
+              td: sh.td,
+              horiz: sh.horiz,
+              cxP: gx - halfSize + sh.tw / 2,
+              czP: gz - halfSize + sh.td / 2,
+              tier: 2,
+            });
+          }
+        }
+      }
+    }
+    return [...shuffleArray(tier1), ...shuffleArray(tier2)];
+  };
+
+  const paintPropFootprint = (
+    gx: number,
+    gz: number,
+    tw: number,
+    td: number,
+    surfaceVal: number,
+  ) => {
+    for (let dx = 0; dx < tw; dx++) {
+      for (let dz = 0; dz < td; dz++) {
+        paintSurfaceLogicTile(gx + dx, gz + dz, surfaceVal);
+      }
+    }
+  };
+
+  const CAR_COLORS = ['#ef4444', '#3b82f6', '#eab308', '#e2e8f0', '#475569', '#10b981', '#f97316'];
+  const mapScaleFactor = Math.max(0.75, size / 96);
+
+  // 1. Parked Cars with Alarms along Streets & Urban Parking Bays
+  const targetCars = Math.round((4 + Math.floor(Math.random() * 4)) * mapScaleFactor);
+  const placedCars: [number, number][] = [];
+  const carCandidates = collectPropCandidates(
+    [
+      { tw: 4, td: 2, horiz: true },
+      { tw: 2, td: 4, horiz: false },
+    ],
+    (s) => s === 2,
+    (s) => s === 0 || s === 2 || s === 3,
+    (gx, gz, tw, td, tier) => {
+      if (tier === 1) return true;
+      const midX = gx + Math.floor(tw / 2);
+      const midZ = gz + Math.floor(td / 2);
+      return hasStreetOrYardNeighbor(gx, gz) || hasStreetOrYardNeighbor(midX, midZ);
+    },
+  );
+  for (let ci = 0; ci < carCandidates.length && placedCars.length < targetCars; ci++) {
+    const c = carCandidates[ci];
+    if (placedCars.some(([px, pz]) => Math.hypot(px - c.cxP, pz - c.czP) < 9)) continue;
+    if (
+      !canPlaceGroundProp(
+        c.gx,
+        c.gz,
+        c.tw,
+        c.td,
+        (s) => s === 0 || s === 2 || s === 3,
+        MIN_WALKABLE_GAP,
+      )
+    ) {
+      continue;
+    }
+
+    occupyPropTiles(c.gx, c.gz, c.tw, c.td);
+    if (c.tier === 2) paintPropFootprint(c.gx, c.gz, c.tw, c.td, 2);
+    placedCars.push([c.cxP, c.czP]);
+    const color = CAR_COLORS[Math.floor(Math.random() * CAR_COLORS.length)];
+    objects.push({
+      id: uid(`car-${c.gx}-${c.gz}-${placedCars.length}`),
+      position: [c.cxP, 1.72 / 2, c.czP],
+      scale: [3.8, 1.72, 1.9],
+      rotation: c.horiz ? 0 : Math.PI / 2,
+      color,
+      accentColor: '#e0f2fe',
+      hasAlarm: true,
+      type: 'car',
+    });
+  }
+
+  // 2. Farm Tractors near cultivated fields
+  const farmPresent = currentArea.farm > 0;
+  if (farmPresent) {
+    const targetTractors = Math.max(
+      1,
+      Math.round((2 + Math.floor(Math.random() * 2)) * mapScaleFactor),
+    );
+    const placedTractors: [number, number][] = [];
+    const tractorCandidates = collectPropCandidates(
+      [
+        { tw: 3, td: 2, horiz: true },
+        { tw: 2, td: 3, horiz: false },
+      ],
+      (s) => s === 0 || s === 3 || s === 2,
+      null,
+      (gx, gz, tw, td) => hasFarmNeighbor(gx + Math.floor(tw / 2), gz + Math.floor(td / 2), 2, 11),
+    );
+    for (
+      let ti = 0;
+      ti < tractorCandidates.length && placedTractors.length < targetTractors;
+      ti++
+    ) {
+      const c = tractorCandidates[ti];
+      if (placedTractors.some(([px, pz]) => Math.hypot(px - c.cxP, pz - c.czP) < 10)) continue;
+      if (
+        !canPlaceGroundProp(
+          c.gx,
+          c.gz,
+          c.tw,
+          c.td,
+          (s) => s === 0 || s === 3 || s === 2,
+          MIN_WALKABLE_GAP,
+        )
+      ) {
+        continue;
+      }
+
+      occupyPropTiles(c.gx, c.gz, c.tw, c.td);
+      placedTractors.push([c.cxP, c.czP]);
+      const isGreen = Math.random() < 0.65;
+      objects.push({
+        id: uid(`tractor-${c.gx}-${c.gz}-${placedTractors.length}`),
+        position: [c.cxP, 1.8 / 2, c.czP],
+        scale: [2.8, 1.8, 1.9],
+        rotation: c.horiz ? 0 : Math.PI / 2,
+        color: isGreen ? '#16a34a' : '#dc2626',
+        accentColor: '#facc15',
+        type: 'tractor',
+      });
+    }
+  }
+
+  // 3. Shock-Absorbing Dumpsters in yards & street edges
+  const targetDumpsters = Math.round((3 + Math.floor(Math.random() * 4)) * mapScaleFactor);
+  const placedDumpsters: [number, number][] = [];
+  const dumpsterCandidates = collectPropCandidates(
+    [
+      { tw: 3, td: 2, horiz: true },
+      { tw: 2, td: 3, horiz: false },
+    ],
+    (s) => s === 2 || s === 3,
+    (s) => s === 0 || s === 2 || s === 3,
+    (gx, gz, tw, td, tier) => {
+      if (tier === 1) return true;
+      const midX = gx + Math.floor(tw / 2);
+      const midZ = gz + Math.floor(td / 2);
+      return hasStreetOrYardNeighbor(midX, midZ) || hasNearbyUrbanBuilding(midX, midZ, 4);
+    },
+  );
+  for (
+    let di = 0;
+    di < dumpsterCandidates.length && placedDumpsters.length < targetDumpsters;
+    di++
+  ) {
+    const c = dumpsterCandidates[di];
+    if (placedDumpsters.some(([px, pz]) => Math.hypot(px - c.cxP, pz - c.czP) < 9)) continue;
+    if (
+      !canPlaceGroundProp(
+        c.gx,
+        c.gz,
+        c.tw,
+        c.td,
+        (s) => s === 0 || s === 2 || s === 3,
+        MIN_WALKABLE_GAP,
+      )
+    ) {
+      continue;
+    }
+
+    occupyPropTiles(c.gx, c.gz, c.tw, c.td);
+    if (c.tier === 2) paintPropFootprint(c.gx, c.gz, c.tw, c.td, 3);
+    placedDumpsters.push([c.cxP, c.czP]);
+    objects.push({
+      id: uid(`dumpster-${c.gx}-${c.gz}-${placedDumpsters.length}`),
+      position: [c.cxP, 1.75 / 2, c.czP],
+      scale: [2.6, 1.75, 1.8],
+      rotation: c.horiz ? 0 : Math.PI / 2,
+      color: Math.random() < 0.6 ? '#166534' : '#1e3a5f',
+      accentColor: '#1e293b',
+      type: 'dumpster',
+    });
+  }
+
+  // 4. Semi-Effective Street Hideouts: Open Bins & Wooden Crates
+  const targetHideProps = Math.round((5 + Math.floor(Math.random() * 4)) * mapScaleFactor);
+  const placedHideProps: [number, number][] = [];
+  const hideCandidates = collectPropCandidates(
+    [{ tw: 2, td: 2, horiz: true }],
+    (s) => s === 2 || s === 3,
+    (s) => s === 0 || s === 2 || s === 3,
+    (gx, gz, tw, td, tier) => {
+      if (tier === 1) return true;
+      const midX = gx + Math.floor(tw / 2);
+      const midZ = gz + Math.floor(td / 2);
+      return hasStreetOrYardNeighbor(midX, midZ) || hasNearbyUrbanBuilding(midX, midZ, 4);
+    },
+  );
+  for (let hi = 0; hi < hideCandidates.length && placedHideProps.length < targetHideProps; hi++) {
+    const c = hideCandidates[hi];
+    if (placedHideProps.some(([px, pz]) => Math.hypot(px - c.cxP, pz - c.czP) < 7.5)) continue;
+    if (
+      !canPlaceGroundProp(
+        c.gx,
+        c.gz,
+        c.tw,
+        c.td,
+        (s) => s === 0 || s === 2 || s === 3,
+        MIN_WALKABLE_GAP,
+      )
+    ) {
+      continue;
+    }
+
+    occupyPropTiles(c.gx, c.gz, c.tw, c.td);
+    if (c.tier === 2) paintPropFootprint(c.gx, c.gz, c.tw, c.td, 3);
+    const idx = placedHideProps.length;
+    placedHideProps.push([c.cxP, c.czP]);
+    const isBin = idx % 2 === 0;
+    objects.push({
+      id: uid(`${isBin ? 'bin' : 'crate'}-${c.gx}-${c.gz}-${idx}`),
+      position: [c.cxP, 2.35 / 2, c.czP],
+      scale: [1.7, 2.35, 1.7],
+      rotation: Math.floor(Math.random() * 4) * (Math.PI / 2),
+      color: isBin ? '#334155' : '#a16207',
+      accentColor: isBin ? '#64748b' : '#713f12',
+      type: isBin ? 'bin' : 'crate',
+    });
+  }
+
+  // 5. Climbable Streetlamps along streets
+  const targetStreetlamps = Math.round((6 + Math.floor(Math.random() * 4)) * mapScaleFactor);
+  const placedStreetlamps: [number, number][] = [];
+  for (let i = 0; i < targetStreetlamps; i++) {
+    for (let attempt = 0; attempt < 50; attempt++) {
+      const gx = MIN_WALKABLE_GAP + Math.floor(Math.random() * (size - 1 - MIN_WALKABLE_GAP * 2));
+      const gz = MIN_WALKABLE_GAP + Math.floor(Math.random() * (size - 1 - MIN_WALKABLE_GAP * 2));
+      const cxP = gx - halfSize + 0.5;
+      const czP = gz - halfSize + 0.5;
+      if (placedStreetlamps.some(([px, pz]) => Math.hypot(px - cxP, pz - czP) < 10)) continue;
+      if (!canPlaceGroundProp(gx, gz, 1, 1, (s) => s === 2 || s === 3, MIN_WALKABLE_GAP)) {
+        continue;
+      }
+      if (!hasStreetOrYardNeighbor(gx, gz)) continue;
+
+      occupyPropTiles(gx, gz, 1, 1);
+      placedStreetlamps.push([cxP, czP]);
+      objects.push({
+        id: uid(`streetlamp-${gx}-${gz}-${i}`),
+        position: [cxP, 6.8 / 2, czP],
+        scale: [0.35, 6.8, 0.35],
+        rotation: Math.floor(Math.random() * 4) * (Math.PI / 2),
+        color: '#1e293b',
+        accentColor: '#fef08a',
+        type: 'streetlamp',
+      });
+      break;
+    }
+  }
+
+  // 6. Decorative Fire Hydrants along sidewalks & street corners
+  const targetHydrants = Math.round((6 + Math.floor(Math.random() * 4)) * mapScaleFactor);
+  const placedHydrants: [number, number][] = [];
+  for (let i = 0; i < targetHydrants; i++) {
+    for (let attempt = 0; attempt < 45; attempt++) {
+      const gx = MIN_WALKABLE_GAP + Math.floor(Math.random() * (size - 1 - MIN_WALKABLE_GAP * 2));
+      const gz = MIN_WALKABLE_GAP + Math.floor(Math.random() * (size - 1 - MIN_WALKABLE_GAP * 2));
+      const cxP = gx - halfSize + 0.5;
+      const czP = gz - halfSize + 0.5;
+      if (placedHydrants.some(([px, pz]) => Math.hypot(px - cxP, pz - czP) < 9)) continue;
+      if (!canPlaceGroundProp(gx, gz, 1, 1, (s) => s === 2 || s === 3, 1)) continue;
+
+      occupyPropTiles(gx, gz, 1, 1);
+      placedHydrants.push([cxP, czP]);
+      objects.push({
+        id: uid(`hydrant-${gx}-${gz}-${i}`),
+        position: [cxP, 1.15 / 2, czP],
+        scale: [0.65, 1.15, 0.65],
+        rotation: Math.floor(Math.random() * 4) * (Math.PI / 2),
+        color: '#dc2626',
+        accentColor: '#cbd5e1',
+        type: 'hydrant',
+      });
+      break;
+    }
+  }
+
   // Foliage (Flowers and Grass clumps) — spawn naturally on open grass tiles only
   const foliageClusterCount = Math.floor(size * (settings.ratios.foliage / 20) * 1.5);
   const flowerColors = [
@@ -2735,14 +3302,41 @@ export const generateCityLevel = (
       return;
     }
 
-    if (obj.type === 'wheat' || obj.type === 'foliage') {
-      // Wheat and foliage should be non-collidable for gameplay
+    if (obj.type === 'wheat' || obj.type === 'foliage' || obj.type === 'hydrant') {
+      // Wheat, foliage, and decorative hydrants should be non-collidable for gameplay
       return;
     }
 
-    const w = obj.scale[0];
+    if (obj.type === 'streetlamp') {
+      // Only the top lantern acts as a standable perch; the slender pole is climbable via ladderZones
+      collisionGrid.insert({
+        minX: obj.position[0] - 0.75,
+        minY: 6.5,
+        minZ: obj.position[2] - 0.75,
+        maxX: obj.position[0] + 0.75,
+        maxY: 6.8,
+        maxZ: obj.position[2] + 0.75,
+      });
+      return;
+    }
+
+    let w = obj.scale[0];
     const h = obj.scale[1];
-    const d = obj.scale[2];
+    let d = obj.scale[2];
+
+    if (
+      (obj.type === 'car' ||
+        obj.type === 'tractor' ||
+        obj.type === 'dumpster' ||
+        obj.type === 'bin' ||
+        obj.type === 'crate') &&
+      obj.rotation !== undefined &&
+      Math.abs(Math.sin(obj.rotation)) > 0.5
+    ) {
+      const temp = w;
+      w = d;
+      d = temp;
+    }
 
     const posX = obj.position[0];
     const posY = obj.position[1];
@@ -2750,7 +3344,8 @@ export const generateCityLevel = (
 
     const topY = posY + h / 2;
     const botY = posY - h / 2;
-    const collisionTop = topY + (obj.type !== 'ruin' && obj.type !== 'bush' ? 0.3 : 0);
+    const isBuildingHull = obj.type === 'box' || obj.type === 'factory' || obj.type === 'highrise';
+    const collisionTop = topY + (isBuildingHull ? 0.3 : 0);
 
     // Procedural building footprints using multiple collision strips
     if (obj.shape && obj.shape.active) {
@@ -2815,12 +3410,13 @@ export const generateCityLevel = (
           maxX: posX + w / 2,
           maxY: collisionTop,
           maxZ: posZ + d / 2,
+          ...(obj.type === 'dumpster' ? { cushionFall: true, bounceStrength: 0 } : {}),
         });
       }
     }
   });
 
-  // --- SECOND PASS: collision boxes for ALL DETAILS (chimneys, ACs) ---
+  // --- SECOND PASS: collision boxes for ALL DETAILS (chimneys, ACs, awnings) ---
   objects.forEach((obj) => {
     const details = [
       ...(obj.attachedChimneys || []).map((c) => ({
@@ -2859,9 +3455,34 @@ export const generateCityLevel = (
         maxZ: absZ + dD / 2,
       });
     });
+
+    (obj.awnings ?? []).forEach((aw) => {
+      let awW = aw.width;
+      let awD = aw.depth;
+      if (Math.abs(Math.sin(aw.rot[1])) > 0.5) {
+        const temp = awW;
+        awW = awD;
+        awD = temp;
+      }
+
+      const absX = obj.position[0] + aw.pos[0];
+      const absY = obj.position[1] + aw.pos[1];
+      const absZ = obj.position[2] + aw.pos[2];
+
+      collisionGrid.insert({
+        minX: absX - awW / 2,
+        minY: absY - 0.2,
+        minZ: absZ - awD / 2,
+        maxX: absX + awW / 2,
+        maxY: absY + 0.3,
+        maxZ: absZ + awD / 2,
+        cushionFall: true,
+        bounceStrength: 1.0,
+      });
+    });
   });
 
-  // --- THIRD PASS: Collect ladder zones for physics ---
+  // --- THIRD PASS: Collect ladder & climbable pole zones for physics ---
   const ladderZones: {
     minX: number;
     minY: number;
@@ -2872,8 +3493,26 @@ export const generateCityLevel = (
     faceAngle: number;
     railX: number;
     railZ: number;
+    isPole?: boolean;
   }[] = [];
   objects.forEach((obj) => {
+    if (obj.type === 'streetlamp') {
+      const zoneRadius = 1.55;
+      ladderZones.push({
+        minX: obj.position[0] - zoneRadius,
+        minY: 0,
+        minZ: obj.position[2] - zoneRadius,
+        maxX: obj.position[0] + zoneRadius,
+        maxY: 6.8,
+        maxZ: obj.position[2] + zoneRadius,
+        faceAngle: 0,
+        railX: obj.position[0],
+        railZ: obj.position[2],
+        isPole: true,
+      });
+      return;
+    }
+
     if (!obj.ladders || obj.ladders.length === 0) return;
     obj.ladders.forEach((ladder) => {
       // Ladder pos is relative to building center (obj.position)

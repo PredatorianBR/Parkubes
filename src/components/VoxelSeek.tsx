@@ -9,6 +9,7 @@ import {
   GameSettings,
   GameMode,
   MatchState,
+  MatchPlayerStats,
   LadderState,
   VisualState,
 } from '../types';
@@ -35,6 +36,21 @@ import {
   shouldResetHomeownerAngerForRound,
   stepHomeownerAnger,
 } from '../utils/doors';
+import {
+  CAR_ALARM_COOLDOWN,
+  CAR_ALARM_DURATION,
+  CAR_ALARM_NOISE,
+  HIDE_PROP_INSIDE_Y,
+  HIDE_PROP_PEEK_HEAD_Y,
+  HIDE_PROP_SPOT_RANGE,
+  HidePropInfo,
+  computeHidePropExitPos,
+  extractCarProps,
+  extractHideProps,
+  findHidePropForEntry,
+  findTriggeredCar,
+} from '../utils/interactiveProps';
+import { createEmptyMatchPlayerStats } from '../utils/medals';
 import { ActiveDoorAnimation, DoorInteractionVisuals } from './buildings/DoorInteractionVisuals';
 import { updatePlayerPhysics } from '../utils/player';
 import {
@@ -83,6 +99,14 @@ import {
   VoxelFences,
   VoxelFoliage,
 } from './environment/VoxelInstancedProps';
+import {
+  VoxelCars,
+  VoxelDumpsters,
+  VoxelHideProps,
+  VoxelHydrants,
+  VoxelStreetlamps,
+  VoxelTractors,
+} from './environment/InteractiveProps';
 import { CollectibleFlags } from './environment/CollectibleFlags';
 import { CatchImpactEffect, CatchImpactState } from './environment/CatchImpactEffect';
 import { Building } from './buildings/Building';
@@ -131,7 +155,7 @@ interface VoxelSeekProps {
   mode: GameMode;
   match: MatchState;
   settings: GameSettings;
-  onRoundEnd: (playerWon: boolean) => void;
+  onRoundEnd: (playerWon: boolean, playerStats?: MatchPlayerStats) => void;
   onPrepComplete: () => void;
   prepIntroRef?: React.MutableRefObject<boolean>;
   onFlagsChange?: (collected: number, required: number) => void;
@@ -638,12 +662,21 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       litBuildingIdRef.current = id;
     }, []);
     const playerDoorStateRef = useRef<{
-      phase: 'outside' | 'entering' | 'chimney-entering' | 'inside' | 'exiting' | 'evicting';
+      phase:
+        | 'outside'
+        | 'entering'
+        | 'chimney-entering'
+        | 'prop-hiding'
+        | 'inside'
+        | 'exiting'
+        | 'evicting';
       buildingId: string | null;
       door: BuildingDoorInfo | null;
       chimney: BuildingChimneyInfo | null;
+      hideProp: HidePropInfo | null;
       chimneyStartX: number;
       chimneyStartZ: number;
+      chimneyMidPuffSent: boolean;
       timer: number;
       enteredDoorIndex: number;
     }>({
@@ -651,8 +684,10 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       buildingId: null,
       door: null,
       chimney: null,
+      hideProp: null,
       chimneyStartX: 0,
       chimneyStartZ: 0,
+      chimneyMidPuffSent: false,
       timer: 0,
       enteredDoorIndex: 0,
     });
@@ -687,6 +722,12 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
     const homeownerStateByBuildingRef = useRef<Map<string, HomeownerBuildingState>>(new Map());
     const homeownerAngerRef = useRef(0);
     const homeownerPulseRef = useRef({ seq: 0, anger: 0, doorIndex: 0 });
+    const chimneyPuffPulseRef = useRef({ seq: 0, x: 0, y: 0, z: 0 });
+    const activeCarAlarmsRef = useRef<Map<string, number>>(new Map());
+    const carAlarmCooldownRef = useRef<Map<string, number>>(new Map());
+    const matchStatsRef = useRef<MatchPlayerStats>(createEmptyMatchPlayerStats());
+    const wasClimbingPoleRef = useRef(false);
+    const aiPerceivedPosScratchRef = useRef(new THREE.Vector3());
     const activeLadderPosRef = useRef<{ x: number; z: number } | null>(null);
 
     const buildingDoorsIndex = useMemo(() => {
@@ -703,6 +744,16 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       if (!mapData) return [] as BuildingChimneyInfo[];
       return extractBuildingChimneys(mapData.objects);
     }, [mapData]);
+
+    const buildingCars = useMemo(
+      () => (mapData ? extractCarProps(mapData.objects) : []),
+      [mapData],
+    );
+
+    const buildingHideProps = useMemo(
+      () => (mapData ? extractHideProps(mapData.objects) : []),
+      [mapData],
+    );
 
     const resetPlayerState = React.useCallback(
       (spawn: THREE.Vector3, aiInitialVisible = true, clearHomeownerAnger = true) => {
@@ -733,6 +784,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         aiAudioTrackerRef.current = createMovementAudioTracker();
         visualStateRef.current.roundOutcome = null;
         visualStateRef.current.isEnteringChimney = false;
+        visualStateRef.current.isInHideProp = false;
         aiVisualStateRef.current.roundOutcome = null;
         if (characterGroup.current) {
           characterGroup.current.scale.set(1, 1, 1);
@@ -743,8 +795,10 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           buildingId: null,
           door: null,
           chimney: null,
+          hideProp: null,
           chimneyStartX: 0,
           chimneyStartZ: 0,
+          chimneyMidPuffSent: false,
           timer: 0,
           enteredDoorIndex: 0,
         };
@@ -762,8 +816,12 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         selectedExitDoorRef.current = null;
         doorJumpLockRef.current = false;
         lastPlayerHouseExitRef.current = null;
+        activeCarAlarmsRef.current.clear();
+        carAlarmCooldownRef.current.clear();
+        wasClimbingPoleRef.current = false;
         if (clearHomeownerAnger) {
           homeownerStateByBuildingRef.current.clear();
+          matchStatsRef.current = createEmptyMatchPlayerStats();
         }
         homeownerAngerRef.current = 0;
         homeownerGrumbleTimerRef.current = 0;
@@ -1519,7 +1577,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
             } else {
               seq.active = false;
               onReplayActiveChange?.({ phase: 'none', playerWon: seq.playerWon });
-              props.onRoundEnd(seq.playerWon);
+              props.onRoundEnd(seq.playerWon, { ...matchStatsRef.current });
             }
           }
           return;
@@ -1890,7 +1948,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         if (seq.phase === 'replay' && seq.holdElapsed >= 1.1) {
           seq.active = false;
           onReplayActiveChange?.({ phase: 'none', playerWon: seq.playerWon });
-          props.onRoundEnd(seq.playerWon);
+          props.onRoundEnd(seq.playerWon, { ...matchStatsRef.current });
         }
         return;
       }
@@ -2355,15 +2413,27 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
             pDoor.buildingId = chimneyMatch.buildingId;
             pDoor.door = null;
             pDoor.chimney = chimneyMatch;
+            pDoor.hideProp = null;
             pDoor.chimneyStartX = playerPos.current.x;
             pDoor.chimneyStartZ = playerPos.current.z;
+            pDoor.chimneyMidPuffSent = false;
             pDoor.timer = 0;
             pDoor.enteredDoorIndex = 0;
             doorJumpLockRef.current = true;
             playerVel.current.set(0, 0, 0);
             jumpBufferTimer.current = 0;
             isGrounded.current = false;
+            chimneyPuffPulseRef.current = {
+              seq: chimneyPuffPulseRef.current.seq + 1,
+              x: chimneyMatch.worldX,
+              y: chimneyMatch.topY + 0.15,
+              z: chimneyMatch.worldZ,
+            };
             soundEffects.playChimneyPipeDescent();
+            if (status === GameStatus.PLAYING) {
+              matchStatsRef.current.chimneyDescents += 1;
+              matchStatsRef.current.houseEnters += 1;
+            }
             doorIntercepted = true;
           } else {
             const adjDoor = findAdjacentDoorForEntry(
@@ -2379,13 +2449,51 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
               pDoor.buildingId = adjDoor.buildingId;
               pDoor.door = adjDoor;
               pDoor.chimney = null;
+              pDoor.hideProp = null;
               pDoor.timer = 0;
               pDoor.enteredDoorIndex = adjDoor.doorIndex;
               doorJumpLockRef.current = true;
               playerVel.current.set(0, 0, 0);
               jumpBufferTimer.current = 0;
               soundEffects.playDoorToggle(true);
+              if (status === GameStatus.PLAYING) {
+                matchStatsRef.current.houseEnters += 1;
+              }
               doorIntercepted = true;
+            } else {
+              const hidePropMatch = findHidePropForEntry(
+                playerPos.current.x,
+                playerPos.current.y,
+                playerPos.current.z,
+                doorInputX,
+                doorInputZ,
+                rawInputX,
+                rawInputZ,
+                buildingHideProps,
+              );
+              if (hidePropMatch) {
+                pDoor.phase = 'prop-hiding';
+                pDoor.buildingId = null;
+                pDoor.door = null;
+                pDoor.chimney = null;
+                pDoor.hideProp = hidePropMatch;
+                pDoor.timer = 0;
+                doorJumpLockRef.current = true;
+                playerPos.current.set(
+                  hidePropMatch.worldX,
+                  HIDE_PROP_INSIDE_Y,
+                  hidePropMatch.worldZ,
+                );
+                playerVel.current.set(0, 0, 0);
+                jumpBufferTimer.current = 0;
+                isGrounded.current = true;
+                airTimeHighPoint.current = 0;
+                soundEffects.playHidePropToggle(true, hidePropMatch.kind);
+                if (status === GameStatus.PLAYING) {
+                  matchStatsRef.current.hidePropUses += 1;
+                }
+                doorIntercepted = true;
+              }
             }
           }
         }
@@ -2445,6 +2553,16 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         const t = Math.min(1, pDoor.timer / CHIMNEY_ENTER_DURATION);
         const ch = pDoor.chimney;
 
+        if (!pDoor.chimneyMidPuffSent && t >= 0.45) {
+          pDoor.chimneyMidPuffSent = true;
+          chimneyPuffPulseRef.current = {
+            seq: chimneyPuffPulseRef.current.seq + 1,
+            x: ch.worldX,
+            y: ch.topY + 0.15,
+            z: ch.worldZ,
+          };
+        }
+
         // Quickly center over the chimney shaft and sink straight down like Mario entering a pipe
         const centerT = Math.min(1, t / 0.22);
         const sinkX = THREE.MathUtils.lerp(pDoor.chimneyStartX, ch.worldX, centerT);
@@ -2484,6 +2602,48 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
             characterGroup.current.scale.set(1, 1, 1);
             characterGroup.current.visible = false;
           }
+        }
+      } else if (pDoor.phase === 'prop-hiding' && pDoor.hideProp) {
+        doorIntercepted = true;
+        const hp = pDoor.hideProp;
+        playerPos.current.set(hp.worldX, HIDE_PROP_INSIDE_Y, hp.worldZ);
+        playerVel.current.set(0, 0, 0);
+        isGrounded.current = true;
+        selectedExitDoorRef.current = null;
+        activeDoorAnimRef.current = null;
+
+        if (characterGroup.current) {
+          characterGroup.current.visible = true;
+          characterGroup.current.position.copy(playerPos.current);
+          characterGroup.current.scale.set(0.84, 0.84, 0.84);
+          if (doorInputX !== 0 || doorInputZ !== 0) {
+            const lookAngle = Math.atan2(doorInputX, doorInputZ);
+            const curAngle = characterGroup.current.rotation.y;
+            const diff = Math.atan2(Math.sin(lookAngle - curAngle), Math.cos(lookAngle - curAngle));
+            characterGroup.current.rotation.y += diff * Math.min(1, dt * 10);
+          }
+        }
+
+        if (finalPlayerCanMove && isDoorJumpDown && !doorJumpLockRef.current) {
+          const exitPos = computeHidePropExitPos(
+            hp,
+            doorInputX,
+            doorInputZ,
+            settings.worldSize,
+            mapData.collisionGrid,
+          );
+          playerPos.current.set(exitPos.x, 0.25, exitPos.z);
+          playerVel.current.set(0, 6.2, 0);
+          isGrounded.current = false;
+          airTimeHighPoint.current = 0.25;
+          pDoor.phase = 'outside';
+          pDoor.hideProp = null;
+          pDoor.timer = 0;
+          doorJumpLockRef.current = true;
+          if (characterGroup.current) {
+            characterGroup.current.scale.set(1, 1, 1);
+          }
+          soundEffects.playHidePropToggle(false, hp.kind);
         }
       } else if (pDoor.phase === 'inside' && pDoor.buildingId) {
         doorIntercepted = true;
@@ -2717,6 +2877,9 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
             pDoor.timer = 0;
             doorJumpLockRef.current = true;
             selectedExitDoorRef.current = null;
+            if (status === GameStatus.PLAYING) {
+              matchStatsRef.current.homeownerEvictions += 1;
+            }
             playerPos.current.set(evictDoor.insideX, 0, evictDoor.insideZ);
             if (characterGroup.current) {
               characterGroup.current.visible = true;
@@ -2781,7 +2944,10 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       }
 
       if (doorIntercepted) {
-        const rate = pDoor.phase === 'inside' ? STAMINA_RECOVERY_IDLE : STAMINA_RECOVERY_WALK;
+        const rate =
+          pDoor.phase === 'inside' || pDoor.phase === 'prop-hiding'
+            ? STAMINA_RECOVERY_IDLE
+            : STAMINA_RECOVERY_WALK;
         stamina.current = Math.min(STAMINA_MAX, stamina.current + rate * dt);
       }
       const isPlayerEvicting = pDoor.phase === 'evicting' || playerJustFinishedEvict;
@@ -2809,6 +2975,8 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
             landingFactor: playerJustFinishedEvict ? 1.0 : 0,
             fallDistance: playerJustFinishedEvict ? 3.5 : 0,
             justLanded: playerJustFinishedEvict,
+            landedOnCushion: false,
+            cushionBounce: false,
             isWallClimbing: false,
             wallClimbProgress: 0,
           }
@@ -2860,6 +3028,67 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
                   ),
               ),
           );
+
+      // --- CAR ALARM TRIGGER & AI LURE ---
+      let nearbyCarAlarmActive = false;
+      const nowMs = performance.now();
+      if (activeCarAlarmsRef.current.size > 0) {
+        for (const [carId, expiresAt] of activeCarAlarmsRef.current.entries()) {
+          if (expiresAt <= nowMs) {
+            activeCarAlarmsRef.current.delete(carId);
+          } else {
+            const c = buildingCars.find((item) => item.id === carId);
+            if (
+              c &&
+              Math.hypot(playerPos.current.x - c.worldX, playerPos.current.z - c.worldZ) <= 12
+            ) {
+              nearbyCarAlarmActive = true;
+            }
+          }
+        }
+      }
+
+      if (
+        pDoor.phase === 'outside' &&
+        (status === GameStatus.PLAYING || status === GameStatus.PREP) &&
+        buildingCars.length > 0
+      ) {
+        const triggeredCar = findTriggeredCar(
+          playerPos.current.x,
+          playerPos.current.y,
+          playerPos.current.z,
+          buildingCars,
+        );
+        if (triggeredCar && nowMs >= (carAlarmCooldownRef.current.get(triggeredCar.id) ?? 0)) {
+          const expiresAt = nowMs + CAR_ALARM_DURATION * 1000;
+          activeCarAlarmsRef.current.set(triggeredCar.id, expiresAt);
+          carAlarmCooldownRef.current.set(triggeredCar.id, expiresAt + CAR_ALARM_COOLDOWN * 1000);
+          soundEffects.playCarAlarm({ distance: 0, pan: 0 });
+          nearbyCarAlarmActive = true;
+          if (status === GameStatus.PLAYING) {
+            matchStatsRef.current.carAlarmsTriggered += 1;
+          }
+          if (
+            !isPlayerSeeker &&
+            status === GameStatus.PLAYING &&
+            props.mode === GameMode.HIDE_AND_SEEK
+          ) {
+            if (
+              Math.hypot(
+                aiPos.current.x - triggeredCar.worldX,
+                aiPos.current.z - triggeredCar.worldZ,
+              ) <= 42
+            ) {
+              aiLastKnownPlayerPos.current.set(triggeredCar.worldX, 0, triggeredCar.worldZ);
+              aiHasLastKnownPlayerPos.current = true;
+              aiPath.current = [];
+              aiPathIndex.current = 0;
+              aiContext.heardEmojiTimer.current = 2.4;
+              setAiEmoji('❗');
+            }
+          }
+        }
+      }
 
       // Update Player Character Transform
       const isPlayerOnAnyLadder =
@@ -2957,6 +3186,24 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         }
       }
 
+      const playerInHideProp = pDoor.phase === 'prop-hiding' && pDoor.hideProp !== null;
+      const aiSpotsPlayerInHideProp = Boolean(
+        playerInHideProp &&
+        pDoor.hideProp &&
+        Math.hypot(
+          aiPos.current.x - pDoor.hideProp.worldX,
+          aiPos.current.z - pDoor.hideProp.worldZ,
+        ) <= HIDE_PROP_SPOT_RANGE &&
+        mapData.collisionGrid.hasLineOfSight3D(
+          aiPos.current.x,
+          aiPos.current.y + 1.4,
+          aiPos.current.z,
+          pDoor.hideProp.worldX,
+          HIDE_PROP_PEEK_HEAD_Y,
+          pDoor.hideProp.worldZ,
+        ),
+      );
+
       const decision = updateAIDecisionAndInput(aiContext, {
         dt,
         status: isPrepIntro ? GameStatus.PAUSED : status,
@@ -2964,10 +3211,19 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         currentRound: props.match.currentRound,
         worldSize: settings.worldSize,
         addDestinationMode,
-        playerPos: playerPos.current,
+        playerPos:
+          aiSpotsPlayerInHideProp && pDoor.hideProp
+            ? aiPerceivedPosScratchRef.current.set(
+                pDoor.hideProp.worldX,
+                HIDE_PROP_PEEK_HEAD_Y - 1.4,
+                pDoor.hideProp.worldZ,
+              )
+            : playerPos.current,
         playerVel: playerVel.current,
         playerNoiseLevel:
-          !canPerceiveOpponent && !isPlayerSeeker ? 0 : (physicsOutput.noiseLevel ?? 0),
+          !canPerceiveOpponent && !isPlayerSeeker
+            ? 0
+            : Math.max(physicsOutput.noiseLevel ?? 0, nearbyCarAlarmActive ? CAR_ALARM_NOISE : 0),
         collisionGrid: mapData.collisionGrid,
         bGrid: mapData.bGrid,
         wGrid: mapData.wGrid,
@@ -2975,23 +3231,24 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         navGraph,
         onEmojiChange: setAiEmoji,
         activeFlags: status === GameStatus.PLAYING ? flagsRef.current : undefined,
-        playerHiddenInWheat:
-          playerPos.current.y < 0.6 &&
-          wheatCells.has(
-            worldToIndex(
-              playerPos.current.x,
-              Math.floor(settings.worldSize / 2),
-              settings.worldSize,
-            ) *
-              settings.worldSize +
+        playerHiddenInWheat: playerInHideProp
+          ? !aiSpotsPlayerInHideProp
+          : playerPos.current.y < 0.6 &&
+            wheatCells.has(
               worldToIndex(
-                playerPos.current.z,
+                playerPos.current.x,
                 Math.floor(settings.worldSize / 2),
                 settings.worldSize,
-              ),
-          ) &&
-          !!visualStateRef.current.isHiding &&
-          !physicsOutput.pMoving,
+              ) *
+                settings.worldSize +
+                worldToIndex(
+                  playerPos.current.z,
+                  Math.floor(settings.worldSize / 2),
+                  settings.worldSize,
+                ),
+            ) &&
+            !!visualStateRef.current.isHiding &&
+            !physicsOutput.pMoving,
         wheatCells,
         playerSpeed: smoothedMoveSpeed.current,
         playerIsRunning: physicsOutput.isRunning,
@@ -3698,6 +3955,9 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
             flag.collected = true;
             collectedCount++;
             newlyCollected = true;
+            if (isPlayerHider) {
+              matchStatsRef.current.flagsCollected += 1;
+            }
           }
         }
 
@@ -3714,7 +3974,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           if (collectedCount >= REQUIRED_FLAGS) {
             roundEndedRef.current = true;
             lastRoundPlayerWonRef.current = isPlayerHider;
-            props.onRoundEnd(isPlayerHider);
+            props.onRoundEnd(isPlayerHider, { ...matchStatsRef.current });
           }
         }
       }
@@ -3854,7 +4114,8 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           aiDoor.phase === 'inside' &&
           aiDoor.buildingId === pDoor.buildingId;
         const dist = playerPos.current.distanceTo(aiPos.current);
-        const caughtOutside = !playerIndoors && aiDoor.phase === 'outside' && dist < 1.8;
+        const catchThreshold = pDoor.phase === 'prop-hiding' ? 2.25 : 1.8;
+        const caughtOutside = !playerIndoors && aiDoor.phase === 'outside' && dist < catchThreshold;
 
         if (caughtInSameBuilding || caughtOutside) {
           roundEndedRef.current = true;
@@ -4001,6 +4262,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       vs.isWallClimbing = physicsOutput.isWallClimbing;
       vs.wallClimbProgress = physicsOutput.wallClimbProgress;
       vs.isEnteringChimney = pDoor.phase === 'chimney-entering';
+      vs.isInHideProp = pDoor.phase === 'prop-hiding';
 
       // Speed-synchronized footstep, jump & landing sound effects (Player + spatial nearby AI)
       if (status === GameStatus.PLAYING || status === GameStatus.PREP) {
@@ -4032,14 +4294,25 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
             surface: playerSurfaceKind,
             isRunning: physicsOutput.isRunning,
           });
+          if (status === GameStatus.PLAYING) {
+            matchStatsRef.current.jumpCount += 1;
+          }
         }
-        if (playerEvents.land) {
+        if (physicsOutput.landedOnCushion) {
+          soundEffects.playCushionBounce({ isFabric: Boolean(physicsOutput.cushionBounce) });
+          if (status === GameStatus.PLAYING) {
+            matchStatsRef.current.cushionedFalls += 1;
+          }
+        } else if (playerEvents.land) {
           soundEffects.playLand({
             surface: playerSurfaceKind,
             fallDistance: playerEvents.fallDistance,
             isRolling: physicsOutput.isRolling,
             isHardImpact: physicsOutput.effectiveStunned,
           });
+          if (status === GameStatus.PLAYING && physicsOutput.effectiveStunned) {
+            matchStatsRef.current.hardFalls += 1;
+          }
         }
         if (playerEvents.footstep) {
           soundEffects.playFootstep({
@@ -4058,6 +4331,45 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         }
         if (playerEvents.wallClimb) {
           soundEffects.playWallClimb();
+        }
+
+        if (status === GameStatus.PLAYING) {
+          const stats = matchStatsRef.current;
+          stats.totalPlayTime += dt;
+          if (playerPos.current.y >= 4.0 && pDoor.phase === 'outside') {
+            stats.rooftopTime += dt;
+          }
+          if (currentSurface === 1) {
+            stats.waterTime += dt;
+          }
+          if (vs.isInWheat) {
+            stats.wheatTime += dt;
+          }
+          if (physicsOutput.isRunning && physicsOutput.pMoving) {
+            stats.sprintTime += dt;
+          }
+          if ((physicsOutput.noiseLevel ?? 0) <= 2.5) {
+            stats.quietTime += dt;
+          }
+
+          const zones = mapData.ladderZones ?? [];
+          let onPoleNow = false;
+          if (physicsOutput.isClimbing && playerPos.current.y > 1.8) {
+            for (let zi = 0; zi < zones.length; zi++) {
+              const z = zones[zi];
+              if (
+                z.isPole &&
+                Math.hypot(playerPos.current.x - z.railX, playerPos.current.z - z.railZ) < 2.2
+              ) {
+                onPoleNow = true;
+                break;
+              }
+            }
+          }
+          if (onPoleNow && !wasClimbingPoleRef.current) {
+            stats.streetlampsClimbed += 1;
+          }
+          wasClimbingPoleRef.current = onPoleNow;
         }
 
         const isAiActiveAudio =
@@ -4337,6 +4649,12 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       const fences: VoxelObject[] = [];
       const wheat: VoxelObject[] = [];
       const foliage: VoxelObject[] = [];
+      const cars: VoxelObject[] = [];
+      const tractors: VoxelObject[] = [];
+      const dumpsters: VoxelObject[] = [];
+      const hideProps: VoxelObject[] = [];
+      const hydrants: VoxelObject[] = [];
+      const streetlamps: VoxelObject[] = [];
       const buildings: VoxelObject[] = [];
       for (let i = 0; i < mapData.objects.length; i++) {
         const o = mapData.objects[i];
@@ -4345,6 +4663,12 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         else if (o.type === 'fence') fences.push(o);
         else if (o.type === 'wheat') wheat.push(o);
         else if (o.type === 'foliage') foliage.push(o);
+        else if (o.type === 'car') cars.push(o);
+        else if (o.type === 'tractor') tractors.push(o);
+        else if (o.type === 'dumpster') dumpsters.push(o);
+        else if (o.type === 'bin' || o.type === 'crate') hideProps.push(o);
+        else if (o.type === 'hydrant') hydrants.push(o);
+        else if (o.type === 'streetlamp') streetlamps.push(o);
         else buildings.push(o);
       }
 
@@ -4366,6 +4690,12 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           <VoxelBushes bushes={bushes} />
           <VoxelFences fences={fences} />
           <VoxelFoliage objects={foliage} />
+          <VoxelCars cars={cars} activeCarAlarmsRef={activeCarAlarmsRef} />
+          <VoxelTractors tractors={tractors} />
+          <VoxelDumpsters dumpsters={dumpsters} />
+          <VoxelHideProps hideProps={hideProps} />
+          <VoxelHydrants hydrants={hydrants} />
+          <VoxelStreetlamps streetlamps={streetlamps} />
           <WheatField
             wheatObjects={wheat}
             playerPos={playerPos}
@@ -4387,6 +4717,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
                 chimney={obj.chimney}
                 attachedChimneys={obj.attachedChimneys}
                 acs={obj.acs}
+                awnings={obj.awnings}
                 shape={obj.shape}
                 windows={obj.windows}
                 doors={obj.doors}
@@ -4405,6 +4736,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
             litBuildingIdRef={litBuildingIdRef}
             buildings={buildings}
             homeownerPulseRef={homeownerPulseRef}
+            chimneyPuffPulseRef={chimneyPuffPulseRef}
           />
         </>
       );

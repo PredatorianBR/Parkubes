@@ -9,15 +9,18 @@ import { VoxelSeek } from './components/VoxelSeek';
 import { GameInterface, GameInterfaceProps } from './components/ui/GameInterface';
 import { OnScreenControls } from './components/ui/OnScreenControls';
 import { ReplayPlayerBar } from './components/ui/ReplayPlayerBar';
-import { GameStatus, GameState, GameSettings, GameMode, FullReplayController } from './types';
-import { MatchState } from './types';
+import {
+  GameStatus,
+  GameState,
+  GameSettings,
+  GameMode,
+  FullReplayController,
+  MatchState,
+  MatchPlayerStats,
+} from './types';
 
 import { MatchContext } from './MatchContext';
-import {
-  DEFAULT_MAP_PRESET,
-  generateBalancedRandomMapConfig,
-  MapPreset,
-} from './utils/mapPresets';
+import { DEFAULT_MAP_PRESET, generateBalancedRandomMapConfig, MapPreset } from './utils/mapPresets';
 import { soundEffects } from './utils/soundEffects';
 import {
   exitFullscreenSafe,
@@ -29,11 +32,7 @@ import {
 } from './utils/fullscreen';
 import { clampDevToolsWidth, computeTopRightReservedWidth } from './utils/viewport';
 import { useViewport } from './hooks/useViewport';
-import {
-  BASE_MAX_ROUNDS,
-  advanceToNextRound,
-  resolveRoundOutcome,
-} from './utils/matchResult';
+import { BASE_MAX_ROUNDS, advanceToNextRound, resolveRoundOutcome } from './utils/matchResult';
 
 const getRandomSettings = generateBalancedRandomMapConfig;
 
@@ -387,7 +386,7 @@ const GameLayout: React.FC<{
         },
         { collapsed: false },
       ),
-      'Câmera': folder(
+      Câmera: folder(
         {
           cameraZoom: {
             value: initialDevSettings.cameraZoom,
@@ -680,20 +679,17 @@ const GameLayout: React.FC<{
       };
     }, [fullscreenSupported]);
 
-    const handleToggleFullscreen = useCallback(
-      (e: React.MouseEvent<HTMLButtonElement>) => {
-        e.currentTarget.blur();
-        soundEffects.playUi('toggle');
-        if (isFullscreenActive()) {
-          setUserExitedFullscreen(true);
-          void exitFullscreenSafe();
-        } else {
-          setUserExitedFullscreen(false);
-          void requestFullscreenSafe();
-        }
-      },
-      [],
-    );
+    const handleToggleFullscreen = useCallback((e: React.MouseEvent<HTMLButtonElement>) => {
+      e.currentTarget.blur();
+      soundEffects.playUi('toggle');
+      if (isFullscreenActive()) {
+        setUserExitedFullscreen(true);
+        void exitFullscreenSafe();
+      } else {
+        setUserExitedFullscreen(false);
+        void requestFullscreenSafe();
+      }
+    }, []);
 
     const [catchBanner, setCatchBanner] = useState<{
       phase: 'none' | 'freeze' | 'rewind' | 'replay';
@@ -918,14 +914,32 @@ const GameLayout: React.FC<{
               }`}
             >
               {isFullscreen ? (
-                <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <svg
+                  className="w-3.5 h-3.5"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
                   <path d="M8 3v3a2 2 0 0 1-2 2H3" />
                   <path d="M21 8h-3a2 2 0 0 1-2-2V3" />
                   <path d="M3 16h3a2 2 0 0 1 2 2v3" />
                   <path d="M16 21v-3a2 2 0 0 1 2-2h3" />
                 </svg>
               ) : (
-                <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <svg
+                  className="w-3.5 h-3.5"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
                   <path d="M3 8V5a2 2 0 0 1 2-2h3" />
                   <path d="M16 3h3a2 2 0 0 1 2 2v3" />
                   <path d="M21 16v3a2 2 0 0 1-2 2h-3" />
@@ -957,7 +971,12 @@ const GameLayout: React.FC<{
             🛠️
           </button>
         </div>
-        <Leva hidden={!showDevTools} collapsed={false} titleBar={LEVA_TITLE_BAR} theme={levaTheme} />
+        <Leva
+          hidden={!showDevTools}
+          collapsed={false}
+          titleBar={LEVA_TITLE_BAR}
+          theme={levaTheme}
+        />
         <MatchTimerLayer
           status={status}
           mode={mode}
@@ -1107,6 +1126,7 @@ const App: React.FC = () => {
         scorePlayer: 0,
         scoreAI: 0,
         roundWinners: [],
+        playerStats: undefined,
         timer: 5,
       },
     }));
@@ -1128,6 +1148,7 @@ const App: React.FC = () => {
         scorePlayer: 0,
         scoreAI: 0,
         roundWinners: [],
+        playerStats: undefined,
         timer: 5,
       },
       mapId: prev.mapId + 1,
@@ -1172,6 +1193,7 @@ const App: React.FC = () => {
         scorePlayer: 0,
         scoreAI: 0,
         roundWinners: [],
+        playerStats: undefined,
       },
     }));
   }, []);
@@ -1214,19 +1236,16 @@ const App: React.FC = () => {
     }));
   }, []);
 
-  const updateRatio = useCallback(
-    (changedKey: keyof GameSettings['ratios'], newValue: number) => {
-      setGameState((prev) => {
-        const ratios = { ...prev.settings.ratios, [changedKey]: newValue };
-        return {
-          ...prev,
-          settings: { ...prev.settings, ratios },
-          mapId: prev.mapId + 1,
-        };
-      });
-    },
-    [],
-  );
+  const updateRatio = useCallback((changedKey: keyof GameSettings['ratios'], newValue: number) => {
+    setGameState((prev) => {
+      const ratios = { ...prev.settings.ratios, [changedKey]: newValue };
+      return {
+        ...prev,
+        settings: { ...prev.settings, ratios },
+        mapId: prev.mapId + 1,
+      };
+    });
+  }, []);
 
   const nextRound = useCallback(() => {
     setRoundSessionId((id) => id + 1);
@@ -1250,7 +1269,7 @@ const App: React.FC = () => {
     });
   }, []);
 
-  const handleRoundEnd = useCallback((playerWon: boolean) => {
+  const handleRoundEnd = useCallback((playerWon: boolean, playerStats?: MatchPlayerStats) => {
     setGameState((prev) => {
       if (
         prev.status === GameStatus.ROUND_OVER ||
@@ -1285,6 +1304,7 @@ const App: React.FC = () => {
           scoreAI: resolution.scoreAI,
           maxRounds: resolution.maxRounds,
           roundWinners: resolution.roundWinners,
+          playerStats: playerStats ?? prev.match.playerStats,
         },
       };
     });
@@ -1332,9 +1352,7 @@ const App: React.FC = () => {
 
   const handleFlagsChange = useCallback((collected: number, required: number) => {
     setFlagsProgress((prev) =>
-      prev.collected === collected && prev.required === required
-        ? prev
-        : { collected, required },
+      prev.collected === collected && prev.required === required ? prev : { collected, required },
     );
   }, []);
 

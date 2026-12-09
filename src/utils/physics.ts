@@ -107,6 +107,8 @@ export interface CollisionBox {
   maxX: number;
   maxY: number;
   maxZ: number;
+  cushionFall?: boolean;
+  bounceStrength?: number;
 }
 
 // --- SPATIAL HASH GRID ---
@@ -264,6 +266,44 @@ export class SpatialHashGrid {
       }
     }
     return ceiling;
+  }
+
+  /** Zero-allocation lookup for fall-cushioning surfaces (awnings & dumpsters) near landing spot */
+  getCushionInfoAt(
+    x: number,
+    z: number,
+    surfaceY: number,
+  ): { cushioned: boolean; bounceStrength: number } | null {
+    const r = 0.45;
+    const x0 = Math.floor((x - r + this.worldHalf) / CELL_SIZE);
+    const x1 = Math.floor((x + r + this.worldHalf) / CELL_SIZE);
+    const z0 = Math.floor((z - r + this.worldHalf) / CELL_SIZE);
+    const z1 = Math.floor((z + r + this.worldHalf) / CELL_SIZE);
+    const boxes = this.boxes;
+
+    for (let cx = x0; cx <= x1; cx++) {
+      for (let cz = z0; cz <= z1; cz++) {
+        const list = this.cells.get(this.key(cx, cz));
+        if (!list) continue;
+        for (let i = 0; i < list.length; i++) {
+          const box = boxes[list[i]];
+          if (!box.cushionFall) continue;
+          if (
+            x >= box.minX - r &&
+            x <= box.maxX + r &&
+            z >= box.minZ - r &&
+            z <= box.maxZ + r &&
+            Math.abs(box.maxY - surfaceY) <= 0.35
+          ) {
+            return {
+              cushioned: true,
+              bounceStrength: box.bounceStrength ?? 0,
+            };
+          }
+        }
+      }
+    }
+    return null;
   }
 
   /** Zero-allocation 3D line-of-sight check across spatial cells along the segment corridor */
@@ -800,6 +840,8 @@ export interface EntityPhysicsState {
   isInWater?: boolean;
   didMoveHorizontally?: boolean;
   didSprintHorizontally?: boolean;
+  landedOnCushion?: boolean;
+  cushionBounce?: boolean;
 }
 
 export interface PhysicsInput {
@@ -832,6 +874,7 @@ export interface PhysicsInput {
       faceAngle: number;
       railX: number;
       railZ: number;
+      isPole?: boolean;
     }[];
     riverOrientation: number;
     riverFlow: number;
@@ -907,6 +950,8 @@ export const updateEntityPhysics = (
   next.lastFallDistance = 0;
   next.didMoveHorizontally = false;
   next.didSprintHorizontally = false;
+  next.landedOnCushion = false;
+  next.cushionBounce = false;
   const wasWallClimbing = current.isWallClimbing;
   // Reset wall climbing state each frame; it will be re-set if a ledge is actively being scaled
   next.isWallClimbing = false;
@@ -1064,6 +1109,7 @@ export const updateEntityPhysics = (
   // --- LADDER ZONE DETECTION (early, so jump can be suppressed) ---
   let onLadder = false;
   let matchedLadderAngle = 0;
+  let matchedLadderIsPole = false;
   let railX = 0,
     railZ = 0,
     ladderMinY = 0,
@@ -1083,6 +1129,7 @@ export const updateEntityPhysics = (
       if (!isGroundedOnRoof && py >= zone.minY - 1.0 && py <= zone.maxY + 2.0) {
         onLadder = true;
         matchedLadderAngle = zone.faceAngle;
+        matchedLadderIsPole = Boolean(zone.isPole);
         railX = zone.railX;
         railZ = zone.railZ;
         ladderMinY = zone.minY;
@@ -1182,7 +1229,7 @@ export const updateEntityPhysics = (
     }
   }
 
-  if (next.pos.y + PLAYER_HEIGHT > ceilingH && next.vel.y > 0) {
+  if (!matchedLadderIsPole && next.pos.y + PLAYER_HEIGHT > ceilingH && next.vel.y > 0) {
     next.pos.y = ceilingH - PLAYER_HEIGHT - 0.01;
     next.vel.y = 0;
   }
@@ -1219,7 +1266,8 @@ export const updateEntityPhysics = (
         !actions.ladderDown;
       const isMovingDown = canMount && actions.ladderDown && next.pos.y > ladderMinY + 0.1;
 
-      const canRiseUnderCeiling = next.pos.y + PLAYER_HEIGHT + 0.02 < ceilingH;
+      const canRiseUnderCeiling =
+        matchedLadderIsPole || next.pos.y + PLAYER_HEIGHT + 0.02 < ceilingH;
 
       // TOP DISMOUNT: entity reaches top ledge while climbing up (must NOT trigger when descending from roof)
       if (
@@ -1229,10 +1277,16 @@ export const updateEntityPhysics = (
         next.pos.y >= ladderMaxY - 0.6
       ) {
         next.pos.y = Math.min(ladderMaxY + 0.35, next.pos.y + 8.0 * dt);
-        const dirX = Math.sin(matchedLadderAngle);
-        const dirZ = Math.cos(matchedLadderAngle);
-        next.pos.x += dirX * 5.0 * dt;
-        next.pos.z += dirZ * 5.0 * dt;
+        if (matchedLadderIsPole) {
+          const alignSpeed = Math.min(1.0, 10.0 * dt);
+          next.pos.x += (railX - next.pos.x) * alignSpeed;
+          next.pos.z += (railZ - next.pos.z) * alignSpeed;
+        } else {
+          const dirX = Math.sin(matchedLadderAngle);
+          const dirZ = Math.cos(matchedLadderAngle);
+          next.pos.x += dirX * 5.0 * dt;
+          next.pos.z += dirZ * 5.0 * dt;
+        }
         next.vel.y = 0;
 
         const roofH = getTerrainHeight(
@@ -1245,8 +1299,12 @@ export const updateEntityPhysics = (
           world.size,
           2.0,
         );
-        if (next.pos.y >= ladderMaxY - 0.15 && roofH > ladderMinY + 0.5) {
+        if (next.pos.y >= ladderMaxY - 0.15 && (matchedLadderIsPole || roofH > ladderMinY + 0.5)) {
           next.pos.y = Math.max(ladderMaxY, roofH);
+          if (matchedLadderIsPole) {
+            next.pos.x = railX;
+            next.pos.z = railZ;
+          }
           next.isClimbing = false;
           next.isLadderHanging = false;
           next.isLadderMounting = false;
@@ -1308,7 +1366,7 @@ export const updateEntityPhysics = (
       }
     }
 
-    if (next.pos.y + PLAYER_HEIGHT > ceilingH && next.vel.y > 0) {
+    if (!matchedLadderIsPole && next.pos.y + PLAYER_HEIGHT > ceilingH && next.vel.y > 0) {
       next.pos.y = ceilingH - PLAYER_HEIGHT - 0.01;
       next.vel.y = 0;
     }
@@ -1649,9 +1707,32 @@ export const updateEntityPhysics = (
       next.lastFallDistance = fallDist;
     }
 
-    // Fall damage logic
     const isClimbingState = next.isClimbing || next.isLadderSliding || next.isLadderHanging;
-    if (
+    const cushion =
+      !next.isGrounded &&
+      next.vel.y < -4.0 &&
+      safeGround > WATER_DEPTH_LEVEL + 0.1 &&
+      !isClimbingState
+        ? cGrid.getCushionInfoAt(next.pos.x, next.pos.z, safeGround)
+        : null;
+
+    let didCushionBounce = false;
+
+    if (cushion?.cushioned) {
+      next.landedOnCushion = true;
+      next.stunned = false;
+      next.noiseLevel = Math.max(next.noiseLevel, NOISE_LAND * 0.5);
+      if (cushion.bounceStrength > 0 && fallDist > 2.5) {
+        didCushionBounce = true;
+        next.vel.y = Math.min(12.5, Math.max(7.5, fallDist * 0.72 * cushion.bounceStrength));
+        next.pos.y = safeGround + 0.05;
+        next.isGrounded = false;
+        next.airTimeHigh = safeGround;
+        next.cushionBounce = true;
+        next.isWallClimbing = false;
+        next.wallClimbProgress = 0;
+      }
+    } else if (
       !next.isGrounded &&
       next.vel.y < -5.0 &&
       safeGround > WATER_DEPTH_LEVEL + 0.1 &&
@@ -1682,13 +1763,15 @@ export const updateEntityPhysics = (
       next.noiseLevel = Math.max(next.noiseLevel, NOISE_LAND);
     }
 
-    next.isGrounded = true;
-    next.airTimeHigh = safeGround;
-    next.pos.y = safeGround;
-    next.vel.y = 0;
-    // Reset wall climbing state on landing
-    next.isWallClimbing = false;
-    next.wallClimbProgress = 0;
+    if (!didCushionBounce) {
+      next.isGrounded = true;
+      next.airTimeHigh = safeGround;
+      next.pos.y = safeGround;
+      next.vel.y = 0;
+      // Reset wall climbing state on landing
+      next.isWallClimbing = false;
+      next.wallClimbProgress = 0;
+    }
 
     // --- WATER EDGE ANTI-CLIPPING ---
     // When idling in water near shore, push player away from dry land

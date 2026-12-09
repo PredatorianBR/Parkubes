@@ -18,7 +18,11 @@ const scratchLocalMat = new THREE.Matrix4();
 const scratchColor = new THREE.Color();
 
 export const BuildingWindows: React.FC<{
-  windows: { pos: Position; rot: [number, number, number] }[];
+  windows: {
+    pos: Position;
+    rot: [number, number, number];
+    flowerBox?: { color: string; accentColor: string };
+  }[];
   size?: number;
   type: 'residential' | 'industrial';
   forceLit?: boolean;
@@ -150,6 +154,110 @@ export const BuildingWindows: React.FC<{
             },
           );
 
+          if (win.flowerBox) {
+            scratchColor.set('#b45309');
+            const pr = scratchColor.r;
+            const pg = scratchColor.g;
+            const pb = scratchColor.b;
+            scratchColor.set('#7c2d12');
+            const rr = scratchColor.r;
+            const rg = scratchColor.g;
+            const rb = scratchColor.b;
+            scratchColor.set('#15803d');
+            const lr = scratchColor.r;
+            const lg = scratchColor.g;
+            const lb = scratchColor.b;
+            scratchColor.set(win.flowerBox.color);
+            const f1r = scratchColor.r;
+            const f1g = scratchColor.g;
+            const f1b = scratchColor.b;
+            scratchColor.set(win.flowerBox.accentColor);
+            const f2r = scratchColor.r;
+            const f2g = scratchColor.g;
+            const f2b = scratchColor.b;
+
+            frameBoxes.push(
+              // Terracotta planter
+              {
+                lx: 0,
+                ly: -h / 2 - 0.14,
+                lz: 0.14,
+                sx: w * 0.96,
+                sy: 0.22,
+                sz: 0.24,
+                matrix: parentMatrix,
+                r: pr,
+                g: pg,
+                b: pb,
+              },
+              // Planter rim
+              {
+                lx: 0,
+                ly: -h / 2 - 0.03,
+                lz: 0.14,
+                sx: w * 1.04,
+                sy: 0.06,
+                sz: 0.28,
+                matrix: parentMatrix,
+                r: rr,
+                g: rg,
+                b: rb,
+              },
+              // Green foliage bed
+              {
+                lx: 0,
+                ly: -h / 2 + 0.04,
+                lz: 0.14,
+                sx: w * 0.88,
+                sy: 0.12,
+                sz: 0.2,
+                matrix: parentMatrix,
+                r: lr,
+                g: lg,
+                b: lb,
+              },
+              // Left flower tuft
+              {
+                lx: -0.28,
+                ly: -h / 2 + 0.12,
+                lz: 0.14,
+                sx: 0.13,
+                sy: 0.11,
+                sz: 0.13,
+                matrix: parentMatrix,
+                r: f1r,
+                g: f1g,
+                b: f1b,
+              },
+              // Center accent flower tuft
+              {
+                lx: 0,
+                ly: -h / 2 + 0.12,
+                lz: 0.14,
+                sx: 0.13,
+                sy: 0.11,
+                sz: 0.13,
+                matrix: parentMatrix,
+                r: f2r,
+                g: f2g,
+                b: f2b,
+              },
+              // Right flower tuft
+              {
+                lx: 0.28,
+                ly: -h / 2 + 0.12,
+                lz: 0.14,
+                sx: 0.13,
+                sy: 0.11,
+                sz: 0.13,
+                matrix: parentMatrix,
+                r: f1r,
+                g: f1g,
+                b: f1b,
+              },
+            );
+          }
+
           // Instance transform for residential glass pane at local (0, 0, 0.01)
           scratchOffset.set(0, 0, 0.01);
           scratchLocalMat.makeTranslation(scratchOffset.x, scratchOffset.y, scratchOffset.z);
@@ -209,7 +317,10 @@ export const BuildingWindows: React.FC<{
       } else {
         resGlassGeom = new THREE.BoxGeometry(w, h, 0.02);
         if (scheduleArray) {
-          resGlassGeom.setAttribute('aSchedule', new THREE.InstancedBufferAttribute(scheduleArray, 3));
+          resGlassGeom.setAttribute(
+            'aSchedule',
+            new THREE.InstancedBufferAttribute(scheduleArray, 3),
+          );
         }
       }
 
@@ -222,10 +333,7 @@ export const BuildingWindows: React.FC<{
     }, [windows, size, type, count]);
 
   // Per-building materials so Building occlusion fade remains completely independent
-  const frameMaterial = useMemo(
-    () => new THREE.MeshStandardMaterial({ vertexColors: true }),
-    [],
-  );
+  const frameMaterial = useMemo(() => new THREE.MeshStandardMaterial({ vertexColors: true }), []);
 
   const glassMaterial = useMemo(() => {
     if (type === 'industrial') {

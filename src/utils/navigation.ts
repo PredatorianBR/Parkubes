@@ -61,6 +61,7 @@ export interface LadderZone {
   faceAngle: number;
   railX: number;
   railZ: number;
+  isPole?: boolean;
 }
 
 export interface NavNode {
@@ -915,6 +916,7 @@ export class NavigationGraph {
     // 2. Establish ladder connections with explicit foot and top nodes
     for (let index = 0; index < ladderZones.length; index++) {
       const zone = ladderZones[index];
+      if (zone.isPole) continue;
       const railX = zone.railX;
       const railZ = zone.railZ;
       const bottomY = zone.minY;

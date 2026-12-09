@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import { GameStatus, Position } from '../../types';
+import { GameStatus, Position, VoxelObject } from '../../types';
 import { FLOOR_HEIGHT } from '../../utils/physics';
 import { WallAC, RoofAC } from './AcUnits';
 import { Chimney } from './Chimney';
@@ -141,8 +141,13 @@ export interface BuildingProps {
     rotation: number;
     type: 'wall' | 'roof';
   }[];
+  awnings?: VoxelObject['awnings'];
   shape?: { active: boolean; points: [number, number][]; mask: boolean[][] };
-  windows?: { pos: Position; rot: [number, number, number] }[];
+  windows?: {
+    pos: Position;
+    rot: [number, number, number];
+    flowerBox?: { color: string; accentColor: string };
+  }[];
   doors?: { pos: Position; rot: [number, number, number]; type?: 'standard' | 'industrial' }[];
   ladders?: { pos: Position; rot: [number, number, number]; height: number }[];
   variant?: number;
@@ -168,6 +173,7 @@ export const Building: React.FC<BuildingProps> = React.memo(
     chimney,
     attachedChimneys = [],
     acs = [],
+    awnings = [],
     shape,
     windows = [],
     doors = [],
@@ -582,7 +588,7 @@ export const Building: React.FC<BuildingProps> = React.memo(
 
       hullMaterialsRef.current = hullMats;
       lastSettledOccludedRef.current = null;
-    }, [hullGeometry, parts, windows, doors, ladders, attachedChimneys, acs, chimney]);
+    }, [hullGeometry, parts, windows, doors, ladders, attachedChimneys, acs, awnings, chimney]);
 
     const currentOpacity = useRef(1.0);
     const currentWireframeOpacity = useRef(0.0);
@@ -898,7 +904,7 @@ export const Building: React.FC<BuildingProps> = React.memo(
                 position={item.pos}
                 scale={item.scale}
                 color={item.color}
-                smoke={isFactory ? true : isCooking && item.smoke}
+                smoke={isFactory ? true : Boolean(item.smoke || isCooking)}
                 rotation={item.rotation}
                 isIndustrial={isFactory}
                 showGrid={showGrid}
@@ -930,6 +936,53 @@ export const Building: React.FC<BuildingProps> = React.memo(
             )}
           </group>
 
+          {awnings.length > 0 && (
+            <group userData={{ type: 'detail-fade' }}>
+              {awnings.map((aw, i) => {
+                const stripes = 5;
+                const stripeW = aw.width / stripes;
+                return (
+                  <group key={`awning-${i}`} position={aw.pos} rotation={aw.rot}>
+                    <group rotation={[0.24, 0, 0]}>
+                      {Array.from({ length: stripes }, (_, s) => (
+                        <mesh
+                          key={`stripe-${s}`}
+                          position={[-aw.width / 2 + stripeW * (s + 0.5), 0, 0]}
+                          castShadow
+                          receiveShadow
+                        >
+                          <boxGeometry args={[stripeW + 0.01, 0.14, aw.depth]} />
+                          <meshStandardMaterial
+                            color={s % 2 === 0 ? aw.color : aw.stripeColor}
+                            roughness={0.78}
+                          />
+                        </mesh>
+                      ))}
+                    </group>
+                    <mesh position={[0, -0.32, aw.depth / 2 - 0.05]} castShadow receiveShadow>
+                      <boxGeometry args={[aw.width, 0.22, 0.08]} />
+                      <meshStandardMaterial color={aw.color} roughness={0.78} />
+                    </mesh>
+                    <mesh
+                      position={[-aw.width * 0.44, -0.32, -aw.depth * 0.12]}
+                      rotation={[0.55, 0, 0]}
+                    >
+                      <boxGeometry args={[0.1, 0.1, aw.depth * 0.85]} />
+                      <meshStandardMaterial color="#1e293b" roughness={0.65} metalness={0.35} />
+                    </mesh>
+                    <mesh
+                      position={[aw.width * 0.44, -0.32, -aw.depth * 0.12]}
+                      rotation={[0.55, 0, 0]}
+                    >
+                      <boxGeometry args={[0.1, 0.1, aw.depth * 0.85]} />
+                      <meshStandardMaterial color="#1e293b" roughness={0.65} metalness={0.35} />
+                    </mesh>
+                  </group>
+                );
+              })}
+            </group>
+          )}
+
           {chimney && chimneyPos && (
             <group
               position={[chimney.position[0] - posArr[0], 0, chimney.position[2] - posArr[2]]}
@@ -939,7 +992,7 @@ export const Building: React.FC<BuildingProps> = React.memo(
                 position={chimneyPos}
                 scale={chimney.scale}
                 color={chimney.color}
-                smoke={isFactory ? true : isCooking}
+                smoke={true}
                 isIndustrial={isFactory}
                 showGrid={showGrid}
               />

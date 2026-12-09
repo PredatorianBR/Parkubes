@@ -1,0 +1,858 @@
+import React, { useLayoutEffect, useMemo, useRef } from 'react';
+import { useFrame } from '@react-three/fiber';
+import * as THREE from 'three';
+import { VoxelObject } from '../../types';
+
+const tempObj = new THREE.Object3D();
+const parentMat = new THREE.Matrix4();
+const localMat = new THREE.Matrix4();
+const finalMat = new THREE.Matrix4();
+const parentPos = new THREE.Vector3();
+const parentQuat = new THREE.Quaternion();
+const oneScale = new THREE.Vector3(1, 1, 1);
+const yAxis = new THREE.Vector3(0, 1, 0);
+const tempEuler = new THREE.Euler();
+const tempColor = new THREE.Color();
+
+function setPartMatrix(
+  mesh: THREE.InstancedMesh,
+  idx: number,
+  px: number,
+  py: number,
+  pz: number,
+  rotY: number,
+  lx: number,
+  ly: number,
+  lz: number,
+  sx: number,
+  sy: number,
+  sz: number,
+  rx = 0,
+  ry = 0,
+  rz = 0,
+) {
+  parentPos.set(px, py, pz);
+  parentQuat.setFromAxisAngle(yAxis, rotY);
+  parentMat.compose(parentPos, parentQuat, oneScale);
+
+  tempObj.position.set(lx, ly, lz);
+  tempEuler.set(rx, ry, rz);
+  tempObj.quaternion.setFromEuler(tempEuler);
+  tempObj.scale.set(sx, sy, sz);
+  tempObj.updateMatrix();
+  localMat.copy(tempObj.matrix);
+
+  finalMat.multiplyMatrices(parentMat, localMat);
+  mesh.setMatrixAt(idx, finalMat);
+}
+
+// ============================================================================
+// 1. Parked Cars with Flashing Triggerable Alarms
+// ============================================================================
+export const VoxelCars = React.memo(function VoxelCars({
+  cars,
+  activeCarAlarmsRef,
+}: {
+  cars: VoxelObject[];
+  activeCarAlarmsRef?: React.MutableRefObject<Map<string, number>>;
+}) {
+  const count = cars.length;
+  const bodyRef = useRef<THREE.InstancedMesh>(null);
+  const cabinRef = useRef<THREE.InstancedMesh>(null);
+  const glassRef = useRef<THREE.InstancedMesh>(null);
+  const wheelRef = useRef<THREE.InstancedMesh>(null);
+  const hubRef = useRef<THREE.InstancedMesh>(null);
+  const trimRef = useRef<THREE.InstancedMesh>(null);
+  const headLightRef = useRef<THREE.InstancedMesh>(null);
+  const tailLightRef = useRef<THREE.InstancedMesh>(null);
+  const beaconRef = useRef<THREE.InstancedMesh>(null);
+  const hadActiveAlarmRef = useRef(false);
+
+  const carMeta = useMemo(
+    () =>
+      cars.map((car) => ({
+        id: car.id,
+        px: car.position[0],
+        py: car.position[1],
+        pz: car.position[2],
+        rotY: car.rotation ?? 0,
+        color: car.color,
+      })),
+    [cars],
+  );
+
+  useLayoutEffect(() => {
+    if (count === 0) return;
+
+    const body = bodyRef.current;
+    const cabin = cabinRef.current;
+    const glass = glassRef.current;
+    const wheel = wheelRef.current;
+    const hub = hubRef.current;
+    const trim = trimRef.current;
+    const head = headLightRef.current;
+    const tail = tailLightRef.current;
+    const beacon = beaconRef.current;
+
+    if (!body || !cabin || !glass || !wheel || !hub || !trim || !head || !tail || !beacon) return;
+
+    for (let i = 0; i < count; i++) {
+      const c = carMeta[i];
+      tempColor.set(c.color);
+
+      // Chassis
+      setPartMatrix(body, i, c.px, c.py, c.pz, c.rotY, 0, -0.22, 0, 3.66, 0.72, 1.82);
+      body.setColorAt(i, tempColor);
+
+      // Cabin roof shell
+      setPartMatrix(cabin, i, c.px, c.py, c.pz, c.rotY, -0.18, 0.44, 0, 1.95, 0.64, 1.58);
+      cabin.setColorAt(i, tempColor);
+
+      // Windshield + rear window & side windows
+      setPartMatrix(glass, i * 2, c.px, c.py, c.pz, c.rotY, -0.18, 0.41, 0, 2.02, 0.42, 1.44);
+      setPartMatrix(glass, i * 2 + 1, c.px, c.py, c.pz, c.rotY, -0.18, 0.41, 0, 1.45, 0.42, 1.62);
+
+      // 4 Wheels & silver hubcaps
+      const wheelOffsets: [number, number][] = [
+        [1.12, 0.84],
+        [1.12, -0.84],
+        [-1.12, 0.84],
+        [-1.12, -0.84],
+      ];
+      for (let w = 0; w < 4; w++) {
+        const [wx, wz] = wheelOffsets[w];
+        setPartMatrix(wheel, i * 4 + w, c.px, c.py, c.pz, c.rotY, wx, -0.58, wz, 0.66, 0.56, 0.24);
+        setPartMatrix(hub, i * 4 + w, c.px, c.py, c.pz, c.rotY, wx, -0.58, wz, 0.32, 0.3, 0.28);
+      }
+
+      // Bumpers + front grille (3 instances per car)
+      setPartMatrix(trim, i * 3, c.px, c.py, c.pz, c.rotY, 1.86, -0.44, 0, 0.16, 0.22, 1.86);
+      setPartMatrix(trim, i * 3 + 1, c.px, c.py, c.pz, c.rotY, -1.86, -0.44, 0, 0.16, 0.22, 1.86);
+      setPartMatrix(trim, i * 3 + 2, c.px, c.py, c.pz, c.rotY, 1.85, -0.15, 0, 0.08, 0.32, 0.88);
+
+      // Headlights & Taillights (2 instances per car each)
+      for (let s = 0; s < 2; s++) {
+        const lz = s === 0 ? 0.62 : -0.62;
+        setPartMatrix(head, i * 2 + s, c.px, c.py, c.pz, c.rotY, 1.84, -0.1, lz, 0.1, 0.22, 0.3);
+        head.setColorAt(i * 2 + s, tempColor.set('#fef08a'));
+        setPartMatrix(tail, i * 2 + s, c.px, c.py, c.pz, c.rotY, -1.84, -0.1, lz, 0.1, 0.22, 0.3);
+        tail.setColorAt(i * 2 + s, tempColor.set('#dc2626'));
+      }
+
+      // Alarm beacon hidden when idle
+      setPartMatrix(beacon, i, c.px, c.py, c.pz, c.rotY, -0.18, 1.05, 0, 0.001, 0.001, 0.001);
+      beacon.setColorAt(i, tempColor.set('#ef4444'));
+    }
+
+    body.instanceMatrix.needsUpdate = true;
+    if (body.instanceColor) body.instanceColor.needsUpdate = true;
+    cabin.instanceMatrix.needsUpdate = true;
+    if (cabin.instanceColor) cabin.instanceColor.needsUpdate = true;
+    glass.instanceMatrix.needsUpdate = true;
+    wheel.instanceMatrix.needsUpdate = true;
+    hub.instanceMatrix.needsUpdate = true;
+    trim.instanceMatrix.needsUpdate = true;
+    head.instanceMatrix.needsUpdate = true;
+    if (head.instanceColor) head.instanceColor.needsUpdate = true;
+    tail.instanceMatrix.needsUpdate = true;
+    if (tail.instanceColor) tail.instanceColor.needsUpdate = true;
+    beacon.instanceMatrix.needsUpdate = true;
+    if (beacon.instanceColor) beacon.instanceColor.needsUpdate = true;
+  }, [count, carMeta]);
+
+  useFrame(({ clock }) => {
+    if (count === 0) return;
+    const alarms = activeCarAlarmsRef?.current;
+    const head = headLightRef.current;
+    const tail = tailLightRef.current;
+    const beacon = beaconRef.current;
+    if (!head || !tail || !beacon) return;
+
+    const now = performance.now();
+    let anyActive = false;
+    if (alarms && alarms.size > 0) {
+      for (const expiresAt of alarms.values()) {
+        if (expiresAt > now) {
+          anyActive = true;
+          break;
+        }
+      }
+    }
+
+    if (!anyActive && !hadActiveAlarmRef.current) return;
+    hadActiveAlarmRef.current = anyActive;
+
+    const flashPhase = Math.floor(clock.elapsedTime * 11) % 2 === 0;
+
+    for (let i = 0; i < count; i++) {
+      const c = carMeta[i];
+      const expiresAt = alarms?.get(c.id) ?? 0;
+      const isAlarming = expiresAt > now;
+
+      if (isAlarming) {
+        const pulseScale = flashPhase ? 1.15 : 0.72;
+        setPartMatrix(
+          beacon,
+          i,
+          c.px,
+          c.py,
+          c.pz,
+          c.rotY,
+          -0.18,
+          1.12,
+          0,
+          0.42 * pulseScale,
+          0.22 * pulseScale,
+          0.42 * pulseScale,
+        );
+        beacon.setColorAt(i, tempColor.set(flashPhase ? '#ef4444' : '#facc15'));
+
+        for (let s = 0; s < 2; s++) {
+          head.setColorAt(i * 2 + s, tempColor.set(flashPhase ? '#ffffff' : '#ef4444'));
+          tail.setColorAt(i * 2 + s, tempColor.set(flashPhase ? '#facc15' : '#ef4444'));
+        }
+      } else {
+        setPartMatrix(beacon, i, c.px, c.py, c.pz, c.rotY, -0.18, 1.05, 0, 0.001, 0.001, 0.001);
+        for (let s = 0; s < 2; s++) {
+          head.setColorAt(i * 2 + s, tempColor.set('#fef08a'));
+          tail.setColorAt(i * 2 + s, tempColor.set('#dc2626'));
+        }
+      }
+    }
+
+    beacon.instanceMatrix.needsUpdate = true;
+    if (beacon.instanceColor) beacon.instanceColor.needsUpdate = true;
+    if (head.instanceColor) head.instanceColor.needsUpdate = true;
+    if (tail.instanceColor) tail.instanceColor.needsUpdate = true;
+  });
+
+  if (count === 0) return null;
+
+  return (
+    <group>
+      <instancedMesh
+        ref={bodyRef}
+        args={[undefined, undefined, count]}
+        castShadow
+        receiveShadow
+        frustumCulled={false}
+      >
+        <boxGeometry args={[1, 1, 1]} />
+        <meshStandardMaterial roughness={0.42} metalness={0.22} />
+      </instancedMesh>
+      <instancedMesh
+        ref={cabinRef}
+        args={[undefined, undefined, count]}
+        castShadow
+        receiveShadow
+        frustumCulled={false}
+      >
+        <boxGeometry args={[1, 1, 1]} />
+        <meshStandardMaterial roughness={0.42} metalness={0.22} />
+      </instancedMesh>
+      <instancedMesh ref={glassRef} args={[undefined, undefined, count * 2]} frustumCulled={false}>
+        <boxGeometry args={[1, 1, 1]} />
+        <meshStandardMaterial color="#bae6fd" roughness={0.18} metalness={0.55} />
+      </instancedMesh>
+      <instancedMesh
+        ref={wheelRef}
+        args={[undefined, undefined, count * 4]}
+        castShadow
+        frustumCulled={false}
+      >
+        <boxGeometry args={[1, 1, 1]} />
+        <meshStandardMaterial color="#0f172a" roughness={0.9} />
+      </instancedMesh>
+      <instancedMesh ref={hubRef} args={[undefined, undefined, count * 4]} frustumCulled={false}>
+        <boxGeometry args={[1, 1, 1]} />
+        <meshStandardMaterial color="#cbd5e1" roughness={0.35} metalness={0.5} />
+      </instancedMesh>
+      <instancedMesh ref={trimRef} args={[undefined, undefined, count * 3]} frustumCulled={false}>
+        <boxGeometry args={[1, 1, 1]} />
+        <meshStandardMaterial color="#64748b" roughness={0.5} metalness={0.4} />
+      </instancedMesh>
+      <instancedMesh
+        ref={headLightRef}
+        args={[undefined, undefined, count * 2]}
+        frustumCulled={false}
+      >
+        <boxGeometry args={[1, 1, 1]} />
+        <meshBasicMaterial toneMapped={false} />
+      </instancedMesh>
+      <instancedMesh
+        ref={tailLightRef}
+        args={[undefined, undefined, count * 2]}
+        frustumCulled={false}
+      >
+        <boxGeometry args={[1, 1, 1]} />
+        <meshBasicMaterial toneMapped={false} />
+      </instancedMesh>
+      <instancedMesh ref={beaconRef} args={[undefined, undefined, count]} frustumCulled={false}>
+        <boxGeometry args={[1, 1, 1]} />
+        <meshBasicMaterial toneMapped={false} />
+      </instancedMesh>
+    </group>
+  );
+});
+
+// ============================================================================
+// 2. Farm Tractors Near Fields
+// ============================================================================
+export const VoxelTractors = React.memo(function VoxelTractors({
+  tractors,
+}: {
+  tractors: VoxelObject[];
+}) {
+  const count = tractors.length;
+  const paintRef = useRef<THREE.InstancedMesh>(null);
+  const darkRef = useRef<THREE.InstancedMesh>(null);
+  const wheelRef = useRef<THREE.InstancedMesh>(null);
+  const rimRef = useRef<THREE.InstancedMesh>(null);
+  const glassRef = useRef<THREE.InstancedMesh>(null);
+
+  useLayoutEffect(() => {
+    if (count === 0) return;
+    const paint = paintRef.current;
+    const dark = darkRef.current;
+    const wheel = wheelRef.current;
+    const rim = rimRef.current;
+    const glass = glassRef.current;
+    if (!paint || !dark || !wheel || !rim || !glass) return;
+
+    for (let i = 0; i < count; i++) {
+      const t = tractors[i];
+      const [px, py, pz] = t.position;
+      const rotY = t.rotation ?? 0;
+      tempColor.set(t.color);
+
+      // Paint parts: hood, rear body/fenders, cab roof (3 per tractor)
+      setPartMatrix(paint, i * 3, px, py, pz, rotY, 0.55, 0.12, 0, 1.42, 0.72, 1.04);
+      setPartMatrix(paint, i * 3 + 1, px, py, pz, rotY, -0.68, 0.14, 0, 1.05, 0.58, 1.54);
+      setPartMatrix(paint, i * 3 + 2, px, py, pz, rotY, -0.64, 0.86, 0, 1.06, 0.14, 1.32);
+      for (let p = 0; p < 3; p++) paint.setColorAt(i * 3 + p, tempColor);
+
+      // Dark metal parts: lower frame, exhaust stack, 4 cab pillars (6 per tractor)
+      setPartMatrix(dark, i * 6, px, py, pz, rotY, 0, -0.35, 0, 2.2, 0.42, 0.96);
+      setPartMatrix(dark, i * 6 + 1, px, py, pz, rotY, 0.68, 0.62, 0.34, 0.16, 0.92, 0.16);
+      setPartMatrix(dark, i * 6 + 2, px, py, pz, rotY, -1.08, 0.58, 0.56, 0.1, 0.56, 0.1);
+      setPartMatrix(dark, i * 6 + 3, px, py, pz, rotY, -1.08, 0.58, -0.56, 0.1, 0.56, 0.1);
+      setPartMatrix(dark, i * 6 + 4, px, py, pz, rotY, -0.22, 0.58, 0.56, 0.1, 0.56, 0.1);
+      setPartMatrix(dark, i * 6 + 5, px, py, pz, rotY, -0.22, 0.58, -0.56, 0.1, 0.56, 0.1);
+
+      // Large rear & smaller front tires + yellow hubs (4 per tractor)
+      setPartMatrix(wheel, i * 4, px, py, pz, rotY, -0.68, -0.41, 0.8, 0.98, 0.98, 0.38);
+      setPartMatrix(wheel, i * 4 + 1, px, py, pz, rotY, -0.68, -0.41, -0.8, 0.98, 0.98, 0.38);
+      setPartMatrix(wheel, i * 4 + 2, px, py, pz, rotY, 0.92, -0.59, 0.72, 0.62, 0.62, 0.28);
+      setPartMatrix(wheel, i * 4 + 3, px, py, pz, rotY, 0.92, -0.59, -0.72, 0.62, 0.62, 0.28);
+
+      setPartMatrix(rim, i * 4, px, py, pz, rotY, -0.68, -0.41, 0.8, 0.48, 0.48, 0.42);
+      setPartMatrix(rim, i * 4 + 1, px, py, pz, rotY, -0.68, -0.41, -0.8, 0.48, 0.48, 0.42);
+      setPartMatrix(rim, i * 4 + 2, px, py, pz, rotY, 0.92, -0.59, 0.72, 0.32, 0.32, 0.32);
+      setPartMatrix(rim, i * 4 + 3, px, py, pz, rotY, 0.92, -0.59, -0.72, 0.32, 0.32, 0.32);
+
+      // Front glass windshield
+      setPartMatrix(glass, i, px, py, pz, rotY, -0.22, 0.58, 0, 0.08, 0.46, 1.06);
+    }
+
+    paint.instanceMatrix.needsUpdate = true;
+    if (paint.instanceColor) paint.instanceColor.needsUpdate = true;
+    dark.instanceMatrix.needsUpdate = true;
+    wheel.instanceMatrix.needsUpdate = true;
+    rim.instanceMatrix.needsUpdate = true;
+    glass.instanceMatrix.needsUpdate = true;
+  }, [count, tractors]);
+
+  if (count === 0) return null;
+
+  return (
+    <group>
+      <instancedMesh
+        ref={paintRef}
+        args={[undefined, undefined, count * 3]}
+        castShadow
+        receiveShadow
+        frustumCulled={false}
+      >
+        <boxGeometry args={[1, 1, 1]} />
+        <meshStandardMaterial roughness={0.5} metalness={0.2} />
+      </instancedMesh>
+      <instancedMesh
+        ref={darkRef}
+        args={[undefined, undefined, count * 6]}
+        castShadow
+        frustumCulled={false}
+      >
+        <boxGeometry args={[1, 1, 1]} />
+        <meshStandardMaterial color="#1e293b" roughness={0.75} metalness={0.35} />
+      </instancedMesh>
+      <instancedMesh
+        ref={wheelRef}
+        args={[undefined, undefined, count * 4]}
+        castShadow
+        frustumCulled={false}
+      >
+        <boxGeometry args={[1, 1, 1]} />
+        <meshStandardMaterial color="#0f172a" roughness={0.92} />
+      </instancedMesh>
+      <instancedMesh ref={rimRef} args={[undefined, undefined, count * 4]} frustumCulled={false}>
+        <boxGeometry args={[1, 1, 1]} />
+        <meshStandardMaterial color="#facc15" roughness={0.45} metalness={0.3} />
+      </instancedMesh>
+      <instancedMesh ref={glassRef} args={[undefined, undefined, count]} frustumCulled={false}>
+        <boxGeometry args={[1, 1, 1]} />
+        <meshStandardMaterial color="#bae6fd" roughness={0.2} metalness={0.45} />
+      </instancedMesh>
+    </group>
+  );
+});
+
+// ============================================================================
+// 3. Shock-Absorbing Dumpsters
+// ============================================================================
+export const VoxelDumpsters = React.memo(function VoxelDumpsters({
+  dumpsters,
+}: {
+  dumpsters: VoxelObject[];
+}) {
+  const count = dumpsters.length;
+  const binRef = useRef<THREE.InstancedMesh>(null);
+  const lidRef = useRef<THREE.InstancedMesh>(null);
+  const bagRef = useRef<THREE.InstancedMesh>(null);
+
+  useLayoutEffect(() => {
+    if (count === 0) return;
+    const bin = binRef.current;
+    const lid = lidRef.current;
+    const bag = bagRef.current;
+    if (!bin || !lid || !bag) return;
+
+    for (let i = 0; i < count; i++) {
+      const d = dumpsters[i];
+      const [px, py, pz] = d.position;
+      const rotY = d.rotation ?? 0;
+      tempColor.set(d.color);
+
+      // Tub body + upper collar rim (2 per dumpster)
+      setPartMatrix(bin, i * 2, px, py, pz, rotY, 0, -0.14, 0, 2.5, 1.32, 1.72);
+      setPartMatrix(bin, i * 2 + 1, px, py, pz, rotY, 0, 0.56, 0, 2.62, 0.16, 1.84);
+      bin.setColorAt(i * 2, tempColor);
+      bin.setColorAt(i * 2 + 1, tempColor);
+
+      // Base skids + open propped rear lids (4 per dumpster)
+      setPartMatrix(lid, i * 4, px, py, pz, rotY, -1.02, -0.8, 0, 0.28, 0.16, 1.74);
+      setPartMatrix(lid, i * 4 + 1, px, py, pz, rotY, 1.02, -0.8, 0, 0.28, 0.16, 1.74);
+      setPartMatrix(
+        lid,
+        i * 4 + 2,
+        px,
+        py,
+        pz,
+        rotY,
+        -0.62,
+        0.72,
+        -0.78,
+        1.16,
+        0.08,
+        0.74,
+        -0.72,
+        0,
+        0,
+      );
+      setPartMatrix(
+        lid,
+        i * 4 + 3,
+        px,
+        py,
+        pz,
+        rotY,
+        0.62,
+        0.72,
+        -0.78,
+        1.16,
+        0.08,
+        0.74,
+        -0.72,
+        0,
+        0,
+      );
+
+      // Soft trash bags & cardboard box mounds cushioning top (3 per dumpster)
+      setPartMatrix(
+        bag,
+        i * 3,
+        px,
+        py,
+        pz,
+        rotY,
+        -0.55,
+        0.7,
+        0.08,
+        1.08,
+        0.34,
+        1.24,
+        0.05,
+        0.12,
+        -0.04,
+      );
+      bag.setColorAt(i * 3, tempColor.set('#0f172a'));
+      setPartMatrix(
+        bag,
+        i * 3 + 1,
+        px,
+        py,
+        pz,
+        rotY,
+        0.52,
+        0.72,
+        -0.02,
+        1.12,
+        0.38,
+        1.18,
+        -0.06,
+        -0.1,
+        0.04,
+      );
+      bag.setColorAt(i * 3 + 1, tempColor.set('#1e293b'));
+      setPartMatrix(
+        bag,
+        i * 3 + 2,
+        px,
+        py,
+        pz,
+        rotY,
+        0.05,
+        0.73,
+        0.32,
+        0.78,
+        0.34,
+        0.68,
+        0.08,
+        0.25,
+        0,
+      );
+      bag.setColorAt(i * 3 + 2, tempColor.set('#a16207'));
+    }
+
+    bin.instanceMatrix.needsUpdate = true;
+    if (bin.instanceColor) bin.instanceColor.needsUpdate = true;
+    lid.instanceMatrix.needsUpdate = true;
+    bag.instanceMatrix.needsUpdate = true;
+    if (bag.instanceColor) bag.instanceColor.needsUpdate = true;
+  }, [count, dumpsters]);
+
+  if (count === 0) return null;
+
+  return (
+    <group>
+      <instancedMesh
+        ref={binRef}
+        args={[undefined, undefined, count * 2]}
+        castShadow
+        receiveShadow
+        frustumCulled={false}
+      >
+        <boxGeometry args={[1, 1, 1]} />
+        <meshStandardMaterial roughness={0.62} metalness={0.28} />
+      </instancedMesh>
+      <instancedMesh
+        ref={lidRef}
+        args={[undefined, undefined, count * 4]}
+        castShadow
+        frustumCulled={false}
+      >
+        <boxGeometry args={[1, 1, 1]} />
+        <meshStandardMaterial color="#1e293b" roughness={0.78} />
+      </instancedMesh>
+      <instancedMesh
+        ref={bagRef}
+        args={[undefined, undefined, count * 3]}
+        castShadow
+        frustumCulled={false}
+      >
+        <boxGeometry args={[1, 1, 1]} />
+        <meshStandardMaterial roughness={0.88} />
+      </instancedMesh>
+    </group>
+  );
+});
+
+// ============================================================================
+// 4. Hollow Semi-Effective Hide Props (Open Trash Bins & Slatted Crates)
+// ============================================================================
+export const VoxelHideProps = React.memo(function VoxelHideProps({
+  hideProps,
+}: {
+  hideProps: VoxelObject[];
+}) {
+  const bins = useMemo(() => hideProps.filter((p) => p.type === 'bin'), [hideProps]);
+  const crates = useMemo(() => hideProps.filter((p) => p.type === 'crate'), [hideProps]);
+
+  const binWallRef = useRef<THREE.InstancedMesh>(null);
+  const binTrimRef = useRef<THREE.InstancedMesh>(null);
+  const crateSlatRef = useRef<THREE.InstancedMesh>(null);
+  const crateFrameRef = useRef<THREE.InstancedMesh>(null);
+
+  useLayoutEffect(() => {
+    const wall = binWallRef.current;
+    const trim = binTrimRef.current;
+    if (bins.length > 0 && wall && trim) {
+      for (let i = 0; i < bins.length; i++) {
+        const b = bins[i];
+        const [px, py, pz] = b.position;
+        const rotY = b.rotation ?? 0;
+
+        // 5 parts per bin: bottom floor + 4 hollow vertical walls (open top so head peeks out)
+        setPartMatrix(wall, i * 5, px, py, pz, rotY, 0, -1.075, 0, 1.56, 0.2, 1.56);
+        setPartMatrix(wall, i * 5 + 1, px, py, pz, rotY, 0, 0.015, 0.72, 1.62, 2.18, 0.18);
+        setPartMatrix(wall, i * 5 + 2, px, py, pz, rotY, 0, 0.015, -0.72, 1.62, 2.18, 0.18);
+        setPartMatrix(wall, i * 5 + 3, px, py, pz, rotY, 0.72, 0.015, 0, 0.18, 2.18, 1.26);
+        setPartMatrix(wall, i * 5 + 4, px, py, pz, rotY, -0.72, 0.015, 0, 0.18, 2.18, 1.26);
+
+        // 4 top metallic rim bars + 2 middle bands (6 parts per bin)
+        setPartMatrix(trim, i * 6, px, py, pz, rotY, 0, 1.12, 0.73, 1.7, 0.12, 0.22);
+        setPartMatrix(trim, i * 6 + 1, px, py, pz, rotY, 0, 1.12, -0.73, 1.7, 0.12, 0.22);
+        setPartMatrix(trim, i * 6 + 2, px, py, pz, rotY, 0.73, 1.12, 0, 0.22, 0.12, 1.26);
+        setPartMatrix(trim, i * 6 + 3, px, py, pz, rotY, -0.73, 1.12, 0, 0.22, 0.12, 1.26);
+        setPartMatrix(trim, i * 6 + 4, px, py, pz, rotY, 0, 0.05, 0.82, 1.66, 0.14, 0.05);
+        setPartMatrix(trim, i * 6 + 5, px, py, pz, rotY, 0, 0.05, -0.82, 1.66, 0.14, 0.05);
+      }
+      wall.instanceMatrix.needsUpdate = true;
+      trim.instanceMatrix.needsUpdate = true;
+    }
+  }, [bins]);
+
+  useLayoutEffect(() => {
+    const slats = crateSlatRef.current;
+    const frame = crateFrameRef.current;
+    if (crates.length > 0 && slats && frame) {
+      for (let i = 0; i < crates.length; i++) {
+        const c = crates[i];
+        const [px, py, pz] = c.position;
+        const rotY = c.rotation ?? 0;
+
+        // 5 dark frame parts: bottom floor + 4 tall corner posts
+        setPartMatrix(frame, i * 5, px, py, pz, rotY, 0, -1.085, 0, 1.62, 0.18, 1.62);
+        setPartMatrix(frame, i * 5 + 1, px, py, pz, rotY, 0.73, -0.015, 0.73, 0.24, 2.32, 0.24);
+        setPartMatrix(frame, i * 5 + 2, px, py, pz, rotY, -0.73, -0.015, 0.73, 0.24, 2.32, 0.24);
+        setPartMatrix(frame, i * 5 + 3, px, py, pz, rotY, 0.73, -0.015, -0.73, 0.24, 2.32, 0.24);
+        setPartMatrix(frame, i * 5 + 4, px, py, pz, rotY, -0.73, -0.015, -0.73, 0.24, 2.32, 0.24);
+
+        // 12 horizontal wooden slats (3 per face) with gaps between slats
+        const slatHeights = [-0.72, 0.04, 0.84];
+        let sIdx = i * 12;
+        for (let hIdx = 0; hIdx < 3; hIdx++) {
+          const sy = slatHeights[hIdx];
+          setPartMatrix(slats, sIdx++, px, py, pz, rotY, 0, sy, 0.75, 1.32, 0.5, 0.12);
+          setPartMatrix(slats, sIdx++, px, py, pz, rotY, 0, sy, -0.75, 1.32, 0.5, 0.12);
+          setPartMatrix(slats, sIdx++, px, py, pz, rotY, 0.75, sy, 0, 0.12, 0.5, 1.32);
+          setPartMatrix(slats, sIdx++, px, py, pz, rotY, -0.75, sy, 0, 0.12, 0.5, 1.32);
+        }
+      }
+      frame.instanceMatrix.needsUpdate = true;
+      slats.instanceMatrix.needsUpdate = true;
+    }
+  }, [crates]);
+
+  if (hideProps.length === 0) return null;
+
+  return (
+    <group>
+      {bins.length > 0 && (
+        <>
+          <instancedMesh
+            ref={binWallRef}
+            args={[undefined, undefined, bins.length * 5]}
+            castShadow
+            receiveShadow
+            frustumCulled={false}
+          >
+            <boxGeometry args={[1, 1, 1]} />
+            <meshStandardMaterial color="#334155" roughness={0.72} metalness={0.25} />
+          </instancedMesh>
+          <instancedMesh
+            ref={binTrimRef}
+            args={[undefined, undefined, bins.length * 6]}
+            frustumCulled={false}
+          >
+            <boxGeometry args={[1, 1, 1]} />
+            <meshStandardMaterial color="#64748b" roughness={0.45} metalness={0.45} />
+          </instancedMesh>
+        </>
+      )}
+      {crates.length > 0 && (
+        <>
+          <instancedMesh
+            ref={crateFrameRef}
+            args={[undefined, undefined, crates.length * 5]}
+            castShadow
+            receiveShadow
+            frustumCulled={false}
+          >
+            <boxGeometry args={[1, 1, 1]} />
+            <meshStandardMaterial color="#713f12" roughness={0.92} />
+          </instancedMesh>
+          <instancedMesh
+            ref={crateSlatRef}
+            args={[undefined, undefined, crates.length * 12]}
+            castShadow
+            receiveShadow
+            frustumCulled={false}
+          >
+            <boxGeometry args={[1, 1, 1]} />
+            <meshStandardMaterial color="#a16207" roughness={0.86} />
+          </instancedMesh>
+        </>
+      )}
+    </group>
+  );
+});
+
+// ============================================================================
+// 5. Decorative Fire Hydrants
+// ============================================================================
+export const VoxelHydrants = React.memo(function VoxelHydrants({
+  hydrants,
+}: {
+  hydrants: VoxelObject[];
+}) {
+  const count = hydrants.length;
+  const redRef = useRef<THREE.InstancedMesh>(null);
+  const silverRef = useRef<THREE.InstancedMesh>(null);
+
+  useLayoutEffect(() => {
+    if (count === 0) return;
+    const red = redRef.current;
+    const silver = silverRef.current;
+    if (!red || !silver) return;
+
+    for (let i = 0; i < count; i++) {
+      const h = hydrants[i];
+      const [px, py, pz] = h.position;
+      const rotY = h.rotation ?? 0;
+
+      // Red parts: base plate, main barrel, shoulder collar, top dome (4 per hydrant)
+      setPartMatrix(red, i * 4, px, py, pz, rotY, 0, -0.505, 0, 0.56, 0.14, 0.56);
+      setPartMatrix(red, i * 4 + 1, px, py, pz, rotY, 0, -0.08, 0, 0.38, 0.72, 0.38);
+      setPartMatrix(red, i * 4 + 2, px, py, pz, rotY, 0, 0.26, 0, 0.48, 0.12, 0.48);
+      setPartMatrix(red, i * 4 + 3, px, py, pz, rotY, 0, 0.38, 0, 0.34, 0.18, 0.34);
+
+      // Silver top cap nut + horizontal side nozzle bar (2 per hydrant)
+      setPartMatrix(silver, i * 2, px, py, pz, rotY, 0, 0.52, 0, 0.14, 0.12, 0.14);
+      setPartMatrix(silver, i * 2 + 1, px, py, pz, rotY, 0, 0.06, 0, 0.62, 0.18, 0.18);
+    }
+    red.instanceMatrix.needsUpdate = true;
+    silver.instanceMatrix.needsUpdate = true;
+  }, [count, hydrants]);
+
+  if (count === 0) return null;
+
+  return (
+    <group>
+      <instancedMesh
+        ref={redRef}
+        args={[undefined, undefined, count * 4]}
+        castShadow
+        receiveShadow
+        frustumCulled={false}
+      >
+        <boxGeometry args={[1, 1, 1]} />
+        <meshStandardMaterial color="#dc2626" roughness={0.48} />
+      </instancedMesh>
+      <instancedMesh ref={silverRef} args={[undefined, undefined, count * 2]} frustumCulled={false}>
+        <boxGeometry args={[1, 1, 1]} />
+        <meshStandardMaterial color="#cbd5e1" roughness={0.32} metalness={0.65} />
+      </instancedMesh>
+    </group>
+  );
+});
+
+// ============================================================================
+// 6. Climbable Freestanding Streetlamps
+// ============================================================================
+export const VoxelStreetlamps = React.memo(function VoxelStreetlamps({
+  streetlamps,
+}: {
+  streetlamps: VoxelObject[];
+}) {
+  const count = streetlamps.length;
+  const poleRef = useRef<THREE.InstancedMesh>(null);
+  const rungRef = useRef<THREE.InstancedMesh>(null);
+  const glowRef = useRef<THREE.InstancedMesh>(null);
+
+  useLayoutEffect(() => {
+    if (count === 0) return;
+    const pole = poleRef.current;
+    const rung = rungRef.current;
+    const glow = glowRef.current;
+    if (!pole || !rung || !glow) return;
+
+    const rungYs = [-1.7, -0.7, 0.3, 1.3, 2.3];
+    for (let i = 0; i < count; i++) {
+      const l = streetlamps[i];
+      const [px, py, pz] = l.position;
+      const rotY = l.rotation ?? 0;
+
+      // Dark iron pole structure: wide plinth, upper plinth, tall pole, lantern bracket, top perch cap (5 parts)
+      setPartMatrix(pole, i * 5, px, py, pz, rotY, 0, -3.175, 0, 0.72, 0.45, 0.72);
+      setPartMatrix(pole, i * 5 + 1, px, py, pz, rotY, 0, -2.675, 0, 0.5, 0.55, 0.5);
+      setPartMatrix(pole, i * 5 + 2, px, py, pz, rotY, 0, 0.25, 0, 0.26, 5.45, 0.26);
+      setPartMatrix(pole, i * 5 + 3, px, py, pz, rotY, 0, 2.86, 0, 0.78, 0.16, 0.78);
+      setPartMatrix(pole, i * 5 + 4, px, py, pz, rotY, 0, 3.31, 0, 1.28, 0.18, 1.28);
+
+      // Subtle climb rings indicating ladder/pole grip
+      for (let r = 0; r < rungYs.length; r++) {
+        setPartMatrix(
+          rung,
+          i * rungYs.length + r,
+          px,
+          py,
+          pz,
+          rotY,
+          0,
+          rungYs[r],
+          0,
+          0.38,
+          0.1,
+          0.38,
+        );
+      }
+
+      // Warm glowing lantern housing
+      setPartMatrix(glow, i, px, py, pz, rotY, 0, 3.08, 0, 0.66, 0.44, 0.66);
+    }
+
+    pole.instanceMatrix.needsUpdate = true;
+    rung.instanceMatrix.needsUpdate = true;
+    glow.instanceMatrix.needsUpdate = true;
+  }, [count, streetlamps]);
+
+  if (count === 0) return null;
+
+  return (
+    <group>
+      <instancedMesh
+        ref={poleRef}
+        args={[undefined, undefined, count * 5]}
+        castShadow
+        receiveShadow
+        frustumCulled={false}
+      >
+        <boxGeometry args={[1, 1, 1]} />
+        <meshStandardMaterial color="#1e293b" roughness={0.55} metalness={0.45} />
+      </instancedMesh>
+      <instancedMesh ref={rungRef} args={[undefined, undefined, count * 5]} frustumCulled={false}>
+        <boxGeometry args={[1, 1, 1]} />
+        <meshStandardMaterial color="#475569" roughness={0.6} metalness={0.35} />
+      </instancedMesh>
+      <instancedMesh ref={glowRef} args={[undefined, undefined, count]} frustumCulled={false}>
+        <boxGeometry args={[1, 1, 1]} />
+        <meshStandardMaterial
+          color="#fef08a"
+          emissive="#fde047"
+          emissiveIntensity={0.85}
+          roughness={0.25}
+        />
+      </instancedMesh>
+    </group>
+  );
+});

@@ -21,11 +21,35 @@ interface DoorInteractionVisualsProps {
   buildings?: VoxelObject[];
   /** Event pulse incremented each time homeowner voice plays, carrying its anger/volume level (0..1) */
   homeownerPulseRef?: React.MutableRefObject<{ seq: number; anger: number; doorIndex?: number }>;
+  /** Event pulse incremented when someone drops into or down a chimney */
+  chimneyPuffPulseRef?: React.MutableRefObject<{ seq: number; x: number; y: number; z: number }>;
 }
 
 const GRAWLIX_TEXTS = ['#&¥@!!', '@#$%!', '!?#&*', '¥@#!!', '&%$#!', '#@!*?'];
 const GRAWLIX_COLORS = ['#fde047', '#fb923c', '#f87171', '#facc15', '#fbbf24', '#f472b6'];
 const GRAWLIX_POOL_SIZE = 48;
+
+const CHIMNEY_PUFF_POOL_SIZE = 36;
+const CHIMNEY_SOOT_COLORS = ['#111827', '#1f2937', '#374151', '#27272a'];
+const puffDummy = new THREE.Object3D();
+const puffScratchColor = new THREE.Color();
+
+interface ChimneyPuffParticle {
+  active: boolean;
+  age: number;
+  lifetime: number;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  rx: number;
+  ry: number;
+  vrx: number;
+  vry: number;
+  baseScale: number;
+}
 
 interface GrawlixParticle {
   active: boolean;
@@ -75,7 +99,14 @@ function createGrawlixTexture(text: string, color: string): THREE.CanvasTexture 
 }
 
 export const DoorInteractionVisuals: React.FC<DoorInteractionVisualsProps> = React.memo(
-  ({ activeDoorAnimRef, selectedExitDoorRef, litBuildingIdRef, buildings = [], homeownerPulseRef }) => {
+  ({
+    activeDoorAnimRef,
+    selectedExitDoorRef,
+    litBuildingIdRef,
+    buildings = [],
+    homeownerPulseRef,
+    chimneyPuffPulseRef,
+  }) => {
     const animGroupRef = useRef<THREE.Group>(null!);
     const hingeRef = useRef<THREE.Group>(null!);
     const voidMeshRef = useRef<THREE.Mesh>(null!);
@@ -101,6 +132,28 @@ export const DoorInteractionVisuals: React.FC<DoorInteractionVisualsProps> = Rea
         texIdx: 0,
         wobblePhase: 0,
         baseScale: 1,
+      })),
+    );
+
+    const puffMeshRef = useRef<THREE.InstancedMesh>(null);
+    const lastSeenChimneySeqRef = useRef(0);
+    const puffDirtyRef = useRef(true);
+    const puffParticlesRef = useRef<ChimneyPuffParticle[]>(
+      Array.from({ length: CHIMNEY_PUFF_POOL_SIZE }, () => ({
+        active: false,
+        age: 0,
+        lifetime: 0.9,
+        x: 0,
+        y: -100,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        rx: 0,
+        ry: 0,
+        vrx: 0,
+        vry: 0,
+        baseScale: 0.5,
       })),
     );
 
@@ -314,6 +367,104 @@ export const DoorInteractionVisuals: React.FC<DoorInteractionVisualsProps> = Rea
         }
         mat.opacity = fade;
       }
+
+      // Spawn & animate dark chimney soot puffs
+      const puffMesh = puffMeshRef.current;
+      const puffs = puffParticlesRef.current;
+      const chimneyPulse = chimneyPuffPulseRef?.current;
+      let colorsDirty = false;
+      if (chimneyPulse && chimneyPulse.seq !== lastSeenChimneySeqRef.current) {
+        lastSeenChimneySeqRef.current = chimneyPulse.seq;
+        let spawned = 0;
+        for (let i = 0; i < CHIMNEY_PUFF_POOL_SIZE && spawned < 16; i++) {
+          const pp = puffs[i];
+          if (pp.active) continue;
+          const angle = (spawned / 16) * Math.PI * 2 + (Math.random() - 0.5) * 0.45;
+          const radialSpeed = 1.4 + Math.random() * 1.8;
+          pp.active = true;
+          pp.age = 0;
+          pp.lifetime = 0.65 + Math.random() * 0.5;
+          pp.x = chimneyPulse.x + Math.cos(angle) * (0.2 + Math.random() * 0.35);
+          pp.y = chimneyPulse.y + (Math.random() - 0.2) * 0.35;
+          pp.z = chimneyPulse.z + Math.sin(angle) * (0.2 + Math.random() * 0.35);
+          pp.vx = Math.cos(angle) * radialSpeed;
+          pp.vy = 2.2 + Math.random() * 2.4;
+          pp.vz = Math.sin(angle) * radialSpeed;
+          pp.rx = Math.random() * Math.PI;
+          pp.ry = Math.random() * Math.PI;
+          pp.vrx = (Math.random() - 0.5) * 4.5;
+          pp.vry = (Math.random() - 0.5) * 4.5;
+          pp.baseScale = 0.42 + Math.random() * 0.46;
+          if (puffMesh) {
+            puffScratchColor.set(
+              CHIMNEY_SOOT_COLORS[Math.floor(Math.random() * CHIMNEY_SOOT_COLORS.length)],
+            );
+            puffMesh.setColorAt(i, puffScratchColor);
+            colorsDirty = true;
+          }
+          spawned++;
+        }
+        puffDirtyRef.current = true;
+      }
+
+      if (puffMesh) {
+        let anyActivePuff = false;
+        let needsMatrixUpdate = puffDirtyRef.current;
+
+        for (let i = 0; i < CHIMNEY_PUFF_POOL_SIZE; i++) {
+          const pp = puffs[i];
+          if (!pp.active) {
+            if (needsMatrixUpdate) {
+              puffDummy.position.set(0, -100, 0);
+              puffDummy.scale.set(0, 0, 0);
+              puffDummy.updateMatrix();
+              puffMesh.setMatrixAt(i, puffDummy.matrix);
+            }
+            continue;
+          }
+
+          pp.age += dt;
+          if (pp.age >= pp.lifetime) {
+            pp.active = false;
+            puffDummy.position.set(0, -100, 0);
+            puffDummy.scale.set(0, 0, 0);
+            puffDummy.updateMatrix();
+            puffMesh.setMatrixAt(i, puffDummy.matrix);
+            needsMatrixUpdate = true;
+            continue;
+          }
+
+          anyActivePuff = true;
+          needsMatrixUpdate = true;
+          pp.x += pp.vx * dt;
+          pp.y += pp.vy * dt;
+          pp.z += pp.vz * dt;
+          pp.vx *= 0.94;
+          pp.vy *= 0.96;
+          pp.vz *= 0.94;
+          pp.rx += pp.vrx * dt;
+          pp.ry += pp.vry * dt;
+
+          const progress = pp.age / pp.lifetime;
+          const growth = progress < 0.2 ? progress / 0.2 : 1.0 + (progress - 0.2) * 0.45;
+          const shrink = progress < 0.45 ? 1.0 : Math.max(0, 1 - (progress - 0.45) / 0.55);
+          const s = Math.max(0.001, pp.baseScale * growth * shrink);
+
+          puffDummy.position.set(pp.x, pp.y, pp.z);
+          puffDummy.rotation.set(pp.rx, pp.ry, 0);
+          puffDummy.scale.set(s, s, s);
+          puffDummy.updateMatrix();
+          puffMesh.setMatrixAt(i, puffDummy.matrix);
+        }
+
+        if (needsMatrixUpdate) {
+          puffMesh.instanceMatrix.needsUpdate = true;
+        }
+        if (colorsDirty && puffMesh.instanceColor) {
+          puffMesh.instanceColor.needsUpdate = true;
+        }
+        puffDirtyRef.current = anyActivePuff;
+      }
     });
 
     return (
@@ -344,7 +495,11 @@ export const DoorInteractionVisuals: React.FC<DoorInteractionVisualsProps> = Rea
               side={THREE.DoubleSide}
             />
           </mesh>
-          <mesh ref={exitArrowRef} position={[0, 0, 0.55]} rotation={[-Math.PI / 2, 0, -Math.PI / 2]}>
+          <mesh
+            ref={exitArrowRef}
+            position={[0, 0, 0.55]}
+            rotation={[-Math.PI / 2, 0, -Math.PI / 2]}
+          >
             <circleGeometry args={[0.42, 3]} />
             <meshBasicMaterial
               color="#fde047"
@@ -369,6 +524,17 @@ export const DoorInteractionVisuals: React.FC<DoorInteractionVisualsProps> = Rea
             <spriteMaterial transparent opacity={0} depthWrite={false} depthTest={false} />
           </sprite>
         ))}
+
+        {/* Dark soot puff cubes bursting from chimney rim on descent */}
+        <instancedMesh
+          ref={puffMeshRef}
+          args={[undefined, undefined, CHIMNEY_PUFF_POOL_SIZE]}
+          frustumCulled={false}
+          renderOrder={18}
+        >
+          <boxGeometry args={[1, 1, 1]} />
+          <meshStandardMaterial color="#ffffff" roughness={0.95} transparent opacity={0.85} />
+        </instancedMesh>
       </>
     );
   },

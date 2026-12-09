@@ -72,6 +72,14 @@ import {
   isPositionOnTopOfBuilding,
 } from './occlusion';
 import { GameMode, GameStatus, LadderState, MatchState, VisualState, VoxelObject } from '../types';
+import {
+  computeHidePropExitPos,
+  extractCarProps,
+  extractHideProps,
+  findHidePropForEntry,
+  findTriggeredCar,
+} from './interactiveProps';
+import { computeMatchMedals, createEmptyMatchPlayerStats } from './medals';
 import { generateDistributedFlags } from './flags';
 import {
   BASE_MAX_ROUNDS,
@@ -6226,5 +6234,479 @@ describe('chimney descent into houses', () => {
     expect(() =>
       soundEffects.playChimneyPipeDescent({ distance: 6, pan: -0.25, isOpponent: false }),
     ).not.toThrow();
+  });
+});
+
+describe('fun medals, interactive props, cushions, and climbable streetlamps', () => {
+  it('computes at least 1 fallback medal on empty stats and awards capped themed medals by stats', () => {
+    const empty = createEmptyMatchPlayerStats();
+    const fallback = computeMatchMedals(empty, 'tie', GameMode.HIDE_AND_SEEK);
+    expect(fallback.length).toBeGreaterThanOrEqual(1);
+    expect(fallback.length).toBeLessThanOrEqual(3);
+
+    expect(
+      computeMatchMedals({ ...empty, chimneyDescents: 1 }, 'player', GameMode.HIDE_AND_SEEK).some(
+        (m) => m.id === 'santa',
+      ),
+    ).toBe(true);
+    expect(
+      computeMatchMedals(
+        { ...empty, carAlarmsTriggered: 1 },
+        'player',
+        GameMode.HIDE_AND_SEEK,
+      ).some((m) => m.id === 'alarm-king'),
+    ).toBe(true);
+    expect(
+      computeMatchMedals({ ...empty, homeownerEvictions: 1 }, 'ai', GameMode.HIDE_AND_SEEK).some(
+        (m) => m.id === 'evicted',
+      ),
+    ).toBe(true);
+    expect(
+      computeMatchMedals({ ...empty, hidePropUses: 1 }, 'player', GameMode.HIDE_AND_SEEK).some(
+        (m) => m.id === 'raccoon',
+      ),
+    ).toBe(true);
+    expect(
+      computeMatchMedals({ ...empty, cushionedFalls: 1 }, 'player', GameMode.HIDE_AND_SEEK).some(
+        (m) => m.id === 'acrobat',
+      ),
+    ).toBe(true);
+    expect(
+      computeMatchMedals(
+        { ...empty, streetlampsClimbed: 1 },
+        'player',
+        GameMode.HIDE_AND_SEEK,
+      ).some((m) => m.id === 'lamppost'),
+    ).toBe(true);
+
+    const capped = computeMatchMedals(
+      {
+        ...empty,
+        chimneyDescents: 2,
+        carAlarmsTriggered: 2,
+        homeownerEvictions: 2,
+        hidePropUses: 2,
+        cushionedFalls: 2,
+        streetlampsClimbed: 2,
+      },
+      'player',
+      GameMode.HIDE_AND_SEEK,
+    );
+    expect(capped.length).toBeLessThanOrEqual(3);
+  });
+
+  it('extracts and detects car alarm triggers and hide-prop entry/exit cleanly', () => {
+    const objs: VoxelObject[] = [
+      {
+        id: 'car-h',
+        position: [10, 0.86, 4],
+        scale: [3.8, 1.72, 1.9],
+        rotation: 0,
+        color: '#ef4444',
+        hasAlarm: true,
+        type: 'car',
+      },
+      {
+        id: 'car-v',
+        position: [-12, 0.86, -8],
+        scale: [3.8, 1.72, 1.9],
+        rotation: Math.PI / 2,
+        color: '#3b82f6',
+        hasAlarm: true,
+        type: 'car',
+      },
+      {
+        id: 'bin-1',
+        position: [4, 1.175, -6],
+        scale: [1.7, 2.35, 1.7],
+        rotation: 0,
+        color: '#334155',
+        type: 'bin',
+      },
+      {
+        id: 'crate-1',
+        position: [-6, 1.175, 12],
+        scale: [1.7, 2.35, 1.7],
+        rotation: 0,
+        color: '#a16207',
+        type: 'crate',
+      },
+    ];
+
+    const cars = extractCarProps(objs);
+    expect(cars.length).toBe(2);
+    expect(findTriggeredCar(10.5, 1.72, 4.1, cars)?.id).toBe('car-h');
+    expect(findTriggeredCar(-11.8, 1.72, -6.6, cars)?.id).toBe('car-v');
+    expect(findTriggeredCar(10.5, 0, 4.1, cars)).toBeNull();
+    expect(findTriggeredCar(30, 1.72, 4.1, cars)).toBeNull();
+
+    const hideProps = extractHideProps(objs);
+    expect(hideProps.length).toBe(2);
+
+    // Side-push entry into bin from ground
+    const sideMatch = findHidePropForEntry(2.5, 0, -6.0, 1, 0, 0, -1, hideProps);
+    expect(sideMatch?.id).toBe('bin-1');
+
+    // Downward input entry on top of crate
+    const topMatch = findHidePropForEntry(-6.0, 2.35, 12.0, 0, 1, 0, -1, hideProps);
+    expect(topMatch?.id).toBe('crate-1');
+
+    // Safe exit outside bin collider and within map bounds
+    const grid = new SpatialHashGrid(60);
+    grid.insert({
+      minX: 4 - 0.85,
+      minY: 0,
+      minZ: -6 - 0.85,
+      maxX: 4 + 0.85,
+      maxY: 2.35,
+      maxZ: -6 + 0.85,
+    });
+    const exitPos = computeHidePropExitPos(hideProps[0], 1, 0, 60, grid);
+    expect(Math.hypot(exitPos.x - 4, exitPos.z - -6)).toBeGreaterThan(1.1);
+    expect(grid.isBlocked(exitPos.x, 0, exitPos.z, 0.5)).toBe(false);
+  });
+
+  it('generates smoking residential chimneys, flower boxes, awnings, streetlamps, hydrants, vehicles, dumpsters, bins, and crates', () => {
+    const worldSize = 96;
+    let smokingChimneys = 0;
+    let flowerBoxes = 0;
+    let awningsCount = 0;
+    let carsCount = 0;
+    let tractorsCount = 0;
+    let dumpstersCount = 0;
+    let hidePropsCount = 0;
+    let hydrantsCount = 0;
+    let streetlampsCount = 0;
+
+    for (let run = 0; run < 3; run++) {
+      const level = generateCityLevel(
+        new THREE.Vector2(0, 0),
+        {
+          worldSize,
+          playerSpeed: 0.85,
+          staminaDuration: 2.0,
+          cameraZoom: 15,
+          cameraFollow: true,
+          ratios: {
+            farm: 18,
+            house: 28,
+            highrise: 18,
+            factory: 12,
+            ruins: 10,
+            bushes: 15,
+            foliage: 15,
+          },
+          riverWidth: 3,
+          riverFlow: 2,
+        },
+        run + 100,
+      );
+
+      for (const obj of level.objects) {
+        if (obj.type === 'box' || obj.type === 'highrise') {
+          for (const ch of obj.attachedChimneys ?? []) {
+            if (ch.smoke) smokingChimneys++;
+          }
+          for (const w of obj.windows ?? []) {
+            if (w.flowerBox) flowerBoxes++;
+          }
+          for (const aw of obj.awnings ?? []) {
+            awningsCount++;
+            const awX = obj.position[0] + aw.pos[0];
+            const awY = obj.position[1] + aw.pos[1];
+            const awZ = obj.position[2] + aw.pos[2];
+            const cushion = level.collisionGrid.getCushionInfoAt(awX, awZ, awY + 0.3);
+            expect(cushion).toEqual({ cushioned: true, bounceStrength: 1.0 });
+          }
+        } else if (obj.type === 'car') {
+          carsCount++;
+        } else if (obj.type === 'tractor') {
+          tractorsCount++;
+        } else if (obj.type === 'dumpster') {
+          dumpstersCount++;
+          const cushion = level.collisionGrid.getCushionInfoAt(
+            obj.position[0],
+            obj.position[2],
+            obj.position[1] + obj.scale[1] / 2,
+          );
+          expect(cushion).toEqual({ cushioned: true, bounceStrength: 0 });
+        } else if (obj.type === 'bin' || obj.type === 'crate') {
+          hidePropsCount++;
+        } else if (obj.type === 'hydrant') {
+          hydrantsCount++;
+          expect(level.collisionGrid.isBlocked(obj.position[0], 0.3, obj.position[2], 0.25)).toBe(
+            false,
+          );
+        } else if (obj.type === 'streetlamp') {
+          streetlampsCount++;
+          const hasPoleZone = (level.ladderZones ?? []).some(
+            (z) =>
+              z.isPole &&
+              Math.hypot(z.railX - obj.position[0], z.railZ - obj.position[2]) < 0.05 &&
+              z.maxY >= 6.5,
+          );
+          expect(hasPoleZone).toBe(true);
+        }
+      }
+    }
+
+    expect(smokingChimneys).toBeGreaterThan(0);
+    expect(flowerBoxes).toBeGreaterThan(0);
+    expect(awningsCount).toBeGreaterThan(0);
+    expect(carsCount).toBeGreaterThan(0);
+    expect(tractorsCount).toBeGreaterThan(0);
+    expect(dumpstersCount).toBeGreaterThan(0);
+    expect(hidePropsCount).toBeGreaterThan(0);
+    expect(hydrantsCount).toBeGreaterThan(0);
+    expect(streetlampsCount).toBeGreaterThan(0);
+  });
+
+  it('cushions high falls on awnings (with bounce) and dumpsters (without bounce) and climbs pole streetlamps', () => {
+    const worldSize = 40;
+    const camera = new THREE.PerspectiveCamera();
+
+    const makeRefs = (startY: number) => ({
+      pos: new THREE.Vector3(0, startY, 0),
+      vel: new THREE.Vector3(0, 0, 0),
+      isGrounded: { current: false },
+      isCharging: { current: false },
+      landingAnimTimer: { current: 0 },
+      jumpDelayTimer: { current: 0 },
+      airTimeHighPoint: { current: startY },
+      stamina: { current: 100 },
+      stunTimer: { current: 0 },
+      keys: { current: {} },
+      lastDir: { current: new THREE.Vector2(0, 0) },
+      jumpPressedPrev: { current: false },
+      rollTimer: { current: 0 },
+      jumpBufferTimer: { current: 0 },
+      isRolling: { current: false },
+      stumbleTimer: { current: 0 },
+      stumbleVelocity: { current: new THREE.Vector3(0, 0, 0) },
+      lastFallDist: { current: 0 },
+      ladderState: {
+        current: {
+          isClimbing: false,
+          isLadderSliding: false,
+          isLadderHanging: false,
+          isLadderMounting: false,
+          ladderMountTimer: 0,
+          isWallClimbing: false,
+          wallClimbProgress: 0,
+          wallClimbDir: new THREE.Vector2(0, 0),
+        } as LadderState,
+      },
+    });
+
+    // 1. Awning cushioned bounce landing
+    const awningGrid = new SpatialHashGrid(worldSize);
+    awningGrid.insert({
+      minX: -2,
+      minY: 4.55,
+      minZ: -2,
+      maxX: 2,
+      maxY: 5.05,
+      maxZ: 2,
+      cushionFall: true,
+      bounceStrength: 1.0,
+    });
+    const bGrid = createEmptyGrid(worldSize);
+    const wGrid = createEmptyGrid(worldSize);
+    const awningRefs = makeRefs(15.0);
+    awningRefs.vel.set(0, -16, 0);
+
+    let awningHit: ReturnType<typeof updatePlayerPhysics> | null = null;
+    for (let f = 0; f < 120; f++) {
+      const res = updatePlayerPhysics(
+        1 / 60,
+        awningRefs.pos,
+        awningRefs.vel,
+        awningRefs.isGrounded,
+        awningRefs.isCharging,
+        awningRefs.landingAnimTimer,
+        awningRefs.jumpDelayTimer,
+        awningRefs.airTimeHighPoint,
+        awningRefs.stamina,
+        awningRefs.stunTimer,
+        false,
+        awningRefs.keys,
+        awningRefs.lastDir,
+        awningRefs.jumpPressedPrev,
+        1.0,
+        awningGrid,
+        bGrid,
+        wGrid,
+        worldSize,
+        true,
+        awningRefs.rollTimer,
+        awningRefs.jumpBufferTimer,
+        awningRefs.isRolling,
+        awningRefs.stumbleTimer,
+        awningRefs.stumbleVelocity,
+        camera,
+        awningRefs.lastFallDist,
+        -1,
+        0,
+        [],
+        { moveDir: new THREE.Vector3(0, 0, 0), jump: false, run: false },
+        awningRefs.ladderState,
+      );
+      if (res.landedOnCushion) {
+        awningHit = res;
+        break;
+      }
+    }
+    expect(awningHit?.landedOnCushion).toBe(true);
+    expect(awningHit?.cushionBounce).toBe(true);
+    expect(awningHit?.effectiveStunned).toBe(false);
+    expect(awningRefs.vel.y).toBeGreaterThan(5);
+
+    // 2. Dumpster cushioned shock-absorption without bounce
+    const dumpsterGrid = new SpatialHashGrid(worldSize);
+    dumpsterGrid.insert({
+      minX: -1.5,
+      minY: 0,
+      minZ: -1.0,
+      maxX: 1.5,
+      maxY: 1.75,
+      maxZ: 1.0,
+      cushionFall: true,
+      bounceStrength: 0,
+    });
+    const dumpsterRefs = makeRefs(13.0);
+    dumpsterRefs.vel.set(0, -15, 0);
+
+    let dumpsterHit: ReturnType<typeof updatePlayerPhysics> | null = null;
+    for (let f = 0; f < 120; f++) {
+      const res = updatePlayerPhysics(
+        1 / 60,
+        dumpsterRefs.pos,
+        dumpsterRefs.vel,
+        dumpsterRefs.isGrounded,
+        dumpsterRefs.isCharging,
+        dumpsterRefs.landingAnimTimer,
+        dumpsterRefs.jumpDelayTimer,
+        dumpsterRefs.airTimeHighPoint,
+        dumpsterRefs.stamina,
+        dumpsterRefs.stunTimer,
+        false,
+        dumpsterRefs.keys,
+        dumpsterRefs.lastDir,
+        dumpsterRefs.jumpPressedPrev,
+        1.0,
+        dumpsterGrid,
+        bGrid,
+        wGrid,
+        worldSize,
+        true,
+        dumpsterRefs.rollTimer,
+        dumpsterRefs.jumpBufferTimer,
+        dumpsterRefs.isRolling,
+        dumpsterRefs.stumbleTimer,
+        dumpsterRefs.stumbleVelocity,
+        camera,
+        dumpsterRefs.lastFallDist,
+        -1,
+        0,
+        [],
+        { moveDir: new THREE.Vector3(0, 0, 0), jump: false, run: false },
+        dumpsterRefs.ladderState,
+      );
+      if (res.landedOnCushion) {
+        dumpsterHit = res;
+        break;
+      }
+    }
+    expect(dumpsterHit?.landedOnCushion).toBe(true);
+    expect(dumpsterHit?.cushionBounce).toBe(false);
+    expect(dumpsterHit?.effectiveStunned).toBe(false);
+
+    // 3. Climbing a freestanding streetlamp pole onto its top perch
+    const poleGrid = new SpatialHashGrid(worldSize);
+    poleGrid.insert({
+      minX: -0.75,
+      minY: 6.5,
+      minZ: -0.75,
+      maxX: 0.75,
+      maxY: 6.8,
+      maxZ: 0.75,
+    });
+    const poleZone = {
+      minX: -1.55,
+      minY: 0,
+      minZ: -1.55,
+      maxX: 1.55,
+      maxY: 6.8,
+      maxZ: 1.55,
+      faceAngle: 0,
+      railX: 0,
+      railZ: 0,
+      isPole: true,
+    };
+    const poleRefs = makeRefs(0);
+    poleRefs.pos.set(0, 0, -1.0);
+    poleRefs.isGrounded.current = true;
+    poleRefs.keys.current = { KeyW: true };
+
+    let climbed = false;
+    let reachedTop = false;
+    for (let f = 0; f < 240; f++) {
+      const res = updatePlayerPhysics(
+        1 / 60,
+        poleRefs.pos,
+        poleRefs.vel,
+        poleRefs.isGrounded,
+        poleRefs.isCharging,
+        poleRefs.landingAnimTimer,
+        poleRefs.jumpDelayTimer,
+        poleRefs.airTimeHighPoint,
+        poleRefs.stamina,
+        poleRefs.stunTimer,
+        false,
+        poleRefs.keys,
+        poleRefs.lastDir,
+        poleRefs.jumpPressedPrev,
+        1.0,
+        poleGrid,
+        bGrid,
+        wGrid,
+        worldSize,
+        true,
+        poleRefs.rollTimer,
+        poleRefs.jumpBufferTimer,
+        poleRefs.isRolling,
+        poleRefs.stumbleTimer,
+        poleRefs.stumbleVelocity,
+        camera,
+        poleRefs.lastFallDist,
+        -1,
+        0,
+        [poleZone],
+        {
+          moveDir: new THREE.Vector3(0, 0, 1),
+          jump: false,
+          run: false,
+          climb: true,
+          grabLadder: true,
+          ladderUp: true,
+        },
+        poleRefs.ladderState,
+      );
+      if (res.isClimbing) climbed = true;
+      if (poleRefs.pos.y >= 6.4) {
+        reachedTop = true;
+        break;
+      }
+    }
+    expect(climbed).toBe(true);
+    expect(reachedTop).toBe(true);
+  });
+
+  it('plays car alarm, cushion bounce, and hide prop toggle sounds safely without throwing', () => {
+    expect(() => soundEffects.playCarAlarm({ distance: 0, pan: 0 })).not.toThrow();
+    expect(() => soundEffects.playCushionBounce({ isFabric: true })).not.toThrow();
+    expect(() => soundEffects.playCushionBounce({ isFabric: false })).not.toThrow();
+    expect(() => soundEffects.playHidePropToggle(true, 'bin')).not.toThrow();
+    expect(() => soundEffects.playHidePropToggle(false, 'crate')).not.toThrow();
   });
 });

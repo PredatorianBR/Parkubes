@@ -3,6 +3,7 @@ import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { GameMode, MatchState } from '../../types';
 import { BASE_MAX_ROUNDS, MatchWinner, determineMatchWinner } from '../../utils/matchResult';
+import { computeMatchMedals, createEmptyMatchPlayerStats } from '../../utils/medals';
 import { soundEffects } from '../../utils/soundEffects';
 import { readWindowViewport } from '../../utils/viewport';
 import { useViewport } from '../../hooks/useViewport';
@@ -76,10 +77,7 @@ const CelebratingVoxelCharacter: React.FC<{
   const shadowRef = useRef<THREE.Mesh>(null!);
   const shockRingRef = useRef<THREE.Mesh>(null!);
 
-  const bodyColor = useMemo(
-    () => new THREE.Color(color).multiplyScalar(0.8).getStyle(),
-    [color],
-  );
+  const bodyColor = useMemo(() => new THREE.Color(color).multiplyScalar(0.8).getStyle(), [color]);
   const gemColor = color === PLAYER_COLOR ? '#38bdf8' : '#fb7185';
   const prevCycleRef = useRef(-1);
   const landRingTimerRef = useRef(1);
@@ -369,8 +367,7 @@ const CelebrationPedestal: React.FC<{ winner: MatchWinner }> = ({ winner }) => {
   const glowRingRef = useRef<THREE.Mesh>(null!);
   const isTie = winner === 'tie';
   const radius = isTie ? 3.5 : 2.35;
-  const accentColor =
-    winner === 'player' ? '#38bdf8' : winner === 'ai' ? '#fb7185' : '#fbbf24';
+  const accentColor = winner === 'player' ? '#38bdf8' : winner === 'ai' ? '#fb7185' : '#fbbf24';
 
   useFrame((state) => {
     if (glowRingRef.current) {
@@ -617,7 +614,9 @@ const ForegroundConfettiCanvas: React.FC = () => {
           ? -Math.PI * (0.2 + Math.random() * 0.28)
           : -Math.PI * (0.52 + Math.random() * 0.28);
         pieces.push({
-          x: fromLeft ? width * (0.04 + Math.random() * 0.14) : width * (0.82 + Math.random() * 0.14),
+          x: fromLeft
+            ? width * (0.04 + Math.random() * 0.14)
+            : width * (0.82 + Math.random() * 0.14),
           y: height * (0.85 + Math.random() * 0.14),
           vx: Math.cos(spread) * speed,
           vy: Math.sin(spread) * speed,
@@ -736,11 +735,7 @@ const ForegroundConfettiCanvas: React.FC = () => {
   }, []);
 
   return (
-    <canvas
-      ref={canvasRef}
-      className="fixed inset-0 pointer-events-none z-30"
-      aria-hidden="true"
-    />
+    <canvas ref={canvasRef} className="fixed inset-0 pointer-events-none z-30" aria-hidden="true" />
   );
 };
 
@@ -754,6 +749,45 @@ export const FinalScoreboard: React.FC<FinalScoreboardProps> = React.memo(
     const winner = determineMatchWinner(match.scorePlayer, match.scoreAI, mode);
     const isHideAndSeek = mode === GameMode.HIDE_AND_SEEK;
     const roundWinners = match.roundWinners ?? [];
+    const medals = useMemo(
+      () => computeMatchMedals(match.playerStats ?? createEmptyMatchPlayerStats(), winner, mode),
+      [match.playerStats, winner, mode],
+    );
+
+    const medalsStrip = (
+      <div
+        className={`${
+          isCompactUi ? 'mt-2 pt-1.5' : 'mt-2.5 pt-2'
+        } border-t-2 border-[#0a1222]/80 flex flex-col items-center gap-1`}
+      >
+        <div className="pixel-font text-[10px] text-[#ffd84d]/90 tracking-wider">🏅 MEDALHAS</div>
+        <div className="flex flex-wrap items-center justify-center gap-1.5">
+          {medals.map((medal) =>
+            isCompactUi ? (
+              <div
+                key={medal.id}
+                title={medal.subtitle}
+                className={`bg-gradient-to-br ${medal.accent} border rounded-lg px-2 py-0.5 flex items-center gap-1 shadow-sm`}
+              >
+                <span className="text-xs leading-none">{medal.emoji}</span>
+                <span className="pixel-font text-[10px] leading-tight">{medal.title}</span>
+              </div>
+            ) : (
+              <div
+                key={medal.id}
+                className={`bg-gradient-to-br ${medal.accent} border rounded-lg px-2.5 py-1 flex items-center gap-1.5 shadow-sm text-left`}
+              >
+                <span className="text-base leading-none">{medal.emoji}</span>
+                <div className="flex flex-col leading-tight">
+                  <span className="pixel-font text-[11px]">{medal.title}</span>
+                  <span className="text-[10px] opacity-85">{medal.subtitle}</span>
+                </div>
+              </div>
+            ),
+          )}
+        </div>
+      </div>
+    );
 
     useEffect(() => {
       soundEffects.playVictoryFanfare({ winner });
@@ -807,9 +841,7 @@ export const FinalScoreboard: React.FC<FinalScoreboardProps> = React.memo(
           <div
             className={`flex-1 flex flex-col items-center game-subpanel ${
               isCompactUi ? 'py-1 px-1.5' : 'py-1.5 px-2'
-            } transition-all ${
-              winner === 'player' ? 'border-[#ffd84d] bg-[#0284c7]/35' : ''
-            }`}
+            } transition-all ${winner === 'player' ? 'border-[#ffd84d] bg-[#0284c7]/35' : ''}`}
           >
             <div className="flex items-center gap-1.5 mb-0.5">
               <span className="w-2.5 h-2.5 rounded-sm bg-[#3b82f6] border border-[#0a1222] inline-block" />
@@ -898,12 +930,15 @@ export const FinalScoreboard: React.FC<FinalScoreboardProps> = React.memo(
             })}
           </div>
         )}
+
+        {medalsStrip}
       </div>
     ) : (
       <div className="game-panel px-5 sm:px-6 py-2">
         <div className="pixel-font text-sm sm:text-base text-[#ffd84d]">
           PONTUAÇÃO FINAL: {match.scorePlayer}
         </div>
+        {medalsStrip}
       </div>
     );
 
@@ -963,7 +998,9 @@ export const FinalScoreboard: React.FC<FinalScoreboardProps> = React.memo(
             playAgain();
           }}
           className={`w-full game-btn game-btn-gold game-btn-sheen pixel-font ${
-            isCompactUi ? 'text-sm sm:text-base px-5 py-2.5' : 'text-base sm:text-xl px-8 py-3 sm:py-3.5'
+            isCompactUi
+              ? 'text-sm sm:text-base px-5 py-2.5'
+              : 'text-base sm:text-xl px-8 py-3 sm:py-3.5'
           }`}
         >
           🔄 JOGAR NOVAMENTE

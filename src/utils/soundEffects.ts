@@ -1044,6 +1044,174 @@ class SoundEffectsEngine {
   }
 
   /**
+   * Plays a classic two-tone car horn alarm chirp when a character triggers a parked car.
+   */
+  public playCarAlarm(opts?: { distance?: number; pan?: number }): void {
+    if (this.muted) return;
+    const distance = opts?.distance ?? 0;
+    const spatial = this.computeSpatialGain(distance, 36.0);
+    if (spatial < 0.02) return;
+
+    const vol = 0.28 * spatial * this.volumes.effects;
+    if (vol < 0.005) return;
+
+    const ctx = this.ensureContext();
+    if (!ctx || ctx.state !== 'running') return;
+
+    const now = ctx.currentTime;
+    const dest = this.createDestination(ctx, opts?.pan ?? 0);
+
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.Q.value = 1.6;
+    bp.frequency.setValueAtTime(1350, now);
+    bp.connect(dest);
+
+    const honkOffsets = [0.0, 0.22];
+    const honkDur = 0.14;
+
+    for (let h = 0; h < honkOffsets.length; h++) {
+      const start = now + honkOffsets[h];
+      const freqs = [660, 830];
+      for (let fIdx = 0; fIdx < freqs.length; fIdx++) {
+        const osc = ctx.createOscillator();
+        osc.type = fIdx === 0 ? 'sawtooth' : 'square';
+        osc.frequency.setValueAtTime(freqs[fIdx], start);
+
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.001, start);
+        g.gain.linearRampToValueAtTime(vol * (fIdx === 0 ? 0.28 : 0.18), start + 0.01);
+        g.gain.setValueAtTime(vol * (fIdx === 0 ? 0.24 : 0.15), start + honkDur - 0.025);
+        g.gain.exponentialRampToValueAtTime(0.001, start + honkDur);
+
+        osc.connect(g);
+        g.connect(bp);
+        osc.start(start);
+        osc.stop(start + honkDur + 0.015);
+      }
+    }
+  }
+
+  /**
+   * Plays either a bouncy fabric canopy "bwoing" (awning) or a muffled thump (dumpster)
+   * when cushioning a fall.
+   */
+  public playCushionBounce(opts?: {
+    isFabric?: boolean;
+    distance?: number;
+    pan?: number;
+    isOpponent?: boolean;
+  }): void {
+    if (this.muted) return;
+    const distance = opts?.distance ?? 0;
+    const spatial = this.computeSpatialGain(distance, 20.0);
+    if (spatial < 0.02) return;
+
+    const channelVol = opts?.isOpponent ? this.volumes.opponent : this.volumes.effects;
+    const vol = 0.42 * spatial * channelVol;
+    if (vol < 0.005) return;
+
+    const ctx = this.ensureContext();
+    if (!ctx || ctx.state !== 'running') return;
+
+    const now = ctx.currentTime;
+    const dest = this.createDestination(ctx, opts?.pan ?? 0);
+    const jitter = 0.94 + Math.random() * 0.12;
+
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    if (opts?.isFabric !== false) {
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(125 * jitter, now);
+      osc.frequency.linearRampToValueAtTime(255 * jitter, now + 0.09);
+      osc.frequency.exponentialRampToValueAtTime(165 * jitter, now + 0.24);
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(vol * 0.45, now + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+      osc.connect(g);
+      g.connect(dest);
+      osc.start(now);
+      osc.stop(now + 0.28);
+    } else {
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(115 * jitter, now);
+      osc.frequency.exponentialRampToValueAtTime(48 * jitter, now + 0.16);
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(vol * 0.48, now + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+      osc.connect(g);
+      g.connect(dest);
+      osc.start(now);
+      osc.stop(now + 0.2);
+    }
+
+    if (this.noiseBuffer) {
+      const rustle = ctx.createBufferSource();
+      rustle.buffer = this.noiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.Q.value = 1.2;
+      bp.frequency.setValueAtTime(opts?.isFabric !== false ? 900 : 520, now);
+      const rGain = ctx.createGain();
+      rGain.gain.setValueAtTime(0.001, now);
+      rGain.gain.linearRampToValueAtTime(vol * 0.22, now + 0.012);
+      rGain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+      rustle.connect(bp);
+      bp.connect(rGain);
+      rGain.connect(dest);
+      rustle.start(now, Math.random() * 0.4, 0.16);
+    }
+  }
+
+  /**
+   * Plays a hollow metallic lid clack (bin) or wooden thud (crate) when slipping inside or hopping out.
+   */
+  public playHidePropToggle(entering: boolean, kind: 'bin' | 'crate'): void {
+    if (this.muted || this.volumes.effects < 0.01) return;
+    const ctx = this.ensureContext();
+    if (!ctx || ctx.state !== 'running') return;
+
+    const now = ctx.currentTime;
+    const dest = this.createDestination(ctx, 0, this.volumes.effects);
+
+    const osc = ctx.createOscillator();
+    osc.type = 'triangle';
+    if (kind === 'bin') {
+      osc.frequency.setValueAtTime(entering ? 340 : 280, now);
+      osc.frequency.exponentialRampToValueAtTime(entering ? 190 : 380, now + 0.11);
+    } else {
+      osc.frequency.setValueAtTime(entering ? 195 : 165, now);
+      osc.frequency.exponentialRampToValueAtTime(entering ? 95 : 225, now + 0.1);
+    }
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.28, now + 0.006);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+    osc.connect(g);
+    g.connect(dest);
+    osc.start(now);
+    osc.stop(now + 0.14);
+
+    if (this.noiseBuffer) {
+      const scuff = ctx.createBufferSource();
+      scuff.buffer = this.noiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.Q.value = kind === 'bin' ? 2.8 : 1.1;
+      bp.frequency.setValueAtTime(kind === 'bin' ? 1450 : 620, now);
+      const sGain = ctx.createGain();
+      sGain.gain.setValueAtTime(0.001, now);
+      sGain.gain.linearRampToValueAtTime(0.16, now + 0.008);
+      sGain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+      scuff.connect(bp);
+      bp.connect(sGain);
+      sGain.connect(dest);
+      scuff.start(now, Math.random() * 0.4, 0.1);
+    }
+  }
+
+  /**
    * Synthesizes a cartoon-style angry human voice grumbling/yelling using dual vocal formant filters.
    * `anger` (0..1) progressively increases volume, pitch intensity, syllable count, speed, and range.
    */

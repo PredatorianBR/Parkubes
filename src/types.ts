@@ -64,6 +64,7 @@ export interface PhysicsState {
   isInWater?: boolean;
   didMoveHorizontally?: boolean;
   didSprintHorizontally?: boolean;
+  landedOnCushion?: boolean;
 }
 
 export interface GameSettings {
@@ -103,8 +104,17 @@ export interface VoxelObject {
     | 'wall-ac'
     | 'industrial-ac'
     | 'residential-ac'
-    | 'foliage';
+    | 'foliage'
+    | 'car'
+    | 'tractor'
+    | 'dumpster'
+    | 'bin'
+    | 'crate'
+    | 'hydrant'
+    | 'streetlamp';
   color: string;
+  accentColor?: string;
+  hasAlarm?: boolean;
   scale: [number, number, number];
   rotation?: number;
 
@@ -130,7 +140,7 @@ export interface VoxelObject {
     scale: Position;
     color: string;
   };
-  // Integrated chimneys for houses (no smoke, transparent with house)
+  // Integrated chimneys for houses (smoke enabled on select houses, transparent with house)
   attachedChimneys?: {
     pos: Position;
     scale: Position;
@@ -146,10 +156,20 @@ export interface VoxelObject {
     rotation: number;
     type: 'wall' | 'roof';
   }[];
+  // Integrated awnings (fade with building and cushion falls)
+  awnings?: {
+    pos: Position;
+    rot: [number, number, number];
+    width: number;
+    depth: number;
+    color: string;
+    stripeColor: string;
+  }[];
   // Pre-calculated decorations to avoid overlap
   windows?: {
     pos: Position; // Local position relative to building center
     rot: [number, number, number];
+    flowerBox?: { color: string; accentColor: string };
   }[];
   doors?: {
     pos: Position;
@@ -163,6 +183,25 @@ export interface VoxelObject {
   }[];
 }
 
+export interface MatchPlayerStats {
+  chimneyDescents: number;
+  homeownerEvictions: number;
+  houseEnters: number;
+  hidePropUses: number;
+  carAlarmsTriggered: number;
+  cushionedFalls: number;
+  streetlampsClimbed: number;
+  rooftopTime: number;
+  waterTime: number;
+  wheatTime: number;
+  sprintTime: number;
+  jumpCount: number;
+  hardFalls: number;
+  flagsCollected: number;
+  quietTime: number;
+  totalPlayTime: number;
+}
+
 export interface MatchState {
   currentRound: number;
   maxRounds: number;
@@ -170,6 +209,7 @@ export interface MatchState {
   scoreAI: number;
   roundWinners?: ('player' | 'ai')[];
   timer: number;
+  playerStats?: MatchPlayerStats;
 }
 
 export interface GameState {
@@ -197,6 +237,7 @@ export interface VisualState {
   isCharging?: boolean;
   isStumbling?: boolean;
   isHiding?: boolean;
+  isInHideProp?: boolean;
   isClimbing?: boolean;
   isLadderSliding?: boolean;
   isNearLadder?: boolean;
