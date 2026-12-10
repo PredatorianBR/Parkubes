@@ -6461,8 +6461,9 @@ describe('fun medals, interactive props, cushions, and climbable streetlamps', (
           expect(obj.scale[1]).toBeGreaterThanOrEqual(2.7);
         } else if (obj.type === 'tractor') {
           tractorsCount++;
-          expect(obj.scale[0]).toBeGreaterThanOrEqual(4.0);
-          expect(obj.scale[1]).toBeGreaterThanOrEqual(3.2);
+          expect(obj.scale[0]).toBeGreaterThanOrEqual(5.2);
+          expect(obj.scale[1]).toBeGreaterThanOrEqual(4.4);
+          expect(obj.scale[2]).toBeGreaterThanOrEqual(3.6);
         } else if (obj.type === 'dumpster') {
           dumpstersCount++;
           expect(obj.scale[0]).toBeGreaterThanOrEqual(3.6);
@@ -7397,8 +7398,8 @@ describe('Character X-Ray Outline - Majority Obstruction Only', () => {
       },
       {
         id: 'tractor-1',
-        position: [-15, 3.45 / 2, 0],
-        scale: [4.5, 3.45, 2.9],
+        position: [-15, 4.65 / 2, 0],
+        scale: [5.55, 4.65, 3.85],
         rotation: 0,
         color: '#16a34a',
         type: 'tractor',
@@ -7424,7 +7425,7 @@ describe('Character X-Ray Outline - Majority Obstruction Only', () => {
     expect(hoodFrac).toBeLessThanOrEqual(CHARACTER_XRAY_OCCLUSION_THRESHOLD);
     expect(isCharacterMostlyOccluded(hoodFrac)).toBe(false);
 
-    // Standing behind the taller 3.45m tractor cab -> > 50%
+    // Standing behind the taller 4.65m tractor cab -> > 50%
     const tractorCabFrac = computeCharacterOcclusionFraction(
       { x: -17.5, y: 0, z: -2.15 },
       orthoCamPos,

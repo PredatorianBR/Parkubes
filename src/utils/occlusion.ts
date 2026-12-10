@@ -325,28 +325,29 @@ export function buildCharacterOcclusionGrid(
       const rotated = Math.abs(Math.sin(rot)) > 0.5;
       const baseW = rotated ? rawD : rawW;
       const baseD = rotated ? rawW : rawD;
+      const bodyTopY = h * 0.735;
       grid.insert({
         minX: posX - baseW / 2,
         minY: 0,
         minZ: posZ - baseD / 2,
         maxX: posX + baseW / 2,
-        maxY: 2.56,
+        maxY: bodyTopY,
         maxZ: posZ + baseD / 2,
       });
 
-      const cabRawW = 1.74;
-      const cabRawD = 2.04;
+      const cabRawW = rawW * 0.41;
+      const cabRawD = rawD * 0.7;
       const cabW = rotated ? cabRawD : cabRawW;
       const cabD = rotated ? cabRawW : cabRawD;
-      const cabOffsetX = -1.0;
+      const cabOffsetX = -rawW * 0.234;
       const cabX = posX + cabOffsetX * Math.cos(rot);
       const cabZ = posZ - cabOffsetX * Math.sin(rot);
       grid.insert({
         minX: cabX - cabW / 2,
-        minY: 2.56,
+        minY: bodyTopY,
         minZ: cabZ - cabD / 2,
         maxX: cabX + cabW / 2,
-        maxY: 3.45,
+        maxY: h,
         maxZ: cabZ + cabD / 2,
       });
       continue;

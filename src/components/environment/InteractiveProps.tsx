@@ -321,32 +321,32 @@ export const VoxelTractors = React.memo(function VoxelTractors({
       tempColor.set(t.color);
 
       // Paint parts: hood, rear body/fenders, cab roof (3 per tractor)
-      setPartMatrix(paint, i * 3, px, py, pz, rotY, 0.86, 0.18, 0, 2.26, 1.32, 1.56);
-      setPartMatrix(paint, i * 3 + 1, px, py, pz, rotY, -1.06, 0.26, 0, 1.66, 1.06, 2.38);
-      setPartMatrix(paint, i * 3 + 2, px, py, pz, rotY, -1.0, 1.6, 0, 1.74, 0.24, 2.04);
+      setPartMatrix(paint, i * 3, px, py, pz, rotY, 1.12, 0.22, 0, 2.94, 1.74, 2.04);
+      setPartMatrix(paint, i * 3 + 1, px, py, pz, rotY, -1.38, 0.34, 0, 2.18, 1.42, 3.12);
+      setPartMatrix(paint, i * 3 + 2, px, py, pz, rotY, -1.3, 2.165, 0, 2.28, 0.32, 2.68);
       for (let p = 0; p < 3; p++) paint.setColorAt(i * 3 + p, tempColor);
 
       // Dark metal parts: lower frame, exhaust stack, 4 cab pillars (6 per tractor)
-      setPartMatrix(dark, i * 6, px, py, pz, rotY, 0, -0.68, 0, 3.48, 0.72, 1.44);
-      setPartMatrix(dark, i * 6 + 1, px, py, pz, rotY, 1.12, 1.12, 0.54, 0.24, 1.56, 0.24);
-      setPartMatrix(dark, i * 6 + 2, px, py, pz, rotY, -1.74, 1.08, 0.88, 0.16, 1.04, 0.16);
-      setPartMatrix(dark, i * 6 + 3, px, py, pz, rotY, -1.74, 1.08, -0.88, 0.16, 1.04, 0.16);
-      setPartMatrix(dark, i * 6 + 4, px, py, pz, rotY, -0.28, 1.08, 0.88, 0.16, 1.04, 0.16);
-      setPartMatrix(dark, i * 6 + 5, px, py, pz, rotY, -0.28, 1.08, -0.88, 0.16, 1.04, 0.16);
+      setPartMatrix(dark, i * 6, px, py, pz, rotY, 0, -0.92, 0, 4.54, 0.96, 1.9);
+      setPartMatrix(dark, i * 6 + 1, px, py, pz, rotY, 1.46, 1.5, 0.72, 0.32, 2.1, 0.32);
+      setPartMatrix(dark, i * 6 + 2, px, py, pz, rotY, -2.26, 1.525, 1.15, 0.22, 1.06, 0.22);
+      setPartMatrix(dark, i * 6 + 3, px, py, pz, rotY, -2.26, 1.525, -1.15, 0.22, 1.06, 0.22);
+      setPartMatrix(dark, i * 6 + 4, px, py, pz, rotY, -0.36, 1.525, 1.15, 0.22, 1.06, 0.22);
+      setPartMatrix(dark, i * 6 + 5, px, py, pz, rotY, -0.36, 1.525, -1.15, 0.22, 1.06, 0.22);
 
       // Large rear & smaller front tires + yellow hubs (4 per tractor)
-      setPartMatrix(wheel, i * 4, px, py, pz, rotY, -1.06, -0.795, 1.14, 1.86, 1.86, 0.62);
-      setPartMatrix(wheel, i * 4 + 1, px, py, pz, rotY, -1.06, -0.795, -1.14, 1.86, 1.86, 0.62);
-      setPartMatrix(wheel, i * 4 + 2, px, py, pz, rotY, 1.42, -1.155, 1.06, 1.14, 1.14, 0.44);
-      setPartMatrix(wheel, i * 4 + 3, px, py, pz, rotY, 1.42, -1.155, -1.06, 1.14, 1.14, 0.44);
+      setPartMatrix(wheel, i * 4, px, py, pz, rotY, -1.38, -1.085, 1.48, 2.48, 2.48, 0.82);
+      setPartMatrix(wheel, i * 4 + 1, px, py, pz, rotY, -1.38, -1.085, -1.48, 2.48, 2.48, 0.82);
+      setPartMatrix(wheel, i * 4 + 2, px, py, pz, rotY, 1.85, -1.555, 1.38, 1.54, 1.54, 0.58);
+      setPartMatrix(wheel, i * 4 + 3, px, py, pz, rotY, 1.85, -1.555, -1.38, 1.54, 1.54, 0.58);
 
-      setPartMatrix(rim, i * 4, px, py, pz, rotY, -1.06, -0.795, 1.14, 0.94, 0.94, 0.68);
-      setPartMatrix(rim, i * 4 + 1, px, py, pz, rotY, -1.06, -0.795, -1.14, 0.94, 0.94, 0.68);
-      setPartMatrix(rim, i * 4 + 2, px, py, pz, rotY, 1.42, -1.155, 1.06, 0.58, 0.58, 0.5);
-      setPartMatrix(rim, i * 4 + 3, px, py, pz, rotY, 1.42, -1.155, -1.06, 0.58, 0.58, 0.5);
+      setPartMatrix(rim, i * 4, px, py, pz, rotY, -1.38, -1.085, 1.48, 1.26, 1.26, 0.9);
+      setPartMatrix(rim, i * 4 + 1, px, py, pz, rotY, -1.38, -1.085, -1.48, 1.26, 1.26, 0.9);
+      setPartMatrix(rim, i * 4 + 2, px, py, pz, rotY, 1.85, -1.555, 1.38, 0.78, 0.78, 0.66);
+      setPartMatrix(rim, i * 4 + 3, px, py, pz, rotY, 1.85, -1.555, -1.38, 0.78, 0.78, 0.66);
 
       // Front glass windshield
-      setPartMatrix(glass, i, px, py, pz, rotY, -0.28, 1.08, 0, 0.12, 0.88, 1.66);
+      setPartMatrix(glass, i, px, py, pz, rotY, -0.36, 1.525, 0, 0.16, 0.96, 2.16);
     }
 
     paint.instanceMatrix.needsUpdate = true;

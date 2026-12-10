@@ -3265,8 +3265,8 @@ export const generateCityLevel = (
     const placedTractors: [number, number][] = [];
     const tractorCandidates = collectPropCandidates(
       [
-        { tw: 5, td: 3, horiz: true },
-        { tw: 3, td: 5, horiz: false },
+        { tw: 6, td: 4, horiz: true },
+        { tw: 4, td: 6, horiz: false },
       ],
       (s) => s === 0 || s === 3 || s === 2,
       null,
@@ -3297,8 +3297,8 @@ export const generateCityLevel = (
       const isGreen = Math.random() < 0.65;
       objects.push({
         id: uid(`tractor-${c.gx}-${c.gz}-${placedTractors.length}`),
-        position: [c.cxP, 3.45 / 2, c.czP],
-        scale: [4.5, 3.45, 2.9],
+        position: [c.cxP, 4.65 / 2, c.czP],
+        scale: [5.55, 4.65, 3.85],
         rotation: c.horiz ? 0 : Math.PI / 2,
         color: isGreen ? '#16a34a' : '#dc2626',
         accentColor: '#facc15',
