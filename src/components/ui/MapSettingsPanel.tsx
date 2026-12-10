@@ -26,6 +26,7 @@ const BIOME_META: readonly {
 }[] = [
   { key: 'farm', label: 'PLANTAÇÕES', color: '#eab308' },
   { key: 'house', label: 'CASAS', color: '#38bdf8' },
+  { key: 'shop', label: 'COMÉRCIOS', color: '#ec4899' },
   { key: 'highrise', label: 'PRÉDIOS', color: '#94a3b8' },
   { key: 'factory', label: 'FÁBRICAS', color: '#f97316' },
   { key: 'ruins', label: 'RUÍNAS', color: '#b45309' },
@@ -63,6 +64,7 @@ export const MapSettingsPanel: React.FC<MapSettingsPanelProps> = React.memo(
         p.riverWidth === settings.riverWidth &&
         p.ratios.farm === settings.ratios.farm &&
         p.ratios.house === settings.ratios.house &&
+        p.ratios.shop === settings.ratios.shop &&
         p.ratios.highrise === settings.ratios.highrise &&
         p.ratios.factory === settings.ratios.factory &&
         p.ratios.ruins === settings.ratios.ruins &&

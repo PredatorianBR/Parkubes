@@ -10,6 +10,7 @@ import { Ladder } from './Ladder';
 import { GridMaterial } from '../GridMaterial';
 import { BuildingWindows } from './BlinkingWindow';
 import { Roof } from './Roof';
+import { ShopStorefronts } from './ShopStorefront';
 
 const WIREFRAME_OFFSETS: ReadonlyArray<readonly [number, number]> = [
   [0, 0],
@@ -122,7 +123,7 @@ export interface BuildingProps {
   position: [number, number, number] | THREE.Vector3;
   scale: [number, number, number];
   color: string;
-  type: 'box' | 'factory' | 'highrise';
+  type: 'box' | 'shop' | 'factory' | 'highrise';
   playerPos?: React.MutableRefObject<THREE.Vector3>;
   playerVel?: React.MutableRefObject<THREE.Vector3>;
   playerLastDir?: React.MutableRefObject<THREE.Vector2>;
@@ -142,13 +143,18 @@ export interface BuildingProps {
     type: 'wall' | 'roof';
   }[];
   awnings?: VoxelObject['awnings'];
+  storefronts?: VoxelObject['storefronts'];
   shape?: { active: boolean; points: [number, number][]; mask: boolean[][] };
   windows?: {
     pos: Position;
     rot: [number, number, number];
     flowerBox?: { color: string; accentColor: string };
   }[];
-  doors?: { pos: Position; rot: [number, number, number]; type?: 'standard' | 'industrial' }[];
+  doors?: {
+    pos: Position;
+    rot: [number, number, number];
+    type?: 'standard' | 'industrial' | 'shop';
+  }[];
   ladders?: { pos: Position; rot: [number, number, number]; height: number }[];
   variant?: number;
   isLit?: boolean;
@@ -174,6 +180,7 @@ export const Building: React.FC<BuildingProps> = React.memo(
     attachedChimneys = [],
     acs = [],
     awnings = [],
+    storefronts = [],
     shape,
     windows = [],
     doors = [],
@@ -239,6 +246,7 @@ export const Building: React.FC<BuildingProps> = React.memo(
 
     const roofColor = useMemo(() => {
       if (type === 'factory') return '#1f2937';
+      if (type === 'shop') return '#334155';
       if (h <= 4) return '#7f1d1d';
       if (h <= 6) return '#475569';
       return '#0f172a';
@@ -588,7 +596,18 @@ export const Building: React.FC<BuildingProps> = React.memo(
 
       hullMaterialsRef.current = hullMats;
       lastSettledOccludedRef.current = null;
-    }, [hullGeometry, parts, windows, doors, ladders, attachedChimneys, acs, awnings, chimney]);
+    }, [
+      hullGeometry,
+      parts,
+      windows,
+      doors,
+      ladders,
+      attachedChimneys,
+      acs,
+      awnings,
+      storefronts,
+      chimney,
+    ]);
 
     const currentOpacity = useRef(1.0);
     const currentWireframeOpacity = useRef(0.0);
@@ -897,6 +916,14 @@ export const Building: React.FC<BuildingProps> = React.memo(
 
           {doors.length > 0 && <BuildingDoors doors={doors} />}
 
+          {storefronts.length > 0 && (
+            <ShopStorefronts
+              storefronts={storefronts}
+              forceLit={isLit}
+              forceLitUniform={forceLitUniformRef.current}
+            />
+          )}
+
           <group userData={{ type: 'detail-fade' }}>
             {attachedChimneys.map((item, i) => (
               <Chimney
@@ -939,7 +966,8 @@ export const Building: React.FC<BuildingProps> = React.memo(
           {awnings.length > 0 && (
             <group userData={{ type: 'detail-fade' }}>
               {awnings.map((aw, i) => {
-                const stripes = 5;
+                const rawStripes = Math.max(5, Math.round(aw.width / 0.65));
+                const stripes = rawStripes % 2 === 0 ? rawStripes + 1 : rawStripes;
                 const stripeW = aw.width / stripes;
                 return (
                   <group key={`awning-${i}`} position={aw.pos} rotation={aw.rot}>
@@ -970,6 +998,12 @@ export const Building: React.FC<BuildingProps> = React.memo(
                       <boxGeometry args={[0.1, 0.1, aw.depth * 0.85]} />
                       <meshStandardMaterial color="#1e293b" roughness={0.65} metalness={0.35} />
                     </mesh>
+                    {aw.width >= 5.5 && (
+                      <mesh position={[0, -0.32, -aw.depth * 0.12]} rotation={[0.55, 0, 0]}>
+                        <boxGeometry args={[0.1, 0.1, aw.depth * 0.85]} />
+                        <meshStandardMaterial color="#1e293b" roughness={0.65} metalness={0.35} />
+                      </mesh>
+                    )}
                     <mesh
                       position={[aw.width * 0.44, -0.32, -aw.depth * 0.12]}
                       rotation={[0.55, 0, 0]}

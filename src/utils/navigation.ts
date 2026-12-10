@@ -597,6 +597,7 @@ export class NavigationGraph {
         const obj = objects[oi];
         const isBuildingObj =
           obj.type === 'box' ||
+          obj.type === 'shop' ||
           obj.type === 'factory' ||
           obj.type === 'highrise' ||
           obj.type === 'ruin';

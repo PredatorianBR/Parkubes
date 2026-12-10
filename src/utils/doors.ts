@@ -21,7 +21,7 @@ export interface BuildingDoorInfo {
   /** Position just inside the doorway for entry/exit animation */
   insideX: number;
   insideZ: number;
-  type: 'standard' | 'industrial';
+  type: 'standard' | 'industrial' | 'shop';
 }
 
 export interface BuildingDoorsIndex {
@@ -67,7 +67,8 @@ export function extractBuildingDoors(objects: VoxelObject[]): BuildingDoorsIndex
         outsideZ: worldZ + normalZ * 1.15,
         insideX: worldX - normalX * 1.05,
         insideZ: worldZ - normalZ * 1.05,
-        type: door.type === 'industrial' ? 'industrial' : 'standard',
+        type:
+          door.type === 'industrial' ? 'industrial' : door.type === 'shop' ? 'shop' : 'standard',
       };
 
       allDoors.push(info);

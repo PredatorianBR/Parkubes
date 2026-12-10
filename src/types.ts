@@ -76,6 +76,7 @@ export interface GameSettings {
     ruins: number;
     bushes: number;
     house: number;
+    shop: number;
     highrise: number;
     factory: number;
     foliage: number;
@@ -92,6 +93,7 @@ export interface VoxelObject {
   position: Position;
   type:
     | 'box'
+    | 'shop'
     | 'wheat'
     | 'fence'
     | 'chimney'
@@ -174,7 +176,17 @@ export interface VoxelObject {
   doors?: {
     pos: Position;
     rot: [number, number, number];
-    type?: 'standard' | 'industrial';
+    type?: 'standard' | 'industrial' | 'shop';
+  }[];
+  storefronts?: {
+    pos: Position;
+    rot: [number, number, number];
+    width: number;
+    height: number;
+    accentColor: string;
+    displayColors: [string, string, string];
+    signPos?: Position;
+    signWidth?: number;
   }[];
   ladders?: {
     pos: Position;

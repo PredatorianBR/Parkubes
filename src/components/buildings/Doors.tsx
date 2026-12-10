@@ -11,18 +11,26 @@ const doorScaleScratch = new THREE.Vector3(2, 2, 2);
 const STD_FRAME_COLOR = new THREE.Color('#4a3018');
 const IND_FRAME_COLOR = new THREE.Color('#334155');
 const IND_RIB_COLOR = new THREE.Color('#64748b');
+const SHOP_FRAME_COLOR = new THREE.Color('#1e293b');
+const SHOP_KICKPLATE_COLOR = new THREE.Color('#334155');
+const SHOP_BAR_COLOR = new THREE.Color('#e2e8f0');
 const IND_RIB_YS = [0.25, 0.75, 1.25, -0.25, -0.75, -1.25];
 
 export const BuildingDoors: React.FC<{
-  doors: { pos: Position; rot: [number, number, number]; type?: 'standard' | 'industrial' }[];
+  doors: {
+    pos: Position;
+    rot: [number, number, number];
+    type?: 'standard' | 'industrial' | 'shop';
+  }[];
 }> = React.memo(({ doors }) => {
-  const { frameGeom, woodPanelGeom, handleGeom, indPanelGeom } = useMemo(() => {
+  const { frameGeom, woodPanelGeom, handleGeom, indPanelGeom, shopGlassGeom } = useMemo(() => {
     if (doors.length === 0) {
       return {
         frameGeom: null,
         woodPanelGeom: null,
         handleGeom: null,
         indPanelGeom: null,
+        shopGlassGeom: null,
       };
     }
 
@@ -30,6 +38,7 @@ export const BuildingDoors: React.FC<{
     const woodPanelBoxes: TransformedBoxSpec[] = [];
     const handleBoxes: TransformedBoxSpec[] = [];
     const indPanelBoxes: TransformedBoxSpec[] = [];
+    const shopGlassBoxes: TransformedBoxSpec[] = [];
 
     for (let i = 0; i < doors.length; i++) {
       const door = doors[i];
@@ -103,6 +112,105 @@ export const BuildingDoors: React.FC<{
           sz: 0.03,
           matrix: m,
         });
+      } else if (door.type === 'shop') {
+        const frameDepth = 0.06;
+        const frameWidth = 0.06;
+        const frameZ = frameDepth / 2;
+        frameBoxes.push(
+          {
+            lx: -0.48,
+            ly: 0,
+            lz: frameZ,
+            sx: frameWidth,
+            sy: 2.2,
+            sz: frameDepth,
+            matrix: m,
+            r: SHOP_FRAME_COLOR.r,
+            g: SHOP_FRAME_COLOR.g,
+            b: SHOP_FRAME_COLOR.b,
+          },
+          {
+            lx: 0.48,
+            ly: 0,
+            lz: frameZ,
+            sx: frameWidth,
+            sy: 2.2,
+            sz: frameDepth,
+            matrix: m,
+            r: SHOP_FRAME_COLOR.r,
+            g: SHOP_FRAME_COLOR.g,
+            b: SHOP_FRAME_COLOR.b,
+          },
+          {
+            lx: 0,
+            ly: 1.07,
+            lz: frameZ,
+            sx: 1.02,
+            sy: frameWidth,
+            sz: frameDepth,
+            matrix: m,
+            r: SHOP_FRAME_COLOR.r,
+            g: SHOP_FRAME_COLOR.g,
+            b: SHOP_FRAME_COLOR.b,
+          },
+          {
+            lx: 0,
+            ly: -1.07,
+            lz: frameZ,
+            sx: 1.02,
+            sy: frameWidth,
+            sz: frameDepth,
+            matrix: m,
+            r: SHOP_FRAME_COLOR.r,
+            g: SHOP_FRAME_COLOR.g,
+            b: SHOP_FRAME_COLOR.b,
+          },
+          {
+            lx: 0,
+            ly: -0.78,
+            lz: 0.015,
+            sx: 0.9,
+            sy: 0.54,
+            sz: 0.03,
+            matrix: m,
+            r: SHOP_KICKPLATE_COLOR.r,
+            g: SHOP_KICKPLATE_COLOR.g,
+            b: SHOP_KICKPLATE_COLOR.b,
+          },
+          {
+            lx: 0,
+            ly: -0.08,
+            lz: 0.035,
+            sx: 0.72,
+            sy: 0.055,
+            sz: 0.03,
+            matrix: m,
+            r: SHOP_BAR_COLOR.r,
+            g: SHOP_BAR_COLOR.g,
+            b: SHOP_BAR_COLOR.b,
+          },
+          {
+            lx: 0.34,
+            ly: -0.05,
+            lz: 0.038,
+            sx: 0.045,
+            sy: 0.32,
+            sz: 0.03,
+            matrix: m,
+            r: SHOP_BAR_COLOR.r,
+            g: SHOP_BAR_COLOR.g,
+            b: SHOP_BAR_COLOR.b,
+          },
+        );
+        shopGlassBoxes.push({
+          lx: 0,
+          ly: 0.28,
+          lz: 0.015,
+          sx: 0.88,
+          sy: 1.5,
+          sz: 0.02,
+          matrix: m,
+        });
       } else {
         const frameDepth = 0.05;
         const frameWidth = 0.06;
@@ -173,6 +281,8 @@ export const BuildingDoors: React.FC<{
       handleGeom: handleBoxes.length > 0 ? buildMergedBoxesGeometry(handleBoxes, false) : null,
       indPanelGeom:
         indPanelBoxes.length > 0 ? buildMergedBoxesGeometry(indPanelBoxes, false) : null,
+      shopGlassGeom:
+        shopGlassBoxes.length > 0 ? buildMergedBoxesGeometry(shopGlassBoxes, false) : null,
     };
   }, [doors]);
 
@@ -189,6 +299,17 @@ export const BuildingDoors: React.FC<{
     () => new THREE.MeshStandardMaterial({ color: '#94a3b8', metalness: 0.6, roughness: 0.4 }),
     [],
   );
+  const shopGlassMaterial = useMemo(
+    () =>
+      new THREE.MeshStandardMaterial({
+        color: '#38bdf8',
+        emissive: '#bae6fd',
+        emissiveIntensity: 0.26,
+        roughness: 0.1,
+        metalness: 0.35,
+      }),
+    [],
+  );
 
   useEffect(() => {
     return () => {
@@ -196,8 +317,9 @@ export const BuildingDoors: React.FC<{
       woodPanelGeom?.dispose();
       handleGeom?.dispose();
       indPanelGeom?.dispose();
+      shopGlassGeom?.dispose();
     };
-  }, [frameGeom, woodPanelGeom, handleGeom, indPanelGeom]);
+  }, [frameGeom, woodPanelGeom, handleGeom, indPanelGeom, shopGlassGeom]);
 
   useEffect(() => {
     return () => {
@@ -205,8 +327,9 @@ export const BuildingDoors: React.FC<{
       woodMaterial.dispose();
       handleMaterial.dispose();
       indPanelMaterial.dispose();
+      shopGlassMaterial.dispose();
     };
-  }, [frameMaterial, woodMaterial, handleMaterial, indPanelMaterial]);
+  }, [frameMaterial, woodMaterial, handleMaterial, indPanelMaterial, shopGlassMaterial]);
 
   if (doors.length === 0) return null;
 
@@ -238,6 +361,13 @@ export const BuildingDoors: React.FC<{
         <mesh
           geometry={indPanelGeom}
           material={indPanelMaterial}
+          userData={{ ignoreRaycast: true, type: 'detail-fade' }}
+        />
+      )}
+      {shopGlassGeom && (
+        <mesh
+          geometry={shopGlassGeom}
+          material={shopGlassMaterial}
           userData={{ ignoreRaycast: true, type: 'detail-fade' }}
         />
       )}

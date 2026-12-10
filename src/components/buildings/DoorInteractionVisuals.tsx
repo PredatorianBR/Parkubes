@@ -215,6 +215,19 @@ export const DoorInteractionVisuals: React.FC<DoorInteractionVisualsProps> = Rea
             });
           }
         }
+        if (b.storefronts) {
+          for (let i = 0; i < b.storefronts.length; i++) {
+            const sf = b.storefronts[i];
+            const rotY = sf.rot[1];
+            pts.push({
+              x: bx + sf.pos[0],
+              y: Math.max(2.0, by + sf.pos[1]),
+              z: bz + sf.pos[2],
+              nx: Math.sin(rotY),
+              nz: Math.cos(rotY),
+            });
+          }
+        }
         if (pts.length === 0) {
           pts.push({ x: bx, y: by + b.scale[1] * 0.5, z: bz, nx: 0, nz: 1 });
         }
@@ -253,12 +266,12 @@ export const DoorInteractionVisuals: React.FC<DoorInteractionVisualsProps> = Rea
               panelMeshRef.current.position.set(0, (doorH - visibleH) / 2, 0);
               mat.color.set('#475569');
             } else {
-              // Standard wooden door swings outward on its left hinge
+              // Standard wooden or shop glass door swings outward on its left hinge
               hingeRef.current.position.set(-doorW / 2, 0, 0.16);
               hingeRef.current.rotation.y = -openAmount * 1.65;
               panelMeshRef.current.scale.set(doorW, doorH, 0.14);
               panelMeshRef.current.position.set(doorW / 2, 0, 0);
-              mat.color.set('#78350f');
+              mat.color.set(door.type === 'shop' ? '#38bdf8' : '#78350f');
             }
           }
         } else {

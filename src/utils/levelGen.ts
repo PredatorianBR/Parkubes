@@ -253,6 +253,7 @@ export const generateCityLevel = (
     ruins: 0,
     bushes: 0,
     house: 0,
+    shop: 0,
     factory: 0,
     highrise: 0,
   };
@@ -291,6 +292,7 @@ export const generateCityLevel = (
 
   const colors = {
     house: ['#f8fafc', '#fef3c7', '#ffedd5', '#fee2e2', '#e0f2fe', '#dcfce7', '#f3e8ff'],
+    shop: ['#fef3c7', '#fde68a', '#fed7aa', '#fecdd3', '#ddd6fe', '#bfdbfe', '#bbf7d0', '#f5f5f4'],
     brick: '#7f1d1d',
     highrise: ['#cbd5e1', '#94a3b8', '#64748b', '#e2e8f0', '#b8c7d9'],
     factory: ['#334155', '#1e293b', '#3f3f46', '#27272a', '#44403c'],
@@ -435,6 +437,7 @@ export const generateCityLevel = (
     ruins: (shares.ruins / 100) * maxBuildableArea,
     bushes: (shares.bushes / 100) * maxBuildableArea,
     house: (shares.house / 100) * maxBuildableArea,
+    shop: (shares.shop / 100) * maxBuildableArea,
     factory: (shares.factory / 100) * maxBuildableArea,
     highrise: (shares.highrise / 100) * maxBuildableArea,
   };
@@ -450,6 +453,10 @@ export const generateCityLevel = (
     house: {
       x: Math.cos(baseAngle + 1.1) * anchorRadius * 0.7,
       z: Math.sin(baseAngle + 1.1) * anchorRadius * 0.7,
+    },
+    shop: {
+      x: Math.cos(baseAngle + 0.55) * anchorRadius * 0.52,
+      z: Math.sin(baseAngle + 0.55) * anchorRadius * 0.52,
     },
     factory: {
       x: Math.cos(baseAngle + Math.PI) * anchorRadius * 0.85,
@@ -487,6 +494,8 @@ export const generateCityLevel = (
       sizeFit = area >= 72 && minDim >= 8 ? 1.45 : minDim >= 6 ? 0.95 : 0.35;
     } else if (t === 'house') {
       sizeFit = area <= 130 ? 1.35 : 0.85;
+    } else if (t === 'shop') {
+      sizeFit = area <= 120 && minDim >= 6 ? 1.4 : 0.85;
     } else if (t === 'farm') {
       // Farms shine on >= 6x6 plots where wheat interiors are generous and playable
       sizeFit = minDim >= 6 && area >= 48 ? 1.55 : minDim >= 5 ? 1.0 : 0.45;
@@ -530,7 +539,7 @@ export const generateCityLevel = (
         eligibleTypes = eligibleTargets.filter((t) => t === 'farm');
       } else if (categoryFilter === 'building') {
         eligibleTypes = eligibleTargets.filter(
-          (t) => t === 'house' || t === 'factory' || t === 'highrise',
+          (t) => t === 'house' || t === 'shop' || t === 'factory' || t === 'highrise',
         );
       } else if (categoryFilter === 'ruins') {
         eligibleTypes = eligibleTargets.filter((t) => t === 'ruins');
@@ -563,6 +572,7 @@ export const generateCityLevel = (
       farm: 4,
       ruins: 5,
       bushes: 6,
+      shop: 7,
     };
 
     const tryPlaceType = (selectedType: StructuralBiomeKey): (() => void) | null => {
@@ -797,11 +807,13 @@ export const generateCityLevel = (
         };
       }
 
-      let type: 'house' | 'highrise' | 'factory' = 'house';
+      let type: 'house' | 'shop' | 'highrise' | 'factory' = 'house';
       if (selectedType === 'factory') {
         type = 'factory';
       } else if (selectedType === 'house') {
         type = 'house';
+      } else if (selectedType === 'shop') {
+        type = 'shop';
       } else if (selectedType === 'highrise') {
         type = 'highrise';
       }
@@ -866,6 +878,8 @@ export const generateCityLevel = (
       let height = floorH;
       if (type === 'house') {
         height = (Math.floor(Math.random() * 2) + 1) * floorH; // 1-2 floors
+      } else if (type === 'shop') {
+        height = floorH; // Commercial shops are always single-story
       } else if (type === 'factory') {
         height = (Math.floor(Math.random() * 3) + 1) * floorH; // 1-3 floors
       } else {
@@ -878,7 +892,12 @@ export const generateCityLevel = (
         .fill(null)
         .map(() => Array(fillD).fill(true));
 
-      if (fillW >= 6 && fillD >= 6 && Math.random() > 0.3) {
+      const shouldApplyCut =
+        type === 'shop'
+          ? fillW >= 8 && fillD >= 8 && Math.random() > 0.72
+          : fillW >= 6 && fillD >= 6 && Math.random() > 0.3;
+
+      if (shouldApplyCut) {
         const numCuts = Math.floor(Math.random() * 3) + 1;
         const tempMask = mask.map((row) => [...row]);
         for (let c = 0; c < numCuts; c++) {
@@ -1018,6 +1037,7 @@ export const generateCityLevel = (
       let baseColor = colors.house[0];
       if (type === 'house')
         baseColor = colors.house[Math.floor(Math.random() * colors.house.length)];
+      if (type === 'shop') baseColor = colors.shop[Math.floor(Math.random() * colors.shop.length)];
       if (type === 'highrise')
         baseColor = colors.highrise[Math.floor(Math.random() * colors.highrise.length)];
       if (type === 'factory')
@@ -1051,8 +1071,9 @@ export const generateCityLevel = (
       const assignedDoors: {
         pos: Position;
         rot: [number, number, number];
-        type: 'standard' | 'industrial';
+        type: 'standard' | 'industrial' | 'shop';
       }[] = [];
+      const assignedStorefronts: NonNullable<VoxelObject['storefronts']> = [];
       const assignedACs: {
         pos: Position;
         scale: Position;
@@ -1255,249 +1276,199 @@ export const generateCityLevel = (
           worldPosX?: number;
           worldPosZ?: number;
         }[] = [];
-        // PASS 1: Doors and Chimneys (High Priority)
-        for (const f of facades) {
-          const isNearMapEdge = f.columns.some(
-            (col) => Math.abs(col.worldX) > halfSize - 6 || Math.abs(col.worldZ) > halfSize - 6,
-          );
+        const SHOP_THEMES: readonly {
+          accent: string;
+          stripe: string;
+          display: [string, string, string];
+        }[] = [
+          { accent: '#dc2626', stripe: '#fef2f2', display: ['#fbbf24', '#f43f5e', '#fde047'] },
+          { accent: '#2563eb', stripe: '#eff6ff', display: ['#f472b6', '#38bdf8', '#fef08a'] },
+          { accent: '#16a34a', stripe: '#f0fdf4', display: ['#ef4444', '#facc15', '#fb923c'] },
+          { accent: '#ea580c', stripe: '#fff7ed', display: ['#f59e0b', '#ec4899', '#fef08a'] },
+          { accent: '#7c3aed', stripe: '#f5f3ff', display: ['#38bdf8', '#c084fc', '#fde047'] },
+          { accent: '#0d9488', stripe: '#f0fdfa', display: ['#fb7185', '#fef08a', '#f472b6'] },
+        ];
+        const shopTheme = SHOP_THEMES[Math.floor(Math.random() * SHOP_THEMES.length)];
+        const shopFrontsMeta: {
+          facade: (typeof facades)[0];
+          baseX: number;
+          baseZ: number;
+          tanX: number;
+          tanZ: number;
+          vitrineW: number;
+          vitrineCenterU: number;
+          doorCenterU: number;
+          assemblySpan: number;
+          assemblyCenterU: number;
+        }[] = [];
 
-          // Try to place doors on ground level
-          if (doorsPlacedCount < maxDoors) {
-            let dType: 'standard' | 'industrial' = 'standard';
+        // PASS 1: Doors, Storefronts, and Chimneys (High Priority)
+        if (type === 'shop') {
+          const isNearEdgeFacade = (fac: (typeof facades)[0]) =>
+            fac.columns.some(
+              (col) => Math.abs(col.worldX) > halfSize - 6 || Math.abs(col.worldZ) > halfSize - 6,
+            );
+          const shopFacades = [...facades].sort((a, b) => {
+            const aEdge = isNearEdgeFacade(a) ? 1 : 0;
+            const bEdge = isNearEdgeFacade(b) ? 1 : 0;
+            if (aEdge !== bEdge) return aEdge - bEdge;
+            return b.width - a.width;
+          });
+          const maxStorefronts = fillW >= 8 && fillD >= 8 && Math.random() < 0.35 ? 2 : 1;
 
-            if (type === 'factory') {
-              if (indDoorsCount < 1) {
-                dType = 'industrial'; // First door must be industrial
-              } else if (stdDoorsCount < 1 && Math.random() > 0.5) {
-                dType = 'standard'; // Optional second door is standard
-              } else {
-                continue; // Already has requested doors or lost the roll
+          const tryPlaceShopFront = (
+            f: (typeof facades)[0],
+            ignoreGlobalOccupied: boolean,
+          ): boolean => {
+            if (f.width < 6 || f.hasDoor) return false;
+            const doorSpan = 2.0;
+            const gap = f.width >= 10 ? 0.3 : f.width >= 8 ? 0.25 : 0.2;
+            const vitrineW = Number(
+              Math.min(
+                6.8,
+                Math.max(2.8, f.width - doorSpan - gap - (f.width >= 8 ? 1.55 : 0.9)),
+              ).toFixed(2),
+            );
+            const assemblySpan = vitrineW + gap + doorSpan;
+            const margin = (f.width - assemblySpan) / 2;
+            const colStart = Math.max(0, Math.floor(margin));
+            const colEnd = Math.min(f.width - 1, Math.ceil(f.width - margin) - 1);
+            const checkH = Math.min(5, f.height);
+
+            for (let x = colStart; x <= colEnd; x++) {
+              for (let y = 0; y < checkH; y++) {
+                if (f.occupancy[x][y]) return false;
               }
-            } else if (type === 'house') {
-              dType = 'standard';
-            } else {
-              // Highrise or other
-              dType = Math.random() > 0.2 ? 'standard' : 'industrial';
+              if (
+                !ignoreGlobalOccupied &&
+                globalColumnOccupied.has(`${f.columns[x].worldX},${f.columns[x].worldZ}`)
+              ) {
+                return false;
+              }
             }
 
-            const dW = dType === 'industrial' ? 4 : 2;
-            const dH = dType === 'industrial' ? 6 : 4;
+            const doorOnRight = Math.random() < 0.5;
+            const vitrineCenterU = doorOnRight
+              ? margin + vitrineW / 2
+              : margin + doorSpan + gap + vitrineW / 2;
+            const doorCenterU = doorOnRight
+              ? margin + vitrineW + gap + doorSpan / 2
+              : margin + doorSpan / 2;
+            const assemblyCenterU = f.width / 2;
 
-            // Relaxed padding for factories: if industrial door is too wide for 1-voxel padding, use 0-voxel padding
-            let pad = 1;
-            if (type === 'factory' && dType === 'industrial' && f.width < dW + 2) {
-              if (f.width >= dW) pad = 0;
-              else continue; // Still too narrow
-            } else if (f.width < dW + 2 * pad) {
-              continue; // Narrow facade for this type
+            const tanX = f.normal.dx !== 0 ? 0 : 1;
+            const tanZ = f.normal.dx !== 0 ? 1 : 0;
+            const baseX = f.columns[0].worldX + (f.normal.dx !== 0 ? 0.5 : 0) + 0.501 * f.normal.dx;
+            const baseZ = f.columns[0].worldZ + (f.normal.dz !== 0 ? 0.5 : 0) + 0.501 * f.normal.dz;
+
+            for (let x = colStart; x <= colEnd; x++) {
+              for (let y = 0; y < f.height; y++) f.occupancy[x][y] = true;
+              globalColumnOccupied.add(`${f.columns[x].worldX},${f.columns[x].worldZ}`);
             }
+            f.hasDoor = true;
+            f.hasWindow = true;
 
-            // Define possible starting positions
-            const possibleStarts: number[] = [];
-            for (let x = pad; x <= f.width - dW - pad; x++) possibleStarts.push(x);
+            const doorWorldX = baseX + tanX * doorCenterU;
+            const doorWorldZ = baseZ + tanZ * doorCenterU;
+            const doorWorldH = 4.4;
+            assignedDoors.push({
+              pos: [doorWorldX - cx, doorWorldH / 2 - height / 2, doorWorldZ - cz],
+              rot: f.rotVec,
+              type: 'shop',
+            });
+            doorsPlacedCount++;
+            stdDoorsCount++;
 
-            // Shuffle starts to allow non-centered placement
-            for (let i = possibleStarts.length - 1; i > 0; i--) {
-              const j = Math.floor(Math.random() * (i + 1));
-              [possibleStarts[i], possibleStarts[j]] = [possibleStarts[j], possibleStarts[i]];
-            }
+            const vitWorldX = baseX + tanX * vitrineCenterU;
+            const vitWorldZ = baseZ + tanZ * vitrineCenterU;
+            const signWorldX = baseX + tanX * assemblyCenterU;
+            const signWorldZ = baseZ + tanZ * assemblyCenterU;
 
-            for (const startX of possibleStarts) {
-              let canPlace = true;
-              // Check area for door + pad
-              for (let x = startX - pad; x <= startX + dW + (pad - 1); x++) {
-                for (let y = 0; y < dH; y++) {
-                  if (x < 0 || x >= f.width || y >= f.height || f.occupancy[x][y]) {
-                    canPlace = false;
-                    break;
-                  }
-                }
-                if (!canPlace) break;
-                if (
-                  globalColumnOccupied.has(
-                    `${f.columns[Math.max(0, Math.min(x, f.width - 1))].worldX},${f.columns[Math.max(0, Math.min(x, f.width - 1))].worldZ}`,
-                  )
-                ) {
-                  canPlace = false;
-                  break;
-                }
-              }
+            assignedStorefronts.push({
+              pos: [vitWorldX - cx, 2.55 - height / 2, vitWorldZ - cz],
+              rot: f.rotVec,
+              width: vitrineW,
+              height: 3.6,
+              accentColor: shopTheme.accent,
+              displayColors: shopTheme.display,
+              signPos: [signWorldX - cx, 5.42 - height / 2, signWorldZ - cz],
+              signWidth: Number(Math.min(f.width - 0.5, assemblySpan + 0.2).toFixed(2)),
+            });
 
-              if (canPlace) {
-                // Mark occupancy including pad
-                for (let x = startX - pad; x <= startX + dW + (pad - 1); x++) {
-                  for (let y = 0; y < dH; y++) {
-                    if (x >= 0 && x < f.width && y < f.height) f.occupancy[x][y] = true;
-                  }
-                }
-                // Global occupancy for the columns actually used by the door
-                for (let x = startX; x < startX + dW; x++) {
-                  globalColumnOccupied.add(`${f.columns[x].worldX},${f.columns[x].worldZ}`);
-                }
+            shopFrontsMeta.push({
+              facade: f,
+              baseX,
+              baseZ,
+              tanX,
+              tanZ,
+              vitrineW,
+              vitrineCenterU,
+              doorCenterU,
+              assemblySpan,
+              assemblyCenterU,
+            });
+            return true;
+          };
 
-                const doorWorldH = dType === 'industrial' ? 6.0 : 4.4;
-                const ly = doorWorldH / 2 - height / 2;
-                const firstCol = f.columns[startX];
-                const lastCol = f.columns[startX + dW - 1];
-                const midX = (firstCol.worldX + lastCol.worldX + 1) / 2;
-                const midZ = (firstCol.worldZ + lastCol.worldZ + 1) / 2;
-                const worldX = midX + 0.501 * f.normal.dx;
-                const worldZ = midZ + 0.501 * f.normal.dz;
-
-                assignedDoors.push({
-                  pos: [worldX - cx, ly, worldZ - cz],
-                  rot: f.rotVec,
-                  type: dType,
-                });
-                f.hasDoor = true;
-
-                doorsPlacedCount++;
-                if (dType === 'industrial') indDoorsCount++;
-                else stdDoorsCount++;
-
-                // Register door center as a slot for vertical propagation
-                const doorCenterX = startX + Math.floor(dW / 2);
-                groundSlots.push({ f, x: doorCenterX, worldPosX: worldX, worldPosZ: worldZ });
-
-                break; // Door successfully placed for this facade
-              }
+          for (const f of shopFacades) {
+            if (shopFrontsMeta.length >= maxStorefronts) break;
+            tryPlaceShopFront(f, false);
+          }
+          if (shopFrontsMeta.length === 0) {
+            for (const f of shopFacades) {
+              if (tryPlaceShopFront(f, true)) break;
             }
           }
-
-          // Try to place chimney if residential and has space
-          if (
-            type === 'house' &&
-            !hasChimney &&
-            f.width >= 6 &&
-            !isNearMapEdge &&
-            Math.random() < 0.4
-          ) {
-            const cW = 2;
-            const cX = Math.random() > 0.5 ? 1 : f.width - 1 - cW;
-            if (cX >= 1 && cX + cW <= f.width - 1) {
-              let canPlace = true;
-              // Check area for chimney + 1 voxel pad left/right
-              for (let x = cX - 1; x <= cX + cW; x++) {
-                for (let y = 0; y < f.height; y++) {
-                  if (x < 0 || x >= f.width || f.occupancy[x][y]) {
-                    canPlace = false;
-                    break;
-                  }
-                }
-                if (!canPlace) break;
-                if (
-                  globalColumnOccupied.has(
-                    `${f.columns[Math.max(0, Math.min(x, f.width - 1))].worldX},${f.columns[Math.max(0, Math.min(x, f.width - 1))].worldZ}`,
-                  )
-                ) {
-                  canPlace = false;
-                  break;
-                }
-              }
-
-              // Ensure exterior 2x2 chimney protrusion leaves >= MIN_WALKABLE_GAP around streets, L-wings, ruins, and other chimneys
-              if (canPlace) {
-                const baseCol = f.columns[cX];
-                const tanX = f.normal.dx !== 0 ? 0 : 1;
-                const tanZ = f.normal.dx !== 0 ? 1 : 0;
-                for (let k = -MIN_WALKABLE_GAP; k < cW + MIN_WALKABLE_GAP; k++) {
-                  for (let d = 1; d <= 1 + MIN_WALKABLE_GAP; d++) {
-                    const wx = baseCol.worldX + tanX * k + f.normal.dx * d;
-                    const wz = baseCol.worldZ + tanZ * k + f.normal.dz * d;
-                    const gx = wx + halfSize;
-                    const gz = wz + halfSize;
-                    const isChimneyTile = d === 1 && k >= 0 && k < cW;
-                    if (
-                      isChimneyTile &&
-                      (gx < MIN_WALKABLE_GAP ||
-                        gx >= size - MIN_WALKABLE_GAP ||
-                        gz < MIN_WALKABLE_GAP ||
-                        gz >= size - MIN_WALKABLE_GAP)
-                    ) {
-                      canPlace = false;
-                      break;
-                    }
-                    if (
-                      gx >= 0 &&
-                      gx < size &&
-                      gz >= 0 &&
-                      gz < size &&
-                      (tGrid[gx][gz] !== 0 ||
-                        chimneyProtrusionTiles.has(`${gx},${gz}`) ||
-                        (d <= MIN_WALKABLE_GAP && isWaterLogic(wx, wz)))
-                    ) {
-                      canPlace = false;
-                      break;
-                    }
-                  }
-                  if (!canPlace) break;
-                }
-              }
-
-              if (canPlace) {
-                for (let x = cX - 1; x <= cX + cW; x++) {
-                  for (let y = 0; y < f.height; y++) f.occupancy[x][y] = true;
-                  globalColumnOccupied.add(`${f.columns[x].worldX},${f.columns[x].worldZ}`);
-                }
-
-                const baseCol = f.columns[cX];
-                const tanX = f.normal.dx !== 0 ? 0 : 1;
-                const tanZ = f.normal.dx !== 0 ? 1 : 0;
-                for (let k = 0; k < cW; k++) {
-                  const gx = baseCol.worldX + tanX * k + f.normal.dx + halfSize;
-                  const gz = baseCol.worldZ + tanZ * k + f.normal.dz + halfSize;
-                  chimneyProtrusionTiles.add(`${gx},${gz}`);
-                }
-
-                hasChimney = true;
-                const firstCol = f.columns[cX];
-                const lastCol = f.columns[cX + cW - 1];
-                const midX = (firstCol.worldX + lastCol.worldX + 1) / 2;
-                const midZ = (firstCol.worldZ + lastCol.worldZ + 1) / 2;
-                const worldX = midX + 0.5 * f.normal.dx;
-                const worldZ = midZ + 0.5 * f.normal.dz;
-
-                const scaleY = height + 2.0;
-                attachedChimneys.push({
-                  pos: [worldX - cx, scaleY / 2 - height / 2, worldZ - cz],
-                  scale: [2.0, scaleY, 2.0],
-                  color: colors.chimneyResidential,
-                  smoke: Math.random() < 0.6,
-                  rotation: f.rot,
-                });
-              }
-            }
-          }
-        }
-
-        // Guarantee: every building must have at least 1 door. Factories MUST have 1 industrial door.
-        if (
-          (doorsPlacedCount === 0 || (type === 'factory' && indDoorsCount === 0)) &&
-          facades.length > 0
-        ) {
-          const isFactory = type === 'factory';
-          // Try facades for a door
+        } else {
           for (const f of facades) {
-            const dType: 'industrial' | 'standard' =
-              isFactory && indDoorsCount === 0 ? 'industrial' : 'standard';
-            const dW = dType === 'industrial' ? 4 : 2;
-            const dH = dType === 'industrial' ? 6 : 4;
+            const isNearMapEdge = f.columns.some(
+              (col) => Math.abs(col.worldX) > halfSize - 6 || Math.abs(col.worldZ) > halfSize - 6,
+            );
 
-            // Try with padding 1 first, then 0 if factory needs industrial
-            for (let pad = 1; pad >= 0; pad--) {
-              if (f.width < dW + 2 * pad) continue;
+            // Try to place doors on ground level
+            if (doorsPlacedCount < maxDoors) {
+              let dType: 'standard' | 'industrial' = 'standard';
 
+              if (type === 'factory') {
+                if (indDoorsCount < 1) {
+                  dType = 'industrial'; // First door must be industrial
+                } else if (stdDoorsCount < 1 && Math.random() > 0.5) {
+                  dType = 'standard'; // Optional second door is standard
+                } else {
+                  continue; // Already has requested doors or lost the roll
+                }
+              } else if (type === 'house') {
+                dType = 'standard';
+              } else {
+                // Highrise or other
+                dType = Math.random() > 0.2 ? 'standard' : 'industrial';
+              }
+
+              const dW = dType === 'industrial' ? 4 : 2;
+              const dH = dType === 'industrial' ? 6 : 4;
+
+              // Relaxed padding for factories: if industrial door is too wide for 1-voxel padding, use 0-voxel padding
+              let pad = 1;
+              if (type === 'factory' && dType === 'industrial' && f.width < dW + 2) {
+                if (f.width >= dW) pad = 0;
+                else continue; // Still too narrow
+              } else if (f.width < dW + 2 * pad) {
+                continue; // Narrow facade for this type
+              }
+
+              // Define possible starting positions
               const possibleStarts: number[] = [];
               for (let x = pad; x <= f.width - dW - pad; x++) possibleStarts.push(x);
 
-              // Shuffle
+              // Shuffle starts to allow non-centered placement
               for (let i = possibleStarts.length - 1; i > 0; i--) {
                 const j = Math.floor(Math.random() * (i + 1));
                 [possibleStarts[i], possibleStarts[j]] = [possibleStarts[j], possibleStarts[i]];
               }
+
               for (const startX of possibleStarts) {
                 let canPlace = true;
-                // Relaxed guarantee: only check direct occupancy, ignore pads if pad is 0
+                // Check area for door + pad
                 for (let x = startX - pad; x <= startX + dW + (pad - 1); x++) {
                   for (let y = 0; y < dH; y++) {
                     if (x < 0 || x >= f.width || y >= f.height || f.occupancy[x][y]) {
@@ -1506,13 +1477,24 @@ export const generateCityLevel = (
                     }
                   }
                   if (!canPlace) break;
+                  if (
+                    globalColumnOccupied.has(
+                      `${f.columns[Math.max(0, Math.min(x, f.width - 1))].worldX},${f.columns[Math.max(0, Math.min(x, f.width - 1))].worldZ}`,
+                    )
+                  ) {
+                    canPlace = false;
+                    break;
+                  }
                 }
+
                 if (canPlace) {
+                  // Mark occupancy including pad
                   for (let x = startX - pad; x <= startX + dW + (pad - 1); x++) {
                     for (let y = 0; y < dH; y++) {
                       if (x >= 0 && x < f.width && y < f.height) f.occupancy[x][y] = true;
                     }
                   }
+                  // Global occupancy for the columns actually used by the door
                   for (let x = startX; x < startX + dW; x++) {
                     globalColumnOccupied.add(`${f.columns[x].worldX},${f.columns[x].worldZ}`);
                   }
@@ -1531,21 +1513,204 @@ export const generateCityLevel = (
                     rot: f.rotVec,
                     type: dType,
                   });
+                  f.hasDoor = true;
 
                   doorsPlacedCount++;
                   if (dType === 'industrial') indDoorsCount++;
                   else stdDoorsCount++;
 
+                  // Register door center as a slot for vertical propagation
                   const doorCenterX = startX + Math.floor(dW / 2);
                   groundSlots.push({ f, x: doorCenterX, worldPosX: worldX, worldPosZ: worldZ });
-                  break;
+
+                  break; // Door successfully placed for this facade
                 }
+              }
+            }
+
+            // Try to place chimney if residential and has space
+            if (
+              type === 'house' &&
+              !hasChimney &&
+              f.width >= 6 &&
+              !isNearMapEdge &&
+              Math.random() < 0.4
+            ) {
+              const cW = 2;
+              const cX = Math.random() > 0.5 ? 1 : f.width - 1 - cW;
+              if (cX >= 1 && cX + cW <= f.width - 1) {
+                let canPlace = true;
+                // Check area for chimney + 1 voxel pad left/right
+                for (let x = cX - 1; x <= cX + cW; x++) {
+                  for (let y = 0; y < f.height; y++) {
+                    if (x < 0 || x >= f.width || f.occupancy[x][y]) {
+                      canPlace = false;
+                      break;
+                    }
+                  }
+                  if (!canPlace) break;
+                  if (
+                    globalColumnOccupied.has(
+                      `${f.columns[Math.max(0, Math.min(x, f.width - 1))].worldX},${f.columns[Math.max(0, Math.min(x, f.width - 1))].worldZ}`,
+                    )
+                  ) {
+                    canPlace = false;
+                    break;
+                  }
+                }
+
+                // Ensure exterior 2x2 chimney protrusion leaves >= MIN_WALKABLE_GAP around streets, L-wings, ruins, and other chimneys
+                if (canPlace) {
+                  const baseCol = f.columns[cX];
+                  const tanX = f.normal.dx !== 0 ? 0 : 1;
+                  const tanZ = f.normal.dx !== 0 ? 1 : 0;
+                  for (let k = -MIN_WALKABLE_GAP; k < cW + MIN_WALKABLE_GAP; k++) {
+                    for (let d = 1; d <= 1 + MIN_WALKABLE_GAP; d++) {
+                      const wx = baseCol.worldX + tanX * k + f.normal.dx * d;
+                      const wz = baseCol.worldZ + tanZ * k + f.normal.dz * d;
+                      const gx = wx + halfSize;
+                      const gz = wz + halfSize;
+                      const isChimneyTile = d === 1 && k >= 0 && k < cW;
+                      if (
+                        isChimneyTile &&
+                        (gx < MIN_WALKABLE_GAP ||
+                          gx >= size - MIN_WALKABLE_GAP ||
+                          gz < MIN_WALKABLE_GAP ||
+                          gz >= size - MIN_WALKABLE_GAP)
+                      ) {
+                        canPlace = false;
+                        break;
+                      }
+                      if (
+                        gx >= 0 &&
+                        gx < size &&
+                        gz >= 0 &&
+                        gz < size &&
+                        (tGrid[gx][gz] !== 0 ||
+                          chimneyProtrusionTiles.has(`${gx},${gz}`) ||
+                          (d <= MIN_WALKABLE_GAP && isWaterLogic(wx, wz)))
+                      ) {
+                        canPlace = false;
+                        break;
+                      }
+                    }
+                    if (!canPlace) break;
+                  }
+                }
+
+                if (canPlace) {
+                  for (let x = cX - 1; x <= cX + cW; x++) {
+                    for (let y = 0; y < f.height; y++) f.occupancy[x][y] = true;
+                    globalColumnOccupied.add(`${f.columns[x].worldX},${f.columns[x].worldZ}`);
+                  }
+
+                  const baseCol = f.columns[cX];
+                  const tanX = f.normal.dx !== 0 ? 0 : 1;
+                  const tanZ = f.normal.dx !== 0 ? 1 : 0;
+                  for (let k = 0; k < cW; k++) {
+                    const gx = baseCol.worldX + tanX * k + f.normal.dx + halfSize;
+                    const gz = baseCol.worldZ + tanZ * k + f.normal.dz + halfSize;
+                    chimneyProtrusionTiles.add(`${gx},${gz}`);
+                  }
+
+                  hasChimney = true;
+                  const firstCol = f.columns[cX];
+                  const lastCol = f.columns[cX + cW - 1];
+                  const midX = (firstCol.worldX + lastCol.worldX + 1) / 2;
+                  const midZ = (firstCol.worldZ + lastCol.worldZ + 1) / 2;
+                  const worldX = midX + 0.5 * f.normal.dx;
+                  const worldZ = midZ + 0.5 * f.normal.dz;
+
+                  const scaleY = height + 2.0;
+                  attachedChimneys.push({
+                    pos: [worldX - cx, scaleY / 2 - height / 2, worldZ - cz],
+                    scale: [2.0, scaleY, 2.0],
+                    color: colors.chimneyResidential,
+                    smoke: Math.random() < 0.6,
+                    rotation: f.rot,
+                  });
+                }
+              }
+            }
+          }
+
+          // Guarantee: every building must have at least 1 door. Factories MUST have 1 industrial door.
+          if (
+            (doorsPlacedCount === 0 || (type === 'factory' && indDoorsCount === 0)) &&
+            facades.length > 0
+          ) {
+            const isFactory = type === 'factory';
+            // Try facades for a door
+            for (const f of facades) {
+              const dType: 'industrial' | 'standard' =
+                isFactory && indDoorsCount === 0 ? 'industrial' : 'standard';
+              const dW = dType === 'industrial' ? 4 : 2;
+              const dH = dType === 'industrial' ? 6 : 4;
+
+              // Try with padding 1 first, then 0 if factory needs industrial
+              for (let pad = 1; pad >= 0; pad--) {
+                if (f.width < dW + 2 * pad) continue;
+
+                const possibleStarts: number[] = [];
+                for (let x = pad; x <= f.width - dW - pad; x++) possibleStarts.push(x);
+
+                // Shuffle
+                for (let i = possibleStarts.length - 1; i > 0; i--) {
+                  const j = Math.floor(Math.random() * (i + 1));
+                  [possibleStarts[i], possibleStarts[j]] = [possibleStarts[j], possibleStarts[i]];
+                }
+                for (const startX of possibleStarts) {
+                  let canPlace = true;
+                  // Relaxed guarantee: only check direct occupancy, ignore pads if pad is 0
+                  for (let x = startX - pad; x <= startX + dW + (pad - 1); x++) {
+                    for (let y = 0; y < dH; y++) {
+                      if (x < 0 || x >= f.width || y >= f.height || f.occupancy[x][y]) {
+                        canPlace = false;
+                        break;
+                      }
+                    }
+                    if (!canPlace) break;
+                  }
+                  if (canPlace) {
+                    for (let x = startX - pad; x <= startX + dW + (pad - 1); x++) {
+                      for (let y = 0; y < dH; y++) {
+                        if (x >= 0 && x < f.width && y < f.height) f.occupancy[x][y] = true;
+                      }
+                    }
+                    for (let x = startX; x < startX + dW; x++) {
+                      globalColumnOccupied.add(`${f.columns[x].worldX},${f.columns[x].worldZ}`);
+                    }
+
+                    const doorWorldH = dType === 'industrial' ? 6.0 : 4.4;
+                    const ly = doorWorldH / 2 - height / 2;
+                    const firstCol = f.columns[startX];
+                    const lastCol = f.columns[startX + dW - 1];
+                    const midX = (firstCol.worldX + lastCol.worldX + 1) / 2;
+                    const midZ = (firstCol.worldZ + lastCol.worldZ + 1) / 2;
+                    const worldX = midX + 0.501 * f.normal.dx;
+                    const worldZ = midZ + 0.501 * f.normal.dz;
+
+                    assignedDoors.push({
+                      pos: [worldX - cx, ly, worldZ - cz],
+                      rot: f.rotVec,
+                      type: dType,
+                    });
+
+                    doorsPlacedCount++;
+                    if (dType === 'industrial') indDoorsCount++;
+                    else stdDoorsCount++;
+
+                    const doorCenterX = startX + Math.floor(dW / 2);
+                    groundSlots.push({ f, x: doorCenterX, worldPosX: worldX, worldPosZ: worldZ });
+                    break;
+                  }
+                }
+                if (isFactory && indDoorsCount > 0) break;
+                if (!isFactory && doorsPlacedCount > 0) break;
               }
               if (isFactory && indDoorsCount > 0) break;
               if (!isFactory && doorsPlacedCount > 0) break;
             }
-            if (isFactory && indDoorsCount > 0) break;
-            if (!isFactory && doorsPlacedCount > 0) break;
           }
         }
 
@@ -1555,91 +1720,24 @@ export const generateCityLevel = (
         let factoryWallACs = 0;
         let groundFloorHasWindow = false;
 
-        // Phase A: Place ground-floor windows and record slots
-        for (const f of facades) {
-          const floorBase = 0 * floorH;
-          const startOffset = Math.floor((f.width % winInterval) / 2) || 2;
-
-          for (let x = startOffset; x < f.width - 2; x += winInterval) {
-            const winW = type === 'factory' ? 4 : 1;
-            const winH = type === 'factory' ? 2 : 1;
-            // Top of window aligns with player height
-            const winBase = floorBase + PLAYER_HEIGHT - winH;
-            if (winBase + winH >= height) continue;
-            const groundY = Math.floor(winBase);
-            if (f.occupancy[x][groundY]) continue;
-
-            const sWinX = x - Math.floor(winW / 2);
-            const sWinY = groundY;
-
-            let canPlace = true;
-            for (let ix = sWinX - 1; ix <= sWinX + winW; ix++) {
-              for (let iy = sWinY - 1; iy <= sWinY + winH; iy++) {
-                if (
-                  ix < 1 ||
-                  ix >= f.width - 1 ||
-                  iy < 1 ||
-                  iy >= f.height - 1 ||
-                  f.occupancy[ix][iy]
-                ) {
-                  canPlace = false;
-                  break;
-                }
-              }
-              if (!canPlace) break;
-              // NEW: Global occupancy check
-              if (
-                globalColumnOccupied.has(
-                  `${f.columns[Math.max(0, Math.min(ix, f.width - 1))].worldX},${f.columns[Math.max(0, Math.min(ix, f.width - 1))].worldZ}`,
-                )
-              ) {
-                canPlace = false;
-                break;
-              }
-            }
-
-            if (canPlace) {
-              for (let ix = sWinX - 1; ix <= sWinX + winW; ix++) {
-                for (let iy = sWinY - 1; iy <= sWinY + winH; iy++) f.occupancy[ix][iy] = true;
-              }
-              // NEW: Mark global occupancy
-              for (let ix = sWinX; ix < sWinX + winW; ix++) {
-                globalColumnOccupied.add(`${f.columns[ix].worldX},${f.columns[ix].worldZ}`);
-              }
-
-              const firstCol = f.columns[Math.max(0, sWinX)];
-              const lastCol = f.columns[Math.min(f.width - 1, sWinX + winW - 1)];
-              const midX = (firstCol.worldX + lastCol.worldX + 1) / 2;
-              const midZ = (firstCol.worldZ + lastCol.worldZ + 1) / 2;
-              const worldX = midX + 0.501 * f.normal.dx;
-              const worldZ = midZ + 0.501 * f.normal.dz;
-              const worldYWin = winBase + winH / 2 - height / 2;
-
-              assignedWindows.push({
-                pos: [worldX - cx, worldYWin, worldZ - cz],
-                rot: f.rotVec,
-                flowerBox: pickWindowFlowerBox(),
-              });
-              f.hasWindow = true;
-              groundFloorHasWindow = true;
-              groundSlots.push({ f, x, worldPosX: worldX, worldPosZ: worldZ });
-            }
-          }
-        }
-
-        // Force at least one ground-floor window if none were placed
-        if (!groundFloorHasWindow && facades.length > 0) {
-          const floorBase = 0 * floorH;
-          const winW = type === 'factory' ? 4 : 1;
-          const winH = type === 'factory' ? 2 : 1;
-          const winBase = floorBase + PLAYER_HEIGHT - winH;
-          const groundY = Math.floor(winBase);
-
+        if (type !== 'shop') {
+          // Phase A: Place ground-floor windows and record slots
           for (const f of facades) {
-            if (winBase + winH >= height) break;
-            for (let x = 1; x <= f.width - winW - 1; x++) {
-              const sWinX = x;
+            const floorBase = 0 * floorH;
+            const startOffset = Math.floor((f.width % winInterval) / 2) || 2;
+
+            for (let x = startOffset; x < f.width - 2; x += winInterval) {
+              const winW = type === 'factory' ? 4 : 1;
+              const winH = type === 'factory' ? 2 : 1;
+              // Top of window aligns with player height
+              const winBase = floorBase + PLAYER_HEIGHT - winH;
+              if (winBase + winH >= height) continue;
+              const groundY = Math.floor(winBase);
+              if (f.occupancy[x][groundY]) continue;
+
+              const sWinX = x - Math.floor(winW / 2);
               const sWinY = groundY;
+
               let canPlace = true;
               for (let ix = sWinX - 1; ix <= sWinX + winW; ix++) {
                 for (let iy = sWinY - 1; iy <= sWinY + winH; iy++) {
@@ -1665,6 +1763,7 @@ export const generateCityLevel = (
                   break;
                 }
               }
+
               if (canPlace) {
                 for (let ix = sWinX - 1; ix <= sWinX + winW; ix++) {
                   for (let iy = sWinY - 1; iy <= sWinY + winH; iy++) f.occupancy[ix][iy] = true;
@@ -1673,25 +1772,93 @@ export const generateCityLevel = (
                 for (let ix = sWinX; ix < sWinX + winW; ix++) {
                   globalColumnOccupied.add(`${f.columns[ix].worldX},${f.columns[ix].worldZ}`);
                 }
-                const firstCol = f.columns[sWinX];
-                const lastCol = f.columns[sWinX + winW - 1];
+
+                const firstCol = f.columns[Math.max(0, sWinX)];
+                const lastCol = f.columns[Math.min(f.width - 1, sWinX + winW - 1)];
                 const midX = (firstCol.worldX + lastCol.worldX + 1) / 2;
                 const midZ = (firstCol.worldZ + lastCol.worldZ + 1) / 2;
                 const worldX = midX + 0.501 * f.normal.dx;
                 const worldZ = midZ + 0.501 * f.normal.dz;
-                const wY = winBase + winH / 2 - height / 2;
+                const worldYWin = winBase + winH / 2 - height / 2;
+
                 assignedWindows.push({
-                  pos: [worldX - cx, wY, worldZ - cz],
+                  pos: [worldX - cx, worldYWin, worldZ - cz],
                   rot: f.rotVec,
                   flowerBox: pickWindowFlowerBox(),
                 });
                 f.hasWindow = true;
                 groundFloorHasWindow = true;
                 groundSlots.push({ f, x, worldPosX: worldX, worldPosZ: worldZ });
-                break;
               }
             }
-            if (groundFloorHasWindow) break;
+          }
+
+          // Force at least one ground-floor window if none were placed
+          if (!groundFloorHasWindow && facades.length > 0) {
+            const floorBase = 0 * floorH;
+            const winW = type === 'factory' ? 4 : 1;
+            const winH = type === 'factory' ? 2 : 1;
+            const winBase = floorBase + PLAYER_HEIGHT - winH;
+            const groundY = Math.floor(winBase);
+
+            for (const f of facades) {
+              if (winBase + winH >= height) break;
+              for (let x = 1; x <= f.width - winW - 1; x++) {
+                const sWinX = x;
+                const sWinY = groundY;
+                let canPlace = true;
+                for (let ix = sWinX - 1; ix <= sWinX + winW; ix++) {
+                  for (let iy = sWinY - 1; iy <= sWinY + winH; iy++) {
+                    if (
+                      ix < 1 ||
+                      ix >= f.width - 1 ||
+                      iy < 1 ||
+                      iy >= f.height - 1 ||
+                      f.occupancy[ix][iy]
+                    ) {
+                      canPlace = false;
+                      break;
+                    }
+                  }
+                  if (!canPlace) break;
+                  // NEW: Global occupancy check
+                  if (
+                    globalColumnOccupied.has(
+                      `${f.columns[Math.max(0, Math.min(ix, f.width - 1))].worldX},${f.columns[Math.max(0, Math.min(ix, f.width - 1))].worldZ}`,
+                    )
+                  ) {
+                    canPlace = false;
+                    break;
+                  }
+                }
+                if (canPlace) {
+                  for (let ix = sWinX - 1; ix <= sWinX + winW; ix++) {
+                    for (let iy = sWinY - 1; iy <= sWinY + winH; iy++) f.occupancy[ix][iy] = true;
+                  }
+                  // NEW: Mark global occupancy
+                  for (let ix = sWinX; ix < sWinX + winW; ix++) {
+                    globalColumnOccupied.add(`${f.columns[ix].worldX},${f.columns[ix].worldZ}`);
+                  }
+                  const firstCol = f.columns[sWinX];
+                  const lastCol = f.columns[sWinX + winW - 1];
+                  const midX = (firstCol.worldX + lastCol.worldX + 1) / 2;
+                  const midZ = (firstCol.worldZ + lastCol.worldZ + 1) / 2;
+                  const worldX = midX + 0.501 * f.normal.dx;
+                  const worldZ = midZ + 0.501 * f.normal.dz;
+                  const wY = winBase + winH / 2 - height / 2;
+                  assignedWindows.push({
+                    pos: [worldX - cx, wY, worldZ - cz],
+                    rot: f.rotVec,
+                    flowerBox: pickWindowFlowerBox(),
+                  });
+                  f.hasWindow = true;
+                  groundFloorHasWindow = true;
+                  groundSlots.push({ f, x, worldPosX: worldX, worldPosZ: worldZ });
+                  break;
+                }
+              }
+              if (groundFloorHasWindow) break;
+            }
           }
         }
 
@@ -1844,7 +2011,7 @@ export const generateCityLevel = (
         // One ladder per building limit is enforced by ladderPlaced flag.
         let ladderPlaced = false;
 
-        if (facades.length > 0 && numFloors > 1) {
+        if (facades.length > 0 && (numFloors > 1 || (type === 'shop' && Math.random() < 0.45))) {
           // Shuffle facades for random selection (Fisher-Yates)
           const shuffledFacades = [...facades];
           for (let i = shuffledFacades.length - 1; i > 0; i--) {
@@ -1921,7 +2088,7 @@ export const generateCityLevel = (
           // Priority 2: Fallback to existing logic for multi-story/factories (ensure strong rooftop parkour access)
           const ladderChance =
             numFloors >= 3 ? 1.0 : numFloors >= 2 || type === 'factory' ? 0.9 : 0.2;
-          if (!ladderPlaced && Math.random() < ladderChance) {
+          if (type !== 'shop' && !ladderPlaced && Math.random() < ladderChance) {
             for (const f of shuffledFacades) {
               if (ladderPlaced) break;
               if (f.hasDoor) continue; // Still respect no ladders on doors
@@ -1990,8 +2157,8 @@ export const generateCityLevel = (
           }
         }
 
-        // PASS 3.5: Protective Striped Awnings on houses and highrises (cushion falls from rooftops)
-        if (type === 'house' || type === 'highrise') {
+        // PASS 3.5: Protective Striped Awnings on houses, shops, and highrises (cushion falls from rooftops)
+        if (type === 'house' || type === 'shop' || type === 'highrise') {
           const AWNING_COLORS: readonly [string, string][] = [
             ['#dc2626', '#fef2f2'],
             ['#2563eb', '#eff6ff'],
@@ -2004,10 +2171,12 @@ export const generateCityLevel = (
             worldZ: number,
             normX: number,
             normZ: number,
+            awWidth = 3.2,
           ) => {
             const tanX = Math.abs(normX) > 0.5 ? 0 : 1;
             const tanZ = Math.abs(normX) > 0.5 ? 1 : 0;
-            for (let t = -1; t <= 1; t++) {
+            const halfSpanTiles = Math.ceil(awWidth / 2);
+            for (let t = -halfSpanTiles; t <= halfSpanTiles; t++) {
               for (let d = 1; d <= 2; d++) {
                 const wx = Math.floor(worldX + tanX * t + normX * d);
                 const wz = Math.floor(worldZ + tanZ * t + normZ * d);
@@ -2021,55 +2190,109 @@ export const generateCityLevel = (
             }
             const awLx = worldX + normX * 1.05 - cx;
             const awLz = worldZ + normZ * 1.05 - cz;
+            const awHalfW = Math.abs(normX) > 0.5 ? 1.05 : awWidth * 0.5;
+            const awHalfD = Math.abs(normX) > 0.5 ? awWidth * 0.5 : 1.05;
             for (const lad of assignedLadders) {
-              if (Math.hypot(awLx - lad.pos[0], awLz - lad.pos[2]) < 3.0) return false;
+              if (Math.hypot(awLx - lad.pos[0], awLz - lad.pos[2]) < awWidth / 2 + 1.4) {
+                return false;
+              }
             }
             for (const ch of attachedChimneys) {
-              if (Math.hypot(awLx - ch.pos[0], awLz - ch.pos[2]) < 3.0) return false;
+              if (Math.hypot(awLx - ch.pos[0], awLz - ch.pos[2]) < awWidth / 2 + 1.4) {
+                return false;
+              }
             }
             for (const existing of assignedAwnings) {
-              if (Math.hypot(awLx - existing.pos[0], awLz - existing.pos[2]) < 4.0) return false;
+              const exRot = Math.abs(Math.sin(existing.rot[1])) > 0.5;
+              const exHalfW = (exRot ? existing.depth : existing.width) * 0.5;
+              const exHalfD = (exRot ? existing.width : existing.depth) * 0.5;
+              const gapX = Math.abs(awLx - existing.pos[0]) - (awHalfW + exHalfW);
+              const gapZ = Math.abs(awLz - existing.pos[2]) - (awHalfD + exHalfD);
+              if (Math.max(gapX, gapZ) < 0.05) return false;
             }
             return true;
           };
 
-          for (const door of assignedDoors) {
-            if (door.type !== 'standard' || Math.random() >= 0.75) continue;
-            const normX = Math.sin(door.rot[1]);
-            const normZ = Math.cos(door.rot[1]);
-            const worldX = cx + door.pos[0];
-            const worldZ = cz + door.pos[2];
-            if (!canPlaceAwningAt(worldX, worldZ, normX, normZ)) continue;
+          if (type === 'shop') {
+            for (const meta of shopFrontsMeta) {
+              const awningRoll = Math.random();
+              if (awningRoll < 0.35) continue;
 
-            const pal = AWNING_COLORS[Math.floor(Math.random() * AWNING_COLORS.length)];
-            assignedAwnings.push({
-              pos: [worldX + normX * 1.05 - cx, 4.75 - height / 2, worldZ + normZ * 1.05 - cz],
-              rot: door.rot,
-              width: 3.2,
-              depth: 2.1,
-              color: pal[0],
-              stripeColor: pal[1],
-            });
-          }
+              const f = meta.facade;
+              const normX = f.normal.dx;
+              const normZ = f.normal.dz;
+              const pushShopAwning = (centerU: number, awW: number, awDepth: number) => {
+                const wx = meta.baseX + meta.tanX * centerU;
+                const wz = meta.baseZ + meta.tanZ * centerU;
+                if (!canPlaceAwningAt(wx, wz, normX, normZ, awW)) return false;
+                assignedAwnings.push({
+                  pos: [wx + normX * 1.05 - cx, 4.75 - height / 2, wz + normZ * 1.05 - cz],
+                  rot: f.rotVec,
+                  width: awW,
+                  depth: awDepth,
+                  color: shopTheme.accent,
+                  stripeColor: shopTheme.stripe,
+                });
+                return true;
+              };
 
-          if (assignedAwnings.length === 0 && height >= 12) {
-            for (const slot of groundSlots) {
-              const normX = slot.f.normal.dx;
-              const normZ = slot.f.normal.dz;
-              const wx = slot.worldPosX ?? slot.f.columns[slot.x].worldX + 0.5;
-              const wz = slot.worldPosZ ?? slot.f.columns[slot.x].worldZ + 0.5;
-              if (!canPlaceAwningAt(wx, wz, normX, normZ)) continue;
+              if (awningRoll < 0.75) {
+                const unifiedW = Number(
+                  Math.min(f.width - 0.2, meta.assemblySpan + 0.3).toFixed(2),
+                );
+                if (!pushShopAwning(meta.assemblyCenterU, unifiedW, 2.1)) {
+                  pushShopAwning(
+                    meta.vitrineCenterU,
+                    Number((meta.vitrineW + 0.15).toFixed(2)),
+                    2.1,
+                  );
+                }
+              } else {
+                pushShopAwning(meta.vitrineCenterU, Number((meta.vitrineW + 0.1).toFixed(2)), 2.1);
+                if (Math.random() < 0.5) {
+                  pushShopAwning(meta.doorCenterU, 2.0, 2.0);
+                }
+              }
+            }
+          } else {
+            for (const door of assignedDoors) {
+              if (door.type !== 'standard' || Math.random() >= 0.75) continue;
+              const normX = Math.sin(door.rot[1]);
+              const normZ = Math.cos(door.rot[1]);
+              const worldX = cx + door.pos[0];
+              const worldZ = cz + door.pos[2];
+              if (!canPlaceAwningAt(worldX, worldZ, normX, normZ)) continue;
 
               const pal = AWNING_COLORS[Math.floor(Math.random() * AWNING_COLORS.length)];
               assignedAwnings.push({
-                pos: [wx + normX * 1.05 - cx, 4.75 - height / 2, wz + normZ * 1.05 - cz],
-                rot: slot.f.rotVec,
+                pos: [worldX + normX * 1.05 - cx, 4.75 - height / 2, worldZ + normZ * 1.05 - cz],
+                rot: door.rot,
                 width: 3.2,
                 depth: 2.1,
                 color: pal[0],
                 stripeColor: pal[1],
               });
-              break;
+            }
+
+            if (assignedAwnings.length === 0 && height >= 12) {
+              for (const slot of groundSlots) {
+                const normX = slot.f.normal.dx;
+                const normZ = slot.f.normal.dz;
+                const wx = slot.worldPosX ?? slot.f.columns[slot.x].worldX + 0.5;
+                const wz = slot.worldPosZ ?? slot.f.columns[slot.x].worldZ + 0.5;
+                if (!canPlaceAwningAt(wx, wz, normX, normZ)) continue;
+
+                const pal = AWNING_COLORS[Math.floor(Math.random() * AWNING_COLORS.length)];
+                assignedAwnings.push({
+                  pos: [wx + normX * 1.05 - cx, 4.75 - height / 2, wz + normZ * 1.05 - cz],
+                  rot: slot.f.rotVec,
+                  width: 3.2,
+                  depth: 2.1,
+                  color: pal[0],
+                  stripeColor: pal[1],
+                });
+                break;
+              }
             }
           }
         }
@@ -2254,6 +2477,7 @@ export const generateCityLevel = (
           windows: assignedWindows,
           attachedChimneys: attachedChimneys,
           doors: assignedDoors,
+          storefronts: assignedStorefronts,
           acs: assignedACs,
           ladders: assignedLadders,
           awnings: assignedAwnings,
@@ -2640,7 +2864,7 @@ export const generateCityLevel = (
     for (let nx = minX; nx <= maxX; nx++) {
       for (let nz = minZ; nz <= maxZ; nz++) {
         const v = tGrid[nx][nz];
-        if (v === 1 || v === 2 || v === 3) return true;
+        if (v === 1 || v === 2 || v === 3 || v === 7) return true;
       }
     }
     return false;
@@ -2662,7 +2886,7 @@ export const generateCityLevel = (
     }
   }
 
-  // 2. Paint concrete sidewalks & yards (3) around factories, highrises, and ruins (where not already street)
+  // 2. Paint concrete sidewalks & yards (3) around factories, highrises, shops, and ruins (where not already street)
   for (let tx = 1; tx < size - 1; tx++) {
     for (let tz = 1; tz < size - 1; tz++) {
       if (tGrid[tx][tz] !== 0) continue;
@@ -2671,7 +2895,7 @@ export const generateCityLevel = (
       for (let dx = -1; dx <= 1 && !nearHard; dx++) {
         for (let dz = -1; dz <= 1; dz++) {
           const v = tGrid[tx + dx]?.[tz + dz];
-          if (v === 2 || v === 3 || v === 5) {
+          if (v === 2 || v === 3 || v === 5 || v === 7) {
             nearHard = true;
             break;
           }
@@ -3352,7 +3576,11 @@ export const generateCityLevel = (
 
     const topY = posY + h / 2;
     const botY = posY - h / 2;
-    const isBuildingHull = obj.type === 'box' || obj.type === 'factory' || obj.type === 'highrise';
+    const isBuildingHull =
+      obj.type === 'box' ||
+      obj.type === 'shop' ||
+      obj.type === 'factory' ||
+      obj.type === 'highrise';
     const collisionTop = topY + (isBuildingHull ? 0.3 : 0);
 
     // Procedural building footprints using multiple collision strips

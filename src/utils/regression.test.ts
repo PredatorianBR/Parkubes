@@ -1528,6 +1528,7 @@ describe('AIController & NavigationGraph - Narrow 2-Square-Wide Corridors', () =
     const { shares, effectiveCoveragePct } = computeNormalizedBiomeShares({
       farm: 40,
       house: 40,
+      shop: 0,
       highrise: 40,
       factory: 40,
       ruins: 40,
@@ -1545,6 +1546,7 @@ describe('AIController & NavigationGraph - Narrow 2-Square-Wide Corridors', () =
     const sparse = computeNormalizedBiomeShares({
       farm: 0,
       house: 30,
+      shop: 0,
       highrise: 0,
       factory: 0,
       ruins: 0,
@@ -1579,6 +1581,7 @@ describe('AIController & NavigationGraph - Narrow 2-Square-Wide Corridors', () =
     // Should contain a rich mix of buildings, farms/wheat, ruins, and flowers
     const buildingTypesPresent =
       (typeCounts.get('box') ? 1 : 0) +
+      (typeCounts.get('shop') ? 1 : 0) +
       (typeCounts.get('highrise') ? 1 : 0) +
       (typeCounts.get('factory') ? 1 : 0);
     expect(buildingTypesPresent).toBeGreaterThanOrEqual(2);
@@ -5179,6 +5182,7 @@ describe('map generation walkable gap clearance (no deceptive narrow traps)', ()
         name: 'heavy-ruins',
         ratios: {
           house: 10,
+          shop: 0,
           factory: 10,
           highrise: 10,
           farm: 10,
@@ -5191,6 +5195,7 @@ describe('map generation walkable gap clearance (no deceptive narrow traps)', ()
         name: 'dense-urban',
         ratios: {
           house: 45,
+          shop: 15,
           factory: 35,
           highrise: 10,
           farm: 0,
@@ -5491,6 +5496,7 @@ describe('small jumpable bushes & ratio controls', () => {
     const { shares, effectiveCoveragePct } = computeNormalizedBiomeShares({
       farm: 40,
       house: 40,
+      shop: 0,
       highrise: 40,
       factory: 40,
       ruins: 40,
@@ -5517,6 +5523,7 @@ describe('small jumpable bushes & ratio controls', () => {
         ratios: {
           farm: 20,
           house: 30,
+          shop: 0,
           highrise: 20,
           factory: 15,
           ruins: 10,
@@ -5543,6 +5550,7 @@ describe('small jumpable bushes & ratio controls', () => {
           ratios: {
             farm: 10,
             house: 20,
+            shop: 0,
             highrise: 10,
             factory: 10,
             ruins: 10,
@@ -6395,8 +6403,9 @@ describe('fun medals, interactive props, cushions, and climbable streetlamps', (
           cameraFollow: true,
           ratios: {
             farm: 18,
-            house: 28,
-            highrise: 18,
+            house: 24,
+            shop: 10,
+            highrise: 16,
             factory: 12,
             ruins: 10,
             bushes: 15,
@@ -6409,7 +6418,7 @@ describe('fun medals, interactive props, cushions, and climbable streetlamps', (
       );
 
       for (const obj of level.objects) {
-        if (obj.type === 'box' || obj.type === 'highrise') {
+        if (obj.type === 'box' || obj.type === 'shop' || obj.type === 'highrise') {
           for (const ch of obj.attachedChimneys ?? []) {
             if (ch.smoke) smokingChimneys++;
           }
@@ -6744,5 +6753,188 @@ describe('fun medals, interactive props, cushions, and climbable streetlamps', (
     expect(() => soundEffects.playCushionBounce({ isFabric: false })).not.toThrow();
     expect(() => soundEffects.playHidePropToggle(true, 'bin')).not.toThrow();
     expect(() => soundEffects.playHidePropToggle(false, 'crate')).not.toThrow();
+  });
+});
+
+describe('single-story commercial shops with storefronts, adjacent doors, and optional awnings', () => {
+  it('includes shop ratio in presets, balanced random maps, and biome normalization', () => {
+    for (const preset of MAP_PRESETS) {
+      expect(preset.ratios.shop).toBeGreaterThanOrEqual(0);
+    }
+    const randomConfig = generateBalancedRandomMapConfig();
+    expect(randomConfig.ratios.shop).toBeGreaterThanOrEqual(4);
+    expect(randomConfig.ratios.shop).toBeLessThanOrEqual(35);
+
+    const { shares, effectiveCoveragePct } = computeNormalizedBiomeShares({
+      farm: 20,
+      house: 20,
+      shop: 20,
+      highrise: 20,
+      factory: 20,
+      ruins: 0,
+      bushes: 0,
+      foliage: 20,
+    });
+    expect(effectiveCoveragePct).toBe(64);
+    expect(shares.shop).toBeCloseTo(20, 4);
+  });
+
+  it('spawns zero shop buildings when ratios.shop = 0', () => {
+    const level = generateCityLevel(
+      new THREE.Vector2(0, 0),
+      {
+        worldSize: 55,
+        playerSpeed: 0.85,
+        staminaDuration: 2.0,
+        cameraZoom: 15,
+        cameraFollow: true,
+        ratios: {
+          farm: 20,
+          house: 30,
+          shop: 0,
+          highrise: 20,
+          factory: 15,
+          ruins: 10,
+          bushes: 5,
+          foliage: 25,
+        },
+        riverWidth: 3,
+        riverFlow: 2,
+      },
+      12,
+    );
+    expect(level.objects.filter((o) => o.type === 'shop').length).toBe(0);
+  });
+
+  it('generates single-story commercial shops with storefronts paired next to doors and optional awnings', () => {
+    let totalShops = 0;
+    let shopsWithAwnings = 0;
+    let shopsWithoutAwnings = 0;
+    let checkedDoorEntry = false;
+
+    for (let run = 0; run < 5; run++) {
+      const level = generateCityLevel(
+        new THREE.Vector2(0, 0),
+        {
+          worldSize: 64,
+          playerSpeed: 0.85,
+          staminaDuration: 2.0,
+          cameraZoom: 15,
+          cameraFollow: true,
+          ratios: {
+            farm: 8,
+            house: 12,
+            shop: 42,
+            highrise: 10,
+            factory: 6,
+            ruins: 6,
+            bushes: 8,
+            foliage: 15,
+          },
+          riverWidth: 2,
+          riverFlow: 2,
+        },
+        200 + run,
+      );
+
+      const shops = level.objects.filter((o) => o.type === 'shop');
+      totalShops += shops.length;
+
+      const doorsIdx = extractBuildingDoors(level.objects);
+
+      for (const shop of shops) {
+        expect(shop.scale[1]).toBeCloseTo(6.0, 5);
+        expect(shop.position[1]).toBeCloseTo(3.0, 5);
+
+        // Verify rooftop collision box top includes +0.3m roof height at 6.3m
+        let sampleX = shop.position[0];
+        let sampleZ = shop.position[2];
+        if (shop.shape?.active && shop.shape.mask) {
+          const startX = shop.position[0] - shop.scale[0] / 2;
+          const startZ = shop.position[2] - shop.scale[2] / 2;
+          let foundCell = false;
+          for (let ix = 0; ix < shop.shape.mask.length && !foundCell; ix++) {
+            for (let iz = 0; iz < shop.shape.mask[ix].length; iz++) {
+              if (shop.shape.mask[ix][iz]) {
+                sampleX = startX + ix + 0.5;
+                sampleZ = startZ + iz + 0.5;
+                foundCell = true;
+                break;
+              }
+            }
+          }
+        }
+        expect(level.collisionGrid.getHighestTopBelow(sampleX, sampleZ, 6.5)).toBeCloseTo(6.3, 3);
+
+        const storefronts = shop.storefronts ?? [];
+        const doors = shop.doors ?? [];
+        expect(storefronts.length).toBeGreaterThanOrEqual(1);
+        expect(doors.length).toBeGreaterThanOrEqual(1);
+        for (const d of doors) {
+          expect(d.type).toBe('shop');
+        }
+
+        // Every storefront must have a shop door directly next to it on the same facade
+        for (const sf of storefronts) {
+          expect(sf.width).toBeGreaterThanOrEqual(2.5);
+          expect(sf.height).toBeGreaterThanOrEqual(3.0);
+
+          const normX = Math.sin(sf.rot[1]);
+          const normZ = Math.cos(sf.rot[1]);
+          const tanX = Math.abs(normX) > 0.5 ? 0 : 1;
+          const tanZ = Math.abs(normX) > 0.5 ? 1 : 0;
+
+          const pairedDoor = doors.find((d) => {
+            if (Math.abs(sf.rot[1] - d.rot[1]) >= 0.01) return false;
+            const normalOffset = Math.abs(
+              (sf.pos[0] - d.pos[0]) * normX + (sf.pos[2] - d.pos[2]) * normZ,
+            );
+            if (normalOffset >= 0.05) return false;
+            const lateralDist = Math.abs(
+              (sf.pos[0] - d.pos[0]) * tanX + (sf.pos[2] - d.pos[2]) * tanZ,
+            );
+            const edgeGap = lateralDist - (sf.width / 2 + 1.0);
+            return edgeGap >= -0.001 && edgeGap < 1.0;
+          });
+          expect(pairedDoor).toBeDefined();
+        }
+
+        const awnings = shop.awnings ?? [];
+        if (awnings.length > 0) {
+          shopsWithAwnings++;
+          for (const aw of awnings) {
+            const awX = shop.position[0] + aw.pos[0];
+            const awY = shop.position[1] + aw.pos[1];
+            const awZ = shop.position[2] + aw.pos[2];
+            expect(awY).toBeGreaterThan(PLAYER_HEIGHT);
+            const cushion = level.collisionGrid.getCushionInfoAt(awX, awZ, awY + 0.3);
+            expect(cushion).toEqual({ cushioned: true, bounceStrength: 1.0 });
+          }
+        } else {
+          shopsWithoutAwnings++;
+        }
+
+        if (!checkedDoorEntry) {
+          const bDoors = doorsIdx.doorsByBuilding.get(shop.id) ?? [];
+          expect(bDoors.length).toBeGreaterThanOrEqual(1);
+          expect(bDoors[0].type).toBe('shop');
+          const hit = findAdjacentDoorForEntry(
+            bDoors[0].outsideX,
+            0,
+            bDoors[0].outsideZ,
+            -bDoors[0].normalX,
+            -bDoors[0].normalZ,
+            doorsIdx.allDoors,
+          );
+          expect(hit?.id).toBe(bDoors[0].id);
+          checkedDoorEntry = true;
+        }
+      }
+    }
+
+    expect(totalShops).toBeGreaterThanOrEqual(4);
+    expect(shopsWithAwnings).toBeGreaterThan(0);
+    expect(shopsWithoutAwnings).toBeGreaterThan(0);
+    expect(checkedDoorEntry).toBe(true);
   });
 });

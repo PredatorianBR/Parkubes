@@ -250,6 +250,7 @@ export const MainMenu: React.FC<MainMenuProps> = React.memo(
         p.riverWidth === gameState.settings.riverWidth &&
         p.ratios.farm === gameState.settings.ratios.farm &&
         p.ratios.house === gameState.settings.ratios.house &&
+        p.ratios.shop === gameState.settings.ratios.shop &&
         p.ratios.highrise === gameState.settings.ratios.highrise &&
         p.ratios.factory === gameState.settings.ratios.factory &&
         p.ratios.ruins === gameState.settings.ratios.ruins &&
