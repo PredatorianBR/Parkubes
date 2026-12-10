@@ -67,8 +67,13 @@ import {
 } from './aiController';
 import {
   BuildingOcclusionEntry,
+  CHARACTER_XRAY_HYSTERESIS_OFF_THRESHOLD,
+  CHARACTER_XRAY_OCCLUSION_THRESHOLD,
+  buildCharacterOcclusionGrid,
   collectStandingBuildingIds,
+  computeCharacterOcclusionFraction,
   computeOccludedBuildingIds,
+  isCharacterMostlyOccluded,
   isPositionOnTopOfBuilding,
 } from './occlusion';
 import { GameMode, GameStatus, LadderState, MatchState, VisualState, VoxelObject } from '../types';
@@ -6936,5 +6941,287 @@ describe('single-story commercial shops with storefronts, adjacent doors, and op
     expect(shopsWithAwnings).toBeGreaterThan(0);
     expect(shopsWithoutAwnings).toBeGreaterThan(0);
     expect(checkedDoorEntry).toBe(true);
+  });
+});
+
+describe('Character X-Ray Outline - Majority Obstruction Only', () => {
+  const isoCamForward = new THREE.Vector3(-1, -1, -1).normalize();
+  const isoCamPos = new THREE.Vector3(100, 100, 100);
+  const orthoCamPos = new THREE.Vector3(100, 100, 100);
+  const worldSize = 60;
+
+  it('keeps X-ray outline disabled in open ground and behind low/skinny street props', () => {
+    const objs: VoxelObject[] = [
+      {
+        id: 'bush-1',
+        position: [2.2, 0.475, 2.2],
+        scale: [1.5, 0.95, 1.5],
+        color: '#15803d',
+        type: 'bush',
+      },
+      {
+        id: 'fence-1',
+        position: [2.2, 0, 12.2],
+        scale: [1, 1.2, 1],
+        color: '#d4a373',
+        type: 'fence',
+        neighbors: { n: false, s: false, e: true, w: false },
+      },
+      {
+        id: 'hydrant-1',
+        position: [12.2, 0.725, 2.2],
+        scale: [0.8, 1.45, 0.8],
+        color: '#dc2626',
+        type: 'hydrant',
+      },
+      {
+        id: 'lamp-1',
+        position: [-10 + 1.5, 0, -10 + 1.5],
+        scale: [0.6, 6.8, 0.6],
+        color: '#1e293b',
+        type: 'streetlamp',
+      },
+    ];
+    const grid = buildCharacterOcclusionGrid(objs, worldSize);
+
+    // Clear open space
+    const openFrac = computeCharacterOcclusionFraction(
+      { x: -18, y: 0, z: -18 },
+      isoCamPos,
+      isoCamForward,
+      true,
+      grid,
+    );
+    expect(openFrac).toBe(0);
+    expect(isCharacterMostlyOccluded(openFrac)).toBe(false);
+
+    // Standing right behind a 0.95m bush
+    const bushFrac = computeCharacterOcclusionFraction(
+      { x: 0.7, y: 0, z: 0.7 },
+      isoCamPos,
+      isoCamForward,
+      true,
+      grid,
+    );
+    expect(bushFrac).toBeLessThanOrEqual(CHARACTER_XRAY_OCCLUSION_THRESHOLD);
+    expect(isCharacterMostlyOccluded(bushFrac)).toBe(false);
+
+    // Standing behind a 1.2m fence
+    const fenceFrac = computeCharacterOcclusionFraction(
+      { x: 0.9, y: 0, z: 10.9 },
+      isoCamPos,
+      isoCamForward,
+      true,
+      grid,
+    );
+    expect(fenceFrac).toBeLessThanOrEqual(CHARACTER_XRAY_OCCLUSION_THRESHOLD);
+    expect(isCharacterMostlyOccluded(fenceFrac)).toBe(false);
+
+    // Standing behind a 1.45m hydrant
+    const hydrantFrac = computeCharacterOcclusionFraction(
+      { x: 10.9, y: 0, z: 0.9 },
+      isoCamPos,
+      isoCamForward,
+      true,
+      grid,
+    );
+    expect(hydrantFrac).toBeLessThanOrEqual(CHARACTER_XRAY_OCCLUSION_THRESHOLD);
+    expect(isCharacterMostlyOccluded(hydrantFrac)).toBe(false);
+
+    // Standing behind a slender streetlamp pole
+    const lampFrac = computeCharacterOcclusionFraction(
+      { x: -10, y: 0, z: -10 },
+      isoCamPos,
+      isoCamForward,
+      true,
+      grid,
+    );
+    expect(lampFrac).toBeLessThanOrEqual(CHARACTER_XRAY_OCCLUSION_THRESHOLD);
+    expect(isCharacterMostlyOccluded(lampFrac)).toBe(false);
+  });
+
+  it('keeps X-ray off when a wall only clips a minor lateral sliver of the character', () => {
+    const objs: VoxelObject[] = [
+      {
+        id: 'ruin-side',
+        position: [2.4, 2.5, 1.39],
+        scale: [1.2, 5.0, 0.78],
+        color: '#78716c',
+        type: 'ruin',
+      },
+    ];
+    const grid = buildCharacterOcclusionGrid(objs, worldSize);
+    const frac = computeCharacterOcclusionFraction(
+      { x: 0.5, y: 0, z: 0.5 },
+      isoCamPos,
+      isoCamForward,
+      true,
+      grid,
+    );
+    expect(frac).toBeGreaterThan(0);
+    expect(frac).toBeLessThanOrEqual(CHARACTER_XRAY_OCCLUSION_THRESHOLD);
+    expect(isCharacterMostlyOccluded(frac)).toBe(false);
+  });
+
+  it('distinguishes low car hood from tall car cabin, tractor cab, and tall ruin pillar', () => {
+    const objs: VoxelObject[] = [
+      {
+        id: 'car-1',
+        position: [0, 2.95 / 2, 0],
+        scale: [5.6, 2.95, 2.85],
+        rotation: 0,
+        color: '#ef4444',
+        type: 'car',
+      },
+      {
+        id: 'tractor-1',
+        position: [-15, 3.45 / 2, 0],
+        scale: [4.5, 3.45, 2.9],
+        rotation: 0,
+        color: '#16a34a',
+        type: 'tractor',
+      },
+      {
+        id: 'ruin-tall',
+        position: [15, 2.5, 15],
+        scale: [3.0, 5.0, 3.0],
+        color: '#78716c',
+        type: 'ruin',
+      },
+    ];
+    const grid = buildCharacterOcclusionGrid(objs, worldSize);
+
+    // Under steep 35° isometric view: standing behind low car hood stays <= 50%
+    const hoodFrac = computeCharacterOcclusionFraction(
+      { x: 0.45, y: 0, z: -2.2 },
+      orthoCamPos,
+      isoCamForward,
+      true,
+      grid,
+    );
+    expect(hoodFrac).toBeLessThanOrEqual(CHARACTER_XRAY_OCCLUSION_THRESHOLD);
+    expect(isCharacterMostlyOccluded(hoodFrac)).toBe(false);
+
+    // Standing behind the taller 3.45m tractor cab -> > 50%
+    const tractorCabFrac = computeCharacterOcclusionFraction(
+      { x: -17.5, y: 0, z: -2.15 },
+      orthoCamPos,
+      isoCamForward,
+      true,
+      grid,
+    );
+    expect(tractorCabFrac).toBeGreaterThan(CHARACTER_XRAY_OCCLUSION_THRESHOLD);
+    expect(isCharacterMostlyOccluded(tractorCabFrac)).toBe(true);
+
+    // Centered behind a tall ruin pillar -> > 50%
+    const ruinFrac = computeCharacterOcclusionFraction(
+      { x: 12.6, y: 0, z: 12.6 },
+      orthoCamPos,
+      isoCamForward,
+      true,
+      grid,
+    );
+    expect(ruinFrac).toBeGreaterThan(CHARACTER_XRAY_OCCLUSION_THRESHOLD);
+    expect(isCharacterMostlyOccluded(ruinFrac)).toBe(true);
+
+    // Under a lower OrbitControls angle: car hood stays <= 50%, car cabin reaches > 50%
+    const lowAngleCamForward = new THREE.Vector3(-1, -0.35, -1).normalize();
+    const lowHoodFrac = computeCharacterOcclusionFraction(
+      { x: 0.45, y: 0, z: -2.2 },
+      orthoCamPos,
+      lowAngleCamForward,
+      true,
+      grid,
+    );
+    expect(lowHoodFrac).toBeLessThanOrEqual(CHARACTER_XRAY_OCCLUSION_THRESHOLD);
+    expect(isCharacterMostlyOccluded(lowHoodFrac)).toBe(false);
+
+    const lowCabinFrac = computeCharacterOcclusionFraction(
+      { x: -2.0, y: 0, z: -2.15 },
+      orthoCamPos,
+      lowAngleCamForward,
+      true,
+      grid,
+    );
+    expect(lowCabinFrac).toBeGreaterThan(CHARACTER_XRAY_OCCLUSION_THRESHOLD);
+    expect(isCharacterMostlyOccluded(lowCabinFrac)).toBe(true);
+  });
+
+  it('ignores buildings that have faded out due to building occlusion', () => {
+    const bldg: VoxelObject = {
+      id: 'house-front',
+      position: [4, 3, 4],
+      scale: [6, 6, 6],
+      color: '#f8fafc',
+      type: 'box',
+    };
+    const grid = buildCharacterOcclusionGrid([bldg], worldSize);
+    const charPos = { x: -0.6, y: 0, z: -0.6 };
+
+    const opaqueFrac = computeCharacterOcclusionFraction(
+      charPos,
+      isoCamPos,
+      isoCamForward,
+      true,
+      grid,
+    );
+    expect(opaqueFrac).toBeGreaterThan(CHARACTER_XRAY_OCCLUSION_THRESHOLD);
+    expect(isCharacterMostlyOccluded(opaqueFrac)).toBe(true);
+
+    const fadedFrac = computeCharacterOcclusionFraction(
+      charPos,
+      isoCamPos,
+      isoCamForward,
+      true,
+      grid,
+      new Set(['house-front']),
+    );
+    expect(fadedFrac).toBe(0);
+    expect(isCharacterMostlyOccluded(fadedFrac)).toBe(false);
+  });
+
+  it('handles tall wheat fields cleanly (off on outer parted edge, on deep inside)', () => {
+    const wheatObjs: VoxelObject[] = [];
+    for (let x = 0; x <= 6; x++) {
+      for (let z = 0; z <= 6; z++) {
+        wheatObjs.push({
+          id: `w-${x}-${z}`,
+          position: [x + 0.5, 2.0, z + 0.5],
+          scale: [1, 4.0, 1],
+          color: '#eab308',
+          type: 'wheat',
+        });
+      }
+    }
+    const grid = buildCharacterOcclusionGrid(wheatObjs, worldSize);
+
+    // Outer camera-facing edge tile: local stalks part around feet, no tall rows in front
+    const edgeFrac = computeCharacterOcclusionFraction(
+      { x: 6.5, y: 0, z: 6.5 },
+      isoCamPos,
+      isoCamForward,
+      true,
+      grid,
+    );
+    expect(edgeFrac).toBeLessThanOrEqual(CHARACTER_XRAY_OCCLUSION_THRESHOLD);
+    expect(isCharacterMostlyOccluded(edgeFrac)).toBe(false);
+
+    // Deep inside wheat patch behind multiple foreground wheat rows
+    const deepFrac = computeCharacterOcclusionFraction(
+      { x: 1.5, y: 0, z: 1.5 },
+      isoCamPos,
+      isoCamForward,
+      true,
+      grid,
+    );
+    expect(deepFrac).toBeGreaterThan(CHARACTER_XRAY_OCCLUSION_THRESHOLD);
+    expect(isCharacterMostlyOccluded(deepFrac)).toBe(true);
+  });
+
+  it('applies hysteresis deadband so outline never flickers around 50%', () => {
+    expect(isCharacterMostlyOccluded(CHARACTER_XRAY_OCCLUSION_THRESHOLD, false)).toBe(false);
+    expect(isCharacterMostlyOccluded(0.55, false)).toBe(true);
+    expect(isCharacterMostlyOccluded(0.47, true)).toBe(true);
+    expect(isCharacterMostlyOccluded(CHARACTER_XRAY_HYSTERESIS_OFF_THRESHOLD, true)).toBe(false);
   });
 });

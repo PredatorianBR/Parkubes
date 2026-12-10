@@ -87,8 +87,11 @@ import {
 } from '../utils/matchResult';
 import {
   BuildingOcclusionEntry,
+  buildCharacterOcclusionGrid,
   collectStandingBuildingIds,
+  computeCharacterOcclusionFraction,
   computeOccludedBuildingIds,
+  isCharacterMostlyOccluded,
 } from '../utils/occlusion';
 import { VoxelGround } from './environment/VoxelGround';
 import { VoxelWater } from './environment/VoxelWater';
@@ -196,6 +199,7 @@ const scratchOccToPlayer = new THREE.Vector3();
 const scratchOccPerp = new THREE.Vector3();
 const scratchOccVelProj = new THREE.Vector3();
 const scratchOccTargets = Array.from({ length: 24 }, () => new THREE.Vector3());
+const scratchXRayCamFwd = new THREE.Vector3();
 const STREET_VISION_DIRS: readonly [number, number][] = [
   [1, 0],
   [-1, 0],
@@ -730,6 +734,8 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
     const wasClimbingPoleRef = useRef(false);
     const aiPerceivedPosScratchRef = useRef(new THREE.Vector3());
     const activeLadderPosRef = useRef<{ x: number; z: number } | null>(null);
+    const playerXRayActiveRef = useRef(false);
+    const aiXRayActiveRef = useRef(false);
 
     const buildingDoorsIndex = useMemo(() => {
       if (!mapData) {
@@ -820,6 +826,8 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         activeCarAlarmsRef.current.clear();
         carAlarmCooldownRef.current.clear();
         soundEffects.stopCarAlarms();
+        playerXRayActiveRef.current = false;
+        aiXRayActiveRef.current = false;
         wasClimbingPoleRef.current = false;
         if (clearHomeownerAnger) {
           homeownerStateByBuildingRef.current.clear();
@@ -915,11 +923,10 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       const entries: BuildingOcclusionEntry[] = [];
       for (const obj of mapData.objects) {
         if (
-          obj.type === 'ruin' ||
-          obj.type === 'bush' ||
-          obj.type === 'fence' ||
-          obj.type === 'wheat' ||
-          obj.type === 'foliage'
+          obj.type !== 'box' &&
+          obj.type !== 'shop' &&
+          obj.type !== 'factory' &&
+          obj.type !== 'highrise'
         ) {
           continue;
         }
@@ -975,6 +982,66 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       }
       return entries;
     }, [mapData]);
+
+    const characterOcclusionGrid = useMemo(
+      () => (mapData ? buildCharacterOcclusionGrid(mapData.objects, settings.worldSize) : null),
+      [mapData, settings.worldSize],
+    );
+
+    const updateCharacterXRay = React.useCallback(
+      (
+        px: number,
+        py: number,
+        pz: number,
+        playerHeightScale: number,
+        ax: number,
+        ay: number,
+        az: number,
+        aiHeightScale: number,
+      ) => {
+        if (!characterOcclusionGrid) {
+          playerXRayActiveRef.current = false;
+          aiXRayActiveRef.current = false;
+          return;
+        }
+        camera.getWorldDirection(scratchXRayCamFwd);
+        const isOrtho = camera instanceof THREE.OrthographicCamera;
+
+        if (characterGroup.current && !characterGroup.current.visible) {
+          playerXRayActiveRef.current = false;
+        } else {
+          const playerFrac = computeCharacterOcclusionFraction(
+            { x: px, y: py, z: pz },
+            camera.position,
+            scratchXRayCamFwd,
+            isOrtho,
+            characterOcclusionGrid,
+            occludedBuildingIdsRef.current,
+            { characterHeightScale: playerHeightScale },
+          );
+          playerXRayActiveRef.current = isCharacterMostlyOccluded(
+            playerFrac,
+            playerXRayActiveRef.current,
+          );
+        }
+
+        if (!alwaysShowAI || (aiCharacterGroup.current && !aiCharacterGroup.current.visible)) {
+          aiXRayActiveRef.current = false;
+        } else {
+          const aiFrac = computeCharacterOcclusionFraction(
+            { x: ax, y: ay, z: az },
+            camera.position,
+            scratchXRayCamFwd,
+            isOrtho,
+            characterOcclusionGrid,
+            occludedBuildingIdsRef.current,
+            { characterHeightScale: aiHeightScale },
+          );
+          aiXRayActiveRef.current = isCharacterMostlyOccluded(aiFrac, aiXRayActiveRef.current);
+        }
+      },
+      [alwaysShowAI, camera, characterOcclusionGrid],
+    );
 
     const computeOverviewZoom = React.useCallback(
       (targetWidth: number, targetHeight: number): number | null => {
@@ -1446,6 +1513,8 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
 
       // On the main menu (IDLE), glide the overview camera centered between title and bottom dock
       if (status === GameStatus.IDLE) {
+        playerXRayActiveRef.current = false;
+        aiXRayActiveRef.current = false;
         if (occludedBuildingIdsRef.current.size > 0) {
           occludedBuildingIdsRef.current.clear();
         }
@@ -1951,6 +2020,16 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
               }
             }
           }
+          updateCharacterXRay(
+            playerPos.current.x,
+            playerPos.current.y,
+            playerPos.current.z,
+            1.0,
+            aiPos.current.x,
+            aiPos.current.y,
+            aiPos.current.z,
+            1.0,
+          );
         }
 
         // Hold briefly on the final touch frame to showcase celebration & crying before round-over screen
@@ -2340,6 +2419,9 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
               }
             }
           }
+          updateCharacterXRay(px, py, pz, 1.0, ax, ay, az, 1.0);
+          if (f1.playerInside) playerXRayActiveRef.current = false;
+          if (f1.aiInside) aiXRayActiveRef.current = false;
         }
         return;
       }
@@ -4647,6 +4729,17 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         occludedSet,
         standingSet,
       );
+
+      updateCharacterXRay(
+        playerPos.current.x,
+        playerPos.current.y,
+        playerPos.current.z,
+        isRolling.current ? 0.65 : 1.0,
+        aiPos.current.x,
+        aiPos.current.y,
+        aiPos.current.z,
+        aiRollTimer.current > 0 ? 0.65 : 1.0,
+      );
     });
 
     // Memoize Map Rendering (decoupled from status/debugMode so pause & round transitions don't reconcile the city)
@@ -4858,6 +4951,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
             staminaRef={stamina}
             lookAtPosRef={playerLookAtTarget}
             color="#3b82f6"
+            xrayActiveRef={playerXRayActiveRef}
             showOverlays={
               status === GameStatus.PLAYING || status === GameStatus.PAUSED || isFullReplayUI
             }
@@ -4909,6 +5003,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
               lookAtPosRef={aiLookAtTarget}
               color="#ef4444"
               showXRay={alwaysShowAI}
+              xrayActiveRef={aiXRayActiveRef}
               showOverlays={
                 status === GameStatus.PLAYING || status === GameStatus.PAUSED || isFullReplayUI
               }

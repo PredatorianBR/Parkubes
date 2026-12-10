@@ -44,6 +44,7 @@ interface CharacterProps {
   visible?: boolean; // Control character visibility (e.g. AI hidden when out of sight)
   showOverlays?: boolean; // Hide floating HTML overlays (emoji, stun, stamina) on menus/end screens
   showXRay?: boolean; // Whether to render through-wall x-ray silhouette
+  xrayActiveRef?: React.MutableRefObject<boolean>; // Live gate so silhouette renders only when mostly obstructed
 }
 
 export const MatchTimerOverlay: React.FC = () => {
@@ -91,7 +92,9 @@ export const Character: React.FC<CharacterProps> = React.memo(
     visible = true,
     showOverlays = true,
     showXRay = true,
+    xrayActiveRef,
   }) => {
+    const initialXRayVisible = xrayActiveRef ? xrayActiveRef.current : true;
     const stunIndicatorRef = useRef<HTMLDivElement>(null!);
     const overlayWrapperRef = useRef<HTMLDivElement>(null!);
     const headColorObj = useMemo(() => new THREE.Color(color), [color]);
@@ -1323,7 +1326,8 @@ export const Character: React.FC<CharacterProps> = React.memo(
         }
 
         const isCharacterVisible = groupRef.current ? groupRef.current.visible !== false : visible;
-        const showXRayMeshes = !isEnteringChimney && !isInHideProp;
+        const xrayAllowed = xrayActiveRef ? xrayActiveRef.current : true;
+        const showXRayMeshes = !isEnteringChimney && !isInHideProp && xrayAllowed;
         if (xrayHeadRef.current && xrayHeadRef.current.visible !== showXRayMeshes) {
           xrayHeadRef.current.visible = showXRayMeshes;
         }
@@ -1446,7 +1450,7 @@ export const Character: React.FC<CharacterProps> = React.memo(
 
               {/* X-Ray Silhouette */}
               {showXRay && (
-                <mesh ref={xrayHeadRef} renderOrder={1}>
+                <mesh ref={xrayHeadRef} visible={initialXRayVisible} renderOrder={1}>
                   <boxGeometry args={[1.4, 1.6, 1.4]} />
                   <meshBasicMaterial
                     color="#00e5ff"
@@ -1494,7 +1498,7 @@ export const Character: React.FC<CharacterProps> = React.memo(
 
               {/* X-Ray Silhouette */}
               {showXRay && (
-                <mesh ref={xrayBodyRef} renderOrder={1}>
+                <mesh ref={xrayBodyRef} visible={initialXRayVisible} renderOrder={1}>
                   <boxGeometry args={[1.4, 2.4, 1.4]} />
                   <meshBasicMaterial
                     color="#00e5ff"
@@ -1537,6 +1541,7 @@ export const Character: React.FC<CharacterProps> = React.memo(
                 {showXRay && (
                   <mesh
                     ref={xrayRightEyeRef}
+                    visible={initialXRayVisible}
                     renderOrder={1.1}
                     castShadow={false}
                     receiveShadow={false}
@@ -1582,6 +1587,7 @@ export const Character: React.FC<CharacterProps> = React.memo(
                 {showXRay && (
                   <mesh
                     ref={xrayLeftEyeRef}
+                    visible={initialXRayVisible}
                     renderOrder={1.1}
                     castShadow={false}
                     receiveShadow={false}
