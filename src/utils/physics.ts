@@ -249,20 +249,48 @@ export class SpatialHashGrid {
     return bestGround;
   }
 
-  /** Zero-allocation lookup for the lowest box bottom at (x, z) with bottom > minBottomY */
-  getLowestBottomAbove(x: number, z: number, minBottomY: number): number {
-    const cx = Math.floor((x + this.worldHalf) / CELL_SIZE);
-    const cz = Math.floor((z + this.worldHalf) / CELL_SIZE);
-    const list = this.cells.get(this.key(cx, cz));
-    if (!list) return Infinity;
-
+  /** Zero-allocation lookup for the lowest box bottom at (x, z) (or within cylinder radius) with bottom > minBottomY */
+  getLowestBottomAbove(x: number, z: number, minBottomY: number, radius: number = 0): number {
     const boxes = this.boxes;
     let ceiling = Infinity;
-    for (let i = 0; i < list.length; i++) {
-      const box = boxes[list[i]];
-      if (x < box.minX || x > box.maxX || z < box.minZ || z > box.maxZ) continue;
-      if (box.minY > minBottomY && box.minY < ceiling) {
-        ceiling = box.minY;
+
+    if (radius <= 0) {
+      const cx = Math.floor((x + this.worldHalf) / CELL_SIZE);
+      const cz = Math.floor((z + this.worldHalf) / CELL_SIZE);
+      const list = this.cells.get(this.key(cx, cz));
+      if (!list) return Infinity;
+
+      for (let i = 0; i < list.length; i++) {
+        const box = boxes[list[i]];
+        if (x < box.minX || x > box.maxX || z < box.minZ || z > box.maxZ) continue;
+        if (box.minY > minBottomY && box.minY < ceiling) {
+          ceiling = box.minY;
+        }
+      }
+      return ceiling;
+    }
+
+    const x0 = Math.floor((x - radius + this.worldHalf) / CELL_SIZE);
+    const x1 = Math.floor((x + radius + this.worldHalf) / CELL_SIZE);
+    const z0 = Math.floor((z - radius + this.worldHalf) / CELL_SIZE);
+    const z1 = Math.floor((z + radius + this.worldHalf) / CELL_SIZE);
+    const radSq = radius * radius;
+
+    for (let cx = x0; cx <= x1; cx++) {
+      for (let cz = z0; cz <= z1; cz++) {
+        const list = this.cells.get(this.key(cx, cz));
+        if (!list) continue;
+        for (let i = 0; i < list.length; i++) {
+          const box = boxes[list[i]];
+          if (box.minY <= minBottomY || box.minY >= ceiling) continue;
+          const closeX = Math.max(box.minX, Math.min(x, box.maxX));
+          const closeZ = Math.max(box.minZ, Math.min(z, box.maxZ));
+          const dx = x - closeX;
+          const dz = z - closeZ;
+          if (dx * dx + dz * dz < radSq) {
+            ceiling = box.minY;
+          }
+        }
       }
     }
     return ceiling;
@@ -605,19 +633,22 @@ export const getCeilingHeight = (
   collisionGrid: SpatialHashGrid,
   bridgeGrid: number[][],
   worldSize: number,
+  radius: number = 0,
 ) => {
   const halfSize = Math.floor(worldSize / 2);
   const ix = worldToIndex(x, halfSize, worldSize);
   const iz = worldToIndex(z, halfSize, worldSize);
   const bridgeH = bridgeGrid[ix]?.[iz] || 0;
 
-  // If under a bridge, that's a ceiling
-  if (bridgeH > 0 && bridgeH > currentY) {
-    return bridgeH;
+  // Zero-allocation query for lowest box bottom above player's feet
+  let ceiling = collisionGrid.getLowestBottomAbove(x, z, currentY, radius);
+
+  // If under a bridge, combine with the lowest ceiling
+  if (bridgeH > 0 && bridgeH > currentY && bridgeH < ceiling) {
+    ceiling = bridgeH;
   }
 
-  // Zero-allocation query for lowest box bottom above player's feet
-  return collisionGrid.getLowestBottomAbove(x, z, currentY);
+  return ceiling;
 };
 
 /**
@@ -920,12 +951,16 @@ const canClimbFrontalWall = (
   isNearLadderArea: boolean,
   cGrid: SpatialHashGrid,
   world: PhysicsInput['world'],
+  currentCeilingH: number = Infinity,
 ): boolean => {
   if (isWaterExit || isNearLadderArea) return false;
   const wallTopHeightRaw = cGrid.getFrontalWallTop(targetX, targetZ, posY, radius, isXAxis);
   if (wallTopHeightRaw === -Infinity) return false;
   const wallTopHeight = Math.max(0, wallTopHeightRaw);
   if (wallTopHeight <= posY + CLIMB_THRESHOLD || wallTopHeight > posY + PLAYER_HEIGHT + 2.5) {
+    return false;
+  }
+  if (currentCeilingH < wallTopHeight - 0.7 + PLAYER_HEIGHT) {
     return false;
   }
   const ceilingAtLedge = getCeilingHeight(
@@ -935,6 +970,7 @@ const canClimbFrontalWall = (
     cGrid,
     world.bGrid,
     world.size,
+    radius,
   );
   return ceilingAtLedge === Infinity || ceilingAtLedge - wallTopHeight >= PLAYER_HEIGHT;
 };
@@ -1059,8 +1095,24 @@ export const updateEntityPhysics = (
     }
 
     if (next.pos.y > groundH) {
+      const prevStunY = next.pos.y;
       next.vel.y -= GRAVITY * dt;
       next.pos.y += next.vel.y * dt;
+      if (next.vel.y > 0) {
+        const stunCeilingH = getCeilingHeight(
+          next.pos.x,
+          next.pos.z,
+          prevStunY,
+          cGrid,
+          world.bGrid,
+          world.size,
+          radius,
+        );
+        if (next.pos.y + PLAYER_HEIGHT > stunCeilingH) {
+          next.pos.y = Math.max(prevStunY, stunCeilingH - PLAYER_HEIGHT - 0.01);
+          next.vel.y = 0;
+        }
+      }
       resolveWallCollisions(next.pos, next.vel, world);
     } else {
       next.pos.y = groundH;
@@ -1086,6 +1138,7 @@ export const updateEntityPhysics = (
     cGrid,
     world.bGrid,
     world.size,
+    radius,
   );
 
   if (!next.isGrounded) {
@@ -1191,7 +1244,18 @@ export const updateEntityPhysics = (
           tx <= maxProbeBound &&
           next.pos.z >= minProbeBound &&
           next.pos.z <= maxProbeBound &&
-          canClimbFrontalWall(tx, next.pos.z, next.pos.y, radius, true, false, false, cGrid, world)
+          canClimbFrontalWall(
+            tx,
+            next.pos.z,
+            next.pos.y,
+            radius,
+            true,
+            false,
+            false,
+            cGrid,
+            world,
+            ceilingH,
+          )
         ) {
           suppressJumpForWallClimb = true;
         }
@@ -1203,7 +1267,18 @@ export const updateEntityPhysics = (
           next.pos.x <= maxProbeBound &&
           tz >= minProbeBound &&
           tz <= maxProbeBound &&
-          canClimbFrontalWall(next.pos.x, tz, next.pos.y, radius, false, false, false, cGrid, world)
+          canClimbFrontalWall(
+            next.pos.x,
+            tz,
+            next.pos.y,
+            radius,
+            false,
+            false,
+            false,
+            cGrid,
+            world,
+            ceilingH,
+          )
         ) {
           suppressJumpForWallClimb = true;
         }
@@ -1222,7 +1297,7 @@ export const updateEntityPhysics = (
     !suppressJumpForWallClimb &&
     !isInWater
   ) {
-    if (next.pos.y + PLAYER_HEIGHT + 0.5 < ceilingH) {
+    if (next.pos.y + PLAYER_HEIGHT + 0.1 < ceilingH) {
       if (next.stamina >= STAMINA_JUMP_COST) {
         const jumpForce = JUMP_FORCE;
 
@@ -1569,6 +1644,7 @@ export const updateEntityPhysics = (
           isNearLadderArea,
           cGrid,
           world,
+          ceilingH,
         );
 
       if (climbingLedge) {
@@ -1598,6 +1674,7 @@ export const updateEntityPhysics = (
         cGrid,
         world.bGrid,
         world.size,
+        radius,
       );
       const hasHeadroom =
         ceilingAtTarget === Infinity ||
@@ -1667,7 +1744,26 @@ export const updateEntityPhysics = (
     }
   }
 
+  const prevPosY = next.pos.y;
   next.pos.y += next.vel.y * dt;
+
+  // Enforce ceiling collision AFTER horizontal movement & vertical integration (before landing/wall-push).
+  // Query from prevPosY so high upward velocity or large dt can never tunnel past thin overhangs like awnings.
+  if (!matchedLadderIsPole && next.vel.y > 0) {
+    const postMoveCeilingH = getCeilingHeight(
+      next.pos.x,
+      next.pos.z,
+      prevPosY,
+      cGrid,
+      world.bGrid,
+      world.size,
+      radius,
+    );
+    if (next.pos.y + PLAYER_HEIGHT > postMoveCeilingH) {
+      next.pos.y = Math.max(prevPosY, postMoveCeilingH - PLAYER_HEIGHT - 0.01);
+      next.vel.y = 0;
+    }
+  }
 
   // 6. Landing / Grounding
   let groundH = getTerrainHeight(

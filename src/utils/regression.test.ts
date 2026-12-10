@@ -14,6 +14,7 @@ import {
   SpatialHashGrid,
   WATER_DEPTH_LEVEL,
   WATER_SURFACE_Y,
+  getCeilingHeight,
   hasEffectiveHorizontalMovement,
   hasEffectiveSprintProgress,
 } from './physics';
@@ -7923,5 +7924,346 @@ describe('Hide Prop Crouching & Enter/Exit Animation', () => {
     expect(landed.y).toBeCloseTo(0, 4);
     expect(landed.crouch).toBe(0);
     expect(landed.tiltX).toBeCloseTo(0, 4);
+  });
+});
+
+describe('Awning Ceiling Collision - Jumping Under Awnings', () => {
+  const worldSize = 40;
+  const camera = new THREE.PerspectiveCamera();
+
+  const makeAwningTestRefs = (x: number, y: number, z: number) => ({
+    pos: new THREE.Vector3(x, y, z),
+    vel: new THREE.Vector3(0, 0, 0),
+    isGrounded: { current: y === 0 },
+    isCharging: { current: false },
+    landingAnimTimer: { current: 0 },
+    jumpDelayTimer: { current: 0 },
+    airTimeHighPoint: { current: y },
+    stamina: { current: STAMINA_MAX },
+    stunTimer: { current: 0 },
+    keys: { current: {} },
+    lastDir: { current: new THREE.Vector2(0, 0) },
+    jumpPressedPrev: { current: false },
+    rollTimer: { current: 0 },
+    jumpBufferTimer: { current: 0 },
+    isRolling: { current: false },
+    stumbleTimer: { current: 0 },
+    stumbleVelocity: { current: new THREE.Vector3(0, 0, 0) },
+    lastFallDist: { current: 0 },
+    ladderState: {
+      current: {
+        isClimbing: false,
+        isLadderSliding: false,
+        isLadderHanging: false,
+        isLadderMounting: false,
+        ladderMountTimer: 0,
+        isWallClimbing: false,
+        wallClimbProgress: 0,
+        wallClimbDir: new THREE.Vector2(0, 0),
+      } as LadderState,
+    },
+  });
+
+  const stepPhysics = (
+    refs: ReturnType<typeof makeAwningTestRefs>,
+    grid: SpatialHashGrid,
+    bGrid: number[][],
+    wGrid: number[][],
+    dt: number,
+    aiInput: {
+      moveDir: THREE.Vector3;
+      jump: boolean;
+      run: boolean;
+      climb?: boolean;
+    },
+  ) =>
+    updatePlayerPhysics(
+      dt,
+      refs.pos,
+      refs.vel,
+      refs.isGrounded,
+      refs.isCharging,
+      refs.landingAnimTimer,
+      refs.jumpDelayTimer,
+      refs.airTimeHighPoint,
+      refs.stamina,
+      refs.stunTimer,
+      false,
+      refs.keys,
+      refs.lastDir,
+      refs.jumpPressedPrev,
+      1.0,
+      grid,
+      bGrid,
+      wGrid,
+      worldSize,
+      true,
+      refs.rollTimer,
+      refs.jumpBufferTimer,
+      refs.isRolling,
+      refs.stumbleTimer,
+      refs.stumbleVelocity,
+      camera,
+      refs.lastFallDist,
+      -1,
+      0,
+      [],
+      aiInput,
+      refs.ladderState,
+    );
+
+  it('blocks upward jump cleanly under a standard awning without clipping or sideways push-out', () => {
+    const grid = new SpatialHashGrid(worldSize);
+    const awningMinY = 4.45;
+    grid.insert({
+      minX: -1.6,
+      minY: awningMinY,
+      minZ: -1.05,
+      maxX: 1.6,
+      maxY: 5.18,
+      maxZ: 1.05,
+      cushionFall: true,
+      bounceStrength: 1.0,
+    });
+    const bGrid = createEmptyGrid(worldSize);
+    const wGrid = createEmptyGrid(worldSize);
+    const refs = makeAwningTestRefs(0, 0, 0);
+
+    let maxHeadY = 0;
+    let sawUpwardLaunch = false;
+    let bonked = false;
+
+    for (let f = 0; f < 60; f++) {
+      stepPhysics(refs, grid, bGrid, wGrid, 1 / 60, {
+        moveDir: new THREE.Vector3(0, 0, 0),
+        jump: f === 0,
+        run: false,
+      });
+      if (f === 0) {
+        expect(refs.isGrounded.current).toBe(false);
+        sawUpwardLaunch = refs.pos.y > 0;
+      }
+      const headY = refs.pos.y + PLAYER_HEIGHT;
+      maxHeadY = Math.max(maxHeadY, headY);
+      expect(headY).toBeLessThanOrEqual(awningMinY);
+      expect(Math.abs(refs.pos.x)).toBeLessThan(0.01);
+      expect(Math.abs(refs.pos.z)).toBeLessThan(0.01);
+      if (f > 0 && headY >= awningMinY - 0.05 && refs.vel.y <= 0) {
+        bonked = true;
+      }
+    }
+
+    expect(sawUpwardLaunch).toBe(true);
+    expect(bonked).toBe(true);
+    expect(maxHeadY).toBeLessThanOrEqual(awningMinY);
+    expect(refs.pos.y).toBe(0);
+    expect(refs.isGrounded.current).toBe(true);
+  });
+
+  it('enforces ceiling collision at awning edges within PLAYER_RADIUS and on taller industrial awnings', () => {
+    const grid = new SpatialHashGrid(worldSize);
+    const awningMinY = 4.45;
+    grid.insert({
+      minX: -1.6,
+      minY: awningMinY,
+      minZ: -1.05,
+      maxX: 1.6,
+      maxY: 5.18,
+      maxZ: 1.05,
+      cushionFall: true,
+      bounceStrength: 1.0,
+    });
+    const bGrid = createEmptyGrid(worldSize);
+    const wGrid = createEmptyGrid(worldSize);
+
+    // Character center 0.35m outside the front edge (1.05 + 0.35 = 1.40), still overlapping via PLAYER_RADIUS (0.8)
+    expect(getCeilingHeight(0, 1.4, 0, grid, bGrid, worldSize, PLAYER_RADIUS)).toBeCloseTo(
+      awningMinY,
+      5,
+    );
+
+    const edgeRefs = makeAwningTestRefs(0, 0, 1.4);
+    for (let f = 0; f < 45; f++) {
+      stepPhysics(edgeRefs, grid, bGrid, wGrid, 1 / 60, {
+        moveDir: new THREE.Vector3(0, 0, 0),
+        jump: f < 20,
+        run: false,
+      });
+      expect(edgeRefs.pos.y + PLAYER_HEIGHT).toBeLessThanOrEqual(awningMinY);
+    }
+
+    // Taller industrial awning above a 6.0m door (underside ~6.05m): full jump arc (~6.7m head) must stop below 6.05m
+    const tallGrid = new SpatialHashGrid(worldSize);
+    const tallMinY = 6.05;
+    tallGrid.insert({
+      minX: -2.4,
+      minY: tallMinY,
+      minZ: -1.05,
+      maxX: 2.4,
+      maxY: 6.78,
+      maxZ: 1.05,
+      cushionFall: true,
+      bounceStrength: 1.0,
+    });
+    const tallRefs = makeAwningTestRefs(0, 0, 0);
+    let maxTallHead = 0;
+    for (let f = 0; f < 60; f++) {
+      stepPhysics(tallRefs, tallGrid, bGrid, wGrid, 1 / 60, {
+        moveDir: new THREE.Vector3(0, 0, 0),
+        jump: f < 25,
+        run: false,
+      });
+      const headY = tallRefs.pos.y + PLAYER_HEIGHT;
+      maxTallHead = Math.max(maxTallHead, headY);
+      expect(headY).toBeLessThanOrEqual(tallMinY);
+      expect(Math.abs(tallRefs.pos.x)).toBeLessThan(0.01);
+      expect(Math.abs(tallRefs.pos.z)).toBeLessThan(0.01);
+    }
+    expect(maxTallHead).toBeGreaterThan(5.9);
+    expect(maxTallHead).toBeLessThanOrEqual(tallMinY);
+  });
+
+  it('prevents tunneling on large frame deltas, prevents climbing walls through awnings, and keeps walking/bouncing intact', () => {
+    const grid = new SpatialHashGrid(worldSize);
+    const awningMinY = 4.45;
+    // Building wall along -Z, awning protruding over Z in [0, 2.1]
+    grid.insert({
+      minX: -4,
+      minY: 0,
+      minZ: -4,
+      maxX: 4,
+      maxY: 6.3,
+      maxZ: 0,
+    });
+    grid.insert({
+      minX: -1.6,
+      minY: awningMinY,
+      minZ: 0,
+      maxX: 1.6,
+      maxY: 5.18,
+      maxZ: 2.1,
+      cushionFall: true,
+      bounceStrength: 1.0,
+    });
+    const bGrid = createEmptyGrid(worldSize);
+    const wGrid = createEmptyGrid(worldSize);
+
+    // 1. Large lag-spike dt jump must never tunnel above awningMinY
+    const lagRefs = makeAwningTestRefs(0, 0, 1.05);
+    stepPhysics(lagRefs, grid, bGrid, wGrid, 0.2, {
+      moveDir: new THREE.Vector3(0, 0, 0),
+      jump: true,
+      run: false,
+    });
+    expect(lagRefs.pos.y + PLAYER_HEIGHT).toBeLessThanOrEqual(awningMinY);
+
+    // 2. Pressing jump/climb toward the building wall under an awning cannot wall-climb through the awning
+    const climbRefs = makeAwningTestRefs(0, 0.85, 1.05);
+    climbRefs.pos.z = 0.85;
+    climbRefs.pos.y = 0;
+    for (let f = 0; f < 45; f++) {
+      stepPhysics(climbRefs, grid, bGrid, wGrid, 1 / 60, {
+        moveDir: new THREE.Vector3(0, 0, -1),
+        jump: true,
+        run: false,
+        climb: true,
+      });
+      expect(climbRefs.pos.y + PLAYER_HEIGHT).toBeLessThanOrEqual(awningMinY);
+      expect(climbRefs.ladderState.current.isWallClimbing).toBe(false);
+    }
+
+    // 3. Walking smoothly under the awning passes unobstructed at y = 0
+    const walkRefs = makeAwningTestRefs(-3.0, 0, 1.1);
+    for (let f = 0; f < 50; f++) {
+      stepPhysics(walkRefs, grid, bGrid, wGrid, 1 / 60, {
+        moveDir: new THREE.Vector3(1, 0, 0),
+        jump: false,
+        run: false,
+      });
+    }
+    expect(walkRefs.pos.x).toBeGreaterThan(2.0);
+    expect(walkRefs.pos.y).toBe(0);
+
+    // 4. Generated city map awnings align minY with AWNING_VALANCE_DROP and block upward jumps cleanly
+    const level = generateCityLevel(
+      new THREE.Vector2(0, 0),
+      {
+        worldSize: 80,
+        playerSpeed: 0.85,
+        staminaDuration: 2.0,
+        cameraZoom: 15,
+        cameraFollow: true,
+        riverWidth: 0,
+        riverFlow: 0,
+        ratios: {
+          farm: 0,
+          house: 35,
+          shop: 35,
+          highrise: 30,
+          factory: 0,
+          ruins: 0,
+          bushes: 0,
+          foliage: 0,
+        },
+      },
+      42,
+    );
+    const awningHost = level.objects.find((o) => (o.awnings?.length ?? 0) > 0);
+    expect(awningHost).toBeDefined();
+    const aw = awningHost!.awnings![0];
+    const awWorldX = awningHost!.position[0] + aw.pos[0];
+    const awWorldY = awningHost!.position[1] + aw.pos[1];
+    const awWorldZ = awningHost!.position[2] + aw.pos[2];
+    const expectedMinY = awWorldY - AWNING_VALANCE_DROP;
+    const boxes = level.collisionGrid.query(awWorldX, awWorldZ, 0.2);
+    const awBox = boxes.find((b) => b.cushionFall && Math.abs(b.maxY - (awWorldY + 0.3)) < 1e-4);
+    expect(awBox).toBeDefined();
+    expect(awBox!.minY).toBeCloseTo(expectedMinY, 4);
+
+    // Jump right underneath that real awning (offset slightly outward along awning front normal to be clear of the wall)
+    const rotY = aw.rot[1];
+    const testX = awWorldX + Math.sin(rotY) * 0.25;
+    const testZ = awWorldZ + Math.cos(rotY) * 0.25;
+    const genGridRadius = level.worldSize;
+    const genRefs = {
+      ...makeAwningTestRefs(testX, 0, testZ),
+    };
+    for (let f = 0; f < 50; f++) {
+      updatePlayerPhysics(
+        1 / 60,
+        genRefs.pos,
+        genRefs.vel,
+        genRefs.isGrounded,
+        genRefs.isCharging,
+        genRefs.landingAnimTimer,
+        genRefs.jumpDelayTimer,
+        genRefs.airTimeHighPoint,
+        genRefs.stamina,
+        genRefs.stunTimer,
+        false,
+        genRefs.keys,
+        genRefs.lastDir,
+        genRefs.jumpPressedPrev,
+        1.0,
+        level.collisionGrid,
+        level.bGrid,
+        level.wGrid,
+        genGridRadius,
+        true,
+        genRefs.rollTimer,
+        genRefs.jumpBufferTimer,
+        genRefs.isRolling,
+        genRefs.stumbleTimer,
+        genRefs.stumbleVelocity,
+        camera,
+        genRefs.lastFallDist,
+        -1,
+        0,
+        level.ladderZones,
+        { moveDir: new THREE.Vector3(0, 0, 0), jump: f < 25, run: false },
+        genRefs.ladderState,
+      );
+      expect(genRefs.pos.y + PLAYER_HEIGHT).toBeLessThanOrEqual(expectedMinY);
+    }
   });
 });

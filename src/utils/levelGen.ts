@@ -7,6 +7,7 @@ import {
   StructuralBiomeKey,
 } from './mapPresets';
 import {
+  AWNING_VALANCE_DROP,
   computeAwningWidthForDoor,
   computeAwningWorldYForOpeningTop,
   getDoorWorldDimensions,
@@ -3827,7 +3828,7 @@ export const generateCityLevel = (
 
       collisionGrid.insert({
         minX: absX - awW / 2,
-        minY: absY - 0.2,
+        minY: absY - AWNING_VALANCE_DROP,
         minZ: absZ - awD / 2,
         maxX: absX + awW / 2,
         maxY: absY + 0.3,
