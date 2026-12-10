@@ -116,6 +116,7 @@ import {
   computeNextAdaptiveAssist,
   decayAssistForNewMatch,
   determineMatchWinner,
+  hasClinchedMatch,
   isOvertimeJustTriggered,
   resolveRoundOutcome,
 } from './matchResult';
@@ -2902,6 +2903,113 @@ describe('FinalScoreboard - Match Winner Determination & Overtime Tiebreak', () 
     expect(transition.nextStatus).toBe(GameStatus.PREP);
     expect(transition.currentRound).toBe(5);
     expect(transition.maxRounds).toBe(6);
+  });
+
+  it('crowns the player immediately as champion after winning 3 of 4 rounds (3-0 clinch)', () => {
+    let match: MatchState = {
+      currentRound: 1,
+      maxRounds: BASE_MAX_ROUNDS,
+      scorePlayer: 0,
+      scoreAI: 0,
+      roundWinners: [],
+      timer: 0,
+    };
+
+    // Round 1: 1-0 -> must continue
+    const r1 = resolveRoundOutcome(match, GameMode.HIDE_AND_SEEK, true);
+    expect(r1.nextStatus).toBe(GameStatus.ROUND_OVER);
+    expect(r1.clinchedEarly).toBe(false);
+    expect(r1.enteredOvertime).toBe(false);
+    match = {
+      ...match,
+      scorePlayer: r1.scorePlayer,
+      scoreAI: r1.scoreAI,
+      maxRounds: r1.maxRounds,
+      roundWinners: r1.roundWinners,
+    };
+    const next2 = advanceToNextRound(match, GameMode.HIDE_AND_SEEK);
+    expect(next2.nextStatus).toBe(GameStatus.PREP);
+    match = { ...match, currentRound: next2.currentRound, maxRounds: next2.maxRounds };
+
+    // Round 2: 2-0 -> still possible to reach 2-2 overtime, so must NOT clinch yet
+    const r2 = resolveRoundOutcome(match, GameMode.HIDE_AND_SEEK, true);
+    expect(r2.nextStatus).toBe(GameStatus.ROUND_OVER);
+    expect(r2.clinchedEarly).toBe(false);
+    expect(hasClinchedMatch(2, 0, 2, BASE_MAX_ROUNDS, GameMode.HIDE_AND_SEEK)).toBe(false);
+    match = {
+      ...match,
+      scorePlayer: r2.scorePlayer,
+      scoreAI: r2.scoreAI,
+      maxRounds: r2.maxRounds,
+      roundWinners: r2.roundWinners,
+    };
+    const next3 = advanceToNextRound(match, GameMode.HIDE_AND_SEEK);
+    expect(next3.nextStatus).toBe(GameStatus.PREP);
+    match = { ...match, currentRound: next3.currentRound, maxRounds: next3.maxRounds };
+
+    // Round 3: 3-0 -> insurmountable lead, match ends immediately without Round 4!
+    const r3 = resolveRoundOutcome(match, GameMode.HIDE_AND_SEEK, true);
+    expect(r3.nextStatus).toBe(GameStatus.GAME_OVER);
+    expect(r3.clinchedEarly).toBe(true);
+    expect(r3.enteredOvertime).toBe(false);
+    expect(r3.roundWinners).toEqual(['player', 'player', 'player']);
+    expect(r3.maxRounds).toBe(BASE_MAX_ROUNDS);
+    expect(determineMatchWinner(r3.scorePlayer, r3.scoreAI, GameMode.HIDE_AND_SEEK)).toBe('player');
+
+    const guardTransition = advanceToNextRound(
+      {
+        ...match,
+        scorePlayer: r3.scorePlayer,
+        scoreAI: r3.scoreAI,
+        roundWinners: r3.roundWinners,
+      },
+      GameMode.HIDE_AND_SEEK,
+    );
+    expect(guardTransition.nextStatus).toBe(GameStatus.GAME_OVER);
+  });
+
+  it('crowns the AI immediately after winning the first 3 rounds (0-3 clinch) and leaves close scores/Free mode running', () => {
+    // AI sweeps 0-3 after round 3
+    const aiRound3Match: MatchState = {
+      currentRound: 3,
+      maxRounds: BASE_MAX_ROUNDS,
+      scorePlayer: 0,
+      scoreAI: 2,
+      roundWinners: ['ai', 'ai'],
+      timer: 0,
+    };
+    const aiClinch = resolveRoundOutcome(aiRound3Match, GameMode.HIDE_AND_SEEK, false);
+    expect(aiClinch.nextStatus).toBe(GameStatus.GAME_OVER);
+    expect(aiClinch.clinchedEarly).toBe(true);
+    expect(aiClinch.enteredOvertime).toBe(false);
+    expect(aiClinch.roundWinners).toEqual(['ai', 'ai', 'ai']);
+    expect(
+      determineMatchWinner(aiClinch.scorePlayer, aiClinch.scoreAI, GameMode.HIDE_AND_SEEK),
+    ).toBe('ai');
+
+    // 2-1 or 1-2 after round 3 must still play round 4 (2-2 tiebreak remains possible)
+    expect(hasClinchedMatch(2, 1, 3, BASE_MAX_ROUNDS, GameMode.HIDE_AND_SEEK)).toBe(false);
+    expect(hasClinchedMatch(1, 2, 3, BASE_MAX_ROUNDS, GameMode.HIDE_AND_SEEK)).toBe(false);
+
+    // Overtime 3-2 after round 5 of 6 must still play round 6
+    expect(hasClinchedMatch(3, 2, 5, 6, GameMode.HIDE_AND_SEEK)).toBe(false);
+
+    // Free mode ignores clinch even at 3-0 in round 3 of 4
+    expect(hasClinchedMatch(3, 0, 3, BASE_MAX_ROUNDS, GameMode.FREE)).toBe(false);
+    const freeAtThree = resolveRoundOutcome(
+      {
+        currentRound: 3,
+        maxRounds: BASE_MAX_ROUNDS,
+        scorePlayer: 2,
+        scoreAI: 0,
+        roundWinners: ['player', 'player'],
+        timer: 0,
+      },
+      GameMode.FREE,
+      true,
+    );
+    expect(freeAtThree.clinchedEarly).toBe(false);
+    expect(freeAtThree.nextStatus).toBe(GameStatus.ROUND_OVER);
   });
 });
 

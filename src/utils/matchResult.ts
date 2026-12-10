@@ -16,6 +16,25 @@ export function determineMatchWinner(
   return 'tie';
 }
 
+/**
+ * Returns true when one side holds an insurmountable lead in a Hide & Seek match
+ * (the trailing side cannot even tie with the remaining scheduled rounds).
+ * Example: in a 4-round match, 3-0 after round 3 leaves 1 round remaining (lead 3 > 1),
+ * so the leader is already the champion; 2-0 after round 2 leaves 2 rounds (lead 2 <= 2),
+ * so round 3 still plays because a 2-2 tiebreak remains possible.
+ */
+export function hasClinchedMatch(
+  scorePlayer: number,
+  scoreAI: number,
+  currentRound: number,
+  maxRounds: number,
+  mode: GameMode,
+): boolean {
+  if (mode !== GameMode.HIDE_AND_SEEK) return false;
+  const remainingRounds = Math.max(0, maxRounds - currentRound);
+  return Math.abs(scorePlayer - scoreAI) > remainingRounds;
+}
+
 export interface RoundResolution {
   nextStatus: GameStatus.ROUND_OVER | GameStatus.GAME_OVER;
   scorePlayer: number;
@@ -24,11 +43,13 @@ export interface RoundResolution {
   roundWinners: ('player' | 'ai')[];
   enteredOvertime: boolean;
   isOvertime: boolean;
+  clinchedEarly: boolean;
 }
 
 /**
- * Resolves a completed round and extends the match by +2 overtime rounds
- * whenever a Hide & Seek match finishes its scheduled rounds in a tie.
+ * Resolves a completed round, ending the match early if one side clinches
+ * an insurmountable lead or extending by +2 overtime rounds whenever a
+ * Hide & Seek match finishes its scheduled rounds in a tie.
  */
 export function resolveRoundOutcome(
   match: MatchState,
@@ -45,11 +66,16 @@ export function resolveRoundOutcome(
   const reachedScheduledEnd = match.currentRound >= match.maxRounds;
   const shouldExtendForTie =
     mode === GameMode.HIDE_AND_SEEK && reachedScheduledEnd && scorePlayer === scoreAI;
+  const clinchedEarly =
+    !reachedScheduledEnd &&
+    hasClinchedMatch(scorePlayer, scoreAI, match.currentRound, match.maxRounds, mode);
 
   const maxRounds = shouldExtendForTie ? match.maxRounds + OVERTIME_ROUNDS_STEP : match.maxRounds;
 
   const nextStatus =
-    reachedScheduledEnd && !shouldExtendForTie ? GameStatus.GAME_OVER : GameStatus.ROUND_OVER;
+    (reachedScheduledEnd && !shouldExtendForTie) || clinchedEarly
+      ? GameStatus.GAME_OVER
+      : GameStatus.ROUND_OVER;
 
   return {
     nextStatus,
@@ -59,6 +85,7 @@ export function resolveRoundOutcome(
     roundWinners,
     enteredOvertime: shouldExtendForTie,
     isOvertime: maxRounds > BASE_MAX_ROUNDS,
+    clinchedEarly,
   };
 }
 
@@ -69,10 +96,19 @@ export interface NextRoundTransition {
 }
 
 /**
- * Computes the next round transition, also honoring the +2 tiebreak rule if
- * advancing past the scheduled final round while tied in Hide & Seek.
+ * Computes the next round transition, honoring both early-clinch termination
+ * and the +2 tiebreak rule when advancing past a tied final scheduled round.
  */
 export function advanceToNextRound(match: MatchState, mode: GameMode): NextRoundTransition {
+  if (
+    hasClinchedMatch(match.scorePlayer, match.scoreAI, match.currentRound, match.maxRounds, mode)
+  ) {
+    return {
+      nextStatus: GameStatus.GAME_OVER,
+      currentRound: match.currentRound,
+      maxRounds: match.maxRounds,
+    };
+  }
   const nextRoundNum = match.currentRound + 1;
   if (nextRoundNum > match.maxRounds) {
     if (mode === GameMode.HIDE_AND_SEEK && match.scorePlayer === match.scoreAI) {

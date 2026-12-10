@@ -887,6 +887,13 @@ export const FinalScoreboard: React.FC<FinalScoreboardProps> = React.memo(
           </div>
         )}
 
+        {/* Early clinch callout when the champion sealed the match before the final scheduled round */}
+        {roundWinners.length > 0 && roundWinners.length < BASE_MAX_ROUNDS && winner !== 'tie' && (
+          <div className="mt-1.5 pixel-font text-[10px] sm:text-xs text-[#ffd84d] tracking-wide">
+            ⚡ CAMPEÃO ANTECIPADO ({roundWinners.length} DE {BASE_MAX_ROUNDS} RODADAS)
+          </div>
+        )}
+
         {/* Tactile per-round replay pills */}
         {roundWinners.length > 0 && (
           <div
