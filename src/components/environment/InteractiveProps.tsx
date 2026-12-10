@@ -3,12 +3,16 @@ import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { VoxelObject } from '../../types';
 import {
+  ActiveBinLidState,
+  BIN_LID_HINGE_LOCAL_Y,
+  BIN_LID_HINGE_RADIUS,
   CAR_ALARM_DURATION,
   STREETLAMP_LIGHT_DECAY,
   STREETLAMP_LIGHT_DISTANCE,
   STREETLAMP_LIGHT_HEIGHT_OFFSET,
   STREETLAMP_LIGHT_INTENSITY,
   STREETLAMP_LIGHT_POOL_SIZE,
+  computeBinLidAnimState,
   isCarAlarmHonkActive,
   selectNearestStreetlampIndices,
 } from '../../utils/interactiveProps';
@@ -16,11 +20,16 @@ import {
 const tempObj = new THREE.Object3D();
 const parentMat = new THREE.Matrix4();
 const localMat = new THREE.Matrix4();
+const lidHingeMat = new THREE.Matrix4();
+const lidPartMat = new THREE.Matrix4();
 const finalMat = new THREE.Matrix4();
 const parentPos = new THREE.Vector3();
 const parentQuat = new THREE.Quaternion();
+const lidHingePos = new THREE.Vector3();
+const lidHingeQuat = new THREE.Quaternion();
 const oneScale = new THREE.Vector3(1, 1, 1);
 const yAxis = new THREE.Vector3(0, 1, 0);
+const xAxis = new THREE.Vector3(1, 0, 0);
 const tempEuler = new THREE.Euler();
 const tempColor = new THREE.Color();
 const lampCamDir = new THREE.Vector3();
@@ -57,6 +66,40 @@ function setPartMatrix(
   localMat.copy(tempObj.matrix);
 
   finalMat.multiplyMatrices(parentMat, localMat);
+  mesh.setMatrixAt(idx, finalMat);
+}
+
+function setBinLidPartMatrix(
+  mesh: THREE.InstancedMesh,
+  idx: number,
+  px: number,
+  py: number,
+  pz: number,
+  lidYaw: number,
+  angle: number,
+  liftY: number,
+  ox: number,
+  oy: number,
+  oz: number,
+  sx: number,
+  sy: number,
+  sz: number,
+) {
+  parentPos.set(px, py, pz);
+  parentQuat.setFromAxisAngle(yAxis, lidYaw);
+  parentMat.compose(parentPos, parentQuat, oneScale);
+
+  lidHingePos.set(0, BIN_LID_HINGE_LOCAL_Y + liftY, -BIN_LID_HINGE_RADIUS);
+  lidHingeQuat.setFromAxisAngle(xAxis, -angle);
+  lidHingeMat.compose(lidHingePos, lidHingeQuat, oneScale);
+
+  tempObj.position.set(ox, oy, BIN_LID_HINGE_RADIUS + oz);
+  tempObj.quaternion.identity();
+  tempObj.scale.set(sx, sy, sz);
+  tempObj.updateMatrix();
+  lidPartMat.copy(tempObj.matrix);
+
+  finalMat.multiplyMatrices(parentMat, lidHingeMat).multiply(lidPartMat);
   mesh.setMatrixAt(idx, finalMat);
 }
 
@@ -572,49 +615,239 @@ export const VoxelDumpsters = React.memo(function VoxelDumpsters({
 });
 
 // ============================================================================
-// 4. Hollow Semi-Effective Hide Props (Open Trash Bins & Slatted Crates)
+// 4. Hollow Semi-Effective Hide Props (Round Metal Bins & Slatted Crates)
 // ============================================================================
 export const VoxelHideProps = React.memo(function VoxelHideProps({
   hideProps,
+  activeBinLidRef,
 }: {
   hideProps: VoxelObject[];
+  activeBinLidRef?: React.MutableRefObject<ActiveBinLidState | null>;
 }) {
   const bins = useMemo(() => hideProps.filter((p) => p.type === 'bin'), [hideProps]);
   const crates = useMemo(() => hideProps.filter((p) => p.type === 'crate'), [hideProps]);
+  const binIndexById = useMemo(() => {
+    const map = new Map<string, number>();
+    for (let i = 0; i < bins.length; i++) {
+      map.set(bins[i].id, i);
+    }
+    return map;
+  }, [bins]);
 
-  const binWallRef = useRef<THREE.InstancedMesh>(null);
-  const binTrimRef = useRef<THREE.InstancedMesh>(null);
+  const binOuterBodyRef = useRef<THREE.InstancedMesh>(null);
+  const binInnerBodyRef = useRef<THREE.InstancedMesh>(null);
+  const binBaseRef = useRef<THREE.InstancedMesh>(null);
+  const binRimRef = useRef<THREE.InstancedMesh>(null);
+  const binDetailRef = useRef<THREE.InstancedMesh>(null);
+  const binLidSkirtRef = useRef<THREE.InstancedMesh>(null);
+  const binLidDomeRef = useRef<THREE.InstancedMesh>(null);
+  const binLidHandleRef = useRef<THREE.InstancedMesh>(null);
   const crateSlatRef = useRef<THREE.InstancedMesh>(null);
   const crateFrameRef = useRef<THREE.InstancedMesh>(null);
+  const prevActiveBinIndexRef = useRef(-1);
+
+  const applyLidPose = (
+    idx: number,
+    bin: VoxelObject,
+    lidYaw: number,
+    angle: number,
+    liftY: number,
+  ) => {
+    const skirt = binLidSkirtRef.current;
+    const dome = binLidDomeRef.current;
+    const handle = binLidHandleRef.current;
+    if (!skirt || !dome || !handle) return;
+
+    const [px, py, pz] = bin.position;
+    setBinLidPartMatrix(skirt, idx, px, py, pz, lidYaw, angle, liftY, 0, 0.02, 0, 1, 1, 1);
+    setBinLidPartMatrix(dome, idx, px, py, pz, lidYaw, angle, liftY, 0, 0.16, 0, 1, 1, 1);
+    setBinLidPartMatrix(
+      handle,
+      idx * 3,
+      px,
+      py,
+      pz,
+      lidYaw,
+      angle,
+      liftY,
+      -0.24,
+      0.28,
+      0,
+      0.07,
+      0.14,
+      0.07,
+    );
+    setBinLidPartMatrix(
+      handle,
+      idx * 3 + 1,
+      px,
+      py,
+      pz,
+      lidYaw,
+      angle,
+      liftY,
+      0.24,
+      0.28,
+      0,
+      0.07,
+      0.14,
+      0.07,
+    );
+    setBinLidPartMatrix(
+      handle,
+      idx * 3 + 2,
+      px,
+      py,
+      pz,
+      lidYaw,
+      angle,
+      liftY,
+      0,
+      0.35,
+      0,
+      0.58,
+      0.07,
+      0.08,
+    );
+  };
 
   useLayoutEffect(() => {
-    const wall = binWallRef.current;
-    const trim = binTrimRef.current;
-    if (bins.length > 0 && wall && trim) {
+    prevActiveBinIndexRef.current = -1;
+    const outer = binOuterBodyRef.current;
+    const inner = binInnerBodyRef.current;
+    const base = binBaseRef.current;
+    const rim = binRimRef.current;
+    const detail = binDetailRef.current;
+    const skirt = binLidSkirtRef.current;
+    const dome = binLidDomeRef.current;
+    const handle = binLidHandleRef.current;
+    if (bins.length > 0 && outer && inner && base && rim && detail && skirt && dome && handle) {
+      let detailIdx = 0;
       for (let i = 0; i < bins.length; i++) {
         const b = bins[i];
         const [px, py, pz] = b.position;
         const rotY = b.rotation ?? 0;
 
-        // 5 parts per bin: bottom floor + 4 hollow vertical walls (open top so head peeks out)
-        setPartMatrix(wall, i * 5, px, py, pz, rotY, 0, -1.405, 0, 2.3, 0.24, 2.3);
-        setPartMatrix(wall, i * 5 + 1, px, py, pz, rotY, 0, 0.015, 1.08, 2.4, 2.84, 0.24);
-        setPartMatrix(wall, i * 5 + 2, px, py, pz, rotY, 0, 0.015, -1.08, 2.4, 2.84, 0.24);
-        setPartMatrix(wall, i * 5 + 3, px, py, pz, rotY, 1.08, 0.015, 0, 0.24, 2.84, 1.92);
-        setPartMatrix(wall, i * 5 + 4, px, py, pz, rotY, -1.08, 0.015, 0, 0.24, 2.84, 1.92);
+        // Open-top tapered cylindrical metal barrel (solid dark interior + base)
+        setPartMatrix(outer, i, px, py, pz, rotY, 0, -0.06, 0, 1, 1, 1);
+        setPartMatrix(inner, i, px, py, pz, rotY, 0, -0.06, 0, 1, 1, 1);
+        setPartMatrix(base, i, px, py, pz, rotY, 0, -1.455, 0, 1, 1, 1);
 
-        // 4 top metallic rim bars + 2 middle bands (6 parts per bin)
-        setPartMatrix(trim, i * 6, px, py, pz, rotY, 0, 1.465, 1.09, 2.52, 0.14, 0.3);
-        setPartMatrix(trim, i * 6 + 1, px, py, pz, rotY, 0, 1.465, -1.09, 2.52, 0.14, 0.3);
-        setPartMatrix(trim, i * 6 + 2, px, py, pz, rotY, 1.09, 1.465, 0, 0.3, 0.14, 1.92);
-        setPartMatrix(trim, i * 6 + 3, px, py, pz, rotY, -1.09, 1.465, 0, 0.3, 0.14, 1.92);
-        setPartMatrix(trim, i * 6 + 4, px, py, pz, rotY, 0, 0.06, 1.21, 2.44, 0.2, 0.06);
-        setPartMatrix(trim, i * 6 + 5, px, py, pz, rotY, 0, 0.06, -1.21, 2.44, 0.2, 0.06);
+        // 3 rolled horizontal metallic rings (top lip, middle reinforcement bead, bottom foot)
+        setPartMatrix(rim, i * 3, px, py, pz, rotY, 0, 1.38, 0, 1.17, 1.17, 1.15, Math.PI / 2);
+        setPartMatrix(rim, i * 3 + 1, px, py, pz, rotY, 0, -0.05, 0, 1.12, 1.12, 0.65, Math.PI / 2);
+        setPartMatrix(rim, i * 3 + 2, px, py, pz, rotY, 0, -1.46, 0, 1.04, 1.04, 0.85, Math.PI / 2);
+
+        // 10 vertical corrugation ribs tilted along the barrel taper (YXZ order aligns Ry then Rx outward)
+        for (let k = 0; k < 10; k++) {
+          const a = (k / 10) * Math.PI * 2;
+          const r = 1.125;
+          parentPos.set(px, py, pz);
+          parentQuat.setFromAxisAngle(yAxis, rotY);
+          parentMat.compose(parentPos, parentQuat, oneScale);
+
+          tempObj.position.set(Math.sin(a) * r, -0.06, Math.cos(a) * r);
+          tempEuler.set(0.049, a, 0, 'YXZ');
+          tempObj.quaternion.setFromEuler(tempEuler);
+          tempObj.scale.set(0.09, 2.46, 0.07);
+          tempObj.updateMatrix();
+          localMat.copy(tempObj.matrix);
+
+          finalMat.multiplyMatrices(parentMat, localMat);
+          detail.setMatrixAt(detailIdx++, finalMat);
+        }
+
+        // 2 side carry handles (+X and -X)
+        for (const side of [-1, 1]) {
+          setPartMatrix(
+            detail,
+            detailIdx++,
+            px,
+            py,
+            pz,
+            rotY,
+            side * 1.24,
+            0.72,
+            0,
+            0.07,
+            0.08,
+            0.56,
+          );
+          setPartMatrix(
+            detail,
+            detailIdx++,
+            px,
+            py,
+            pz,
+            rotY,
+            side * 1.18,
+            0.72,
+            0.24,
+            0.14,
+            0.08,
+            0.07,
+          );
+          setPartMatrix(
+            detail,
+            detailIdx++,
+            px,
+            py,
+            pz,
+            rotY,
+            side * 1.18,
+            0.72,
+            -0.24,
+            0.14,
+            0.08,
+            0.07,
+          );
+        }
+
+        // Initialize closed metal lid resting flush on top rim
+        applyLidPose(i, b, rotY, 0, 0);
       }
-      wall.instanceMatrix.needsUpdate = true;
-      trim.instanceMatrix.needsUpdate = true;
+      outer.instanceMatrix.needsUpdate = true;
+      inner.instanceMatrix.needsUpdate = true;
+      base.instanceMatrix.needsUpdate = true;
+      rim.instanceMatrix.needsUpdate = true;
+      detail.instanceMatrix.needsUpdate = true;
+      skirt.instanceMatrix.needsUpdate = true;
+      dome.instanceMatrix.needsUpdate = true;
+      handle.instanceMatrix.needsUpdate = true;
     }
   }, [bins]);
+
+  useFrame(() => {
+    if (bins.length === 0) return;
+    const active = activeBinLidRef?.current ?? null;
+    const activeIdx = active ? (binIndexById.get(active.propId) ?? -1) : -1;
+    const prevIdx = prevActiveBinIndexRef.current;
+
+    if (prevIdx !== -1 && prevIdx !== activeIdx && prevIdx < bins.length) {
+      const prevBin = bins[prevIdx];
+      applyLidPose(prevIdx, prevBin, prevBin.rotation ?? 0, 0, 0);
+      prevActiveBinIndexRef.current = -1;
+      const skirt = binLidSkirtRef.current;
+      const dome = binLidDomeRef.current;
+      const handle = binLidHandleRef.current;
+      if (skirt) skirt.instanceMatrix.needsUpdate = true;
+      if (dome) dome.instanceMatrix.needsUpdate = true;
+      if (handle) handle.instanceMatrix.needsUpdate = true;
+    }
+
+    if (active && activeIdx !== -1) {
+      const bin = bins[activeIdx];
+      const anim = computeBinLidAnimState(active.phase, active.progress);
+      applyLidPose(activeIdx, bin, active.lidYaw, anim.angle, anim.liftY);
+      prevActiveBinIndexRef.current = activeIdx;
+      const skirt = binLidSkirtRef.current;
+      const dome = binLidDomeRef.current;
+      const handle = binLidHandleRef.current;
+      if (skirt) skirt.instanceMatrix.needsUpdate = true;
+      if (dome) dome.instanceMatrix.needsUpdate = true;
+      if (handle) handle.instanceMatrix.needsUpdate = true;
+    }
+  });
 
   useLayoutEffect(() => {
     const slats = crateSlatRef.current;
@@ -655,22 +888,82 @@ export const VoxelHideProps = React.memo(function VoxelHideProps({
       {bins.length > 0 && (
         <>
           <instancedMesh
-            ref={binWallRef}
-            args={[undefined, undefined, bins.length * 5]}
+            ref={binOuterBodyRef}
+            args={[undefined, undefined, bins.length]}
+            castShadow
+            receiveShadow
+            frustumCulled={false}
+          >
+            <cylinderGeometry args={[1.18, 1.04, 2.86, 16, 1, true]} />
+            <meshStandardMaterial color="#94a3b8" roughness={0.34} metalness={0.72} />
+          </instancedMesh>
+          <instancedMesh
+            ref={binInnerBodyRef}
+            args={[undefined, undefined, bins.length]}
+            frustumCulled={false}
+          >
+            <cylinderGeometry args={[1.1, 0.97, 2.84, 16, 1, true]} />
+            <meshStandardMaterial
+              color="#1e293b"
+              roughness={0.68}
+              metalness={0.42}
+              side={THREE.BackSide}
+            />
+          </instancedMesh>
+          <instancedMesh
+            ref={binBaseRef}
+            args={[undefined, undefined, bins.length]}
+            frustumCulled={false}
+          >
+            <cylinderGeometry args={[1.05, 1.05, 0.14, 16]} />
+            <meshStandardMaterial color="#475569" roughness={0.48} metalness={0.62} />
+          </instancedMesh>
+          <instancedMesh
+            ref={binRimRef}
+            args={[undefined, undefined, bins.length * 3]}
+            frustumCulled={false}
+          >
+            <torusGeometry args={[1, 0.075, 8, 16]} />
+            <meshStandardMaterial color="#cbd5e1" roughness={0.28} metalness={0.8} />
+          </instancedMesh>
+          <instancedMesh
+            ref={binDetailRef}
+            args={[undefined, undefined, bins.length * 16]}
             castShadow
             receiveShadow
             frustumCulled={false}
           >
             <boxGeometry args={[1, 1, 1]} />
-            <meshStandardMaterial color="#334155" roughness={0.72} metalness={0.25} />
+            <meshStandardMaterial color="#b8c4d4" roughness={0.32} metalness={0.76} />
           </instancedMesh>
           <instancedMesh
-            ref={binTrimRef}
-            args={[undefined, undefined, bins.length * 6]}
+            ref={binLidSkirtRef}
+            args={[undefined, undefined, bins.length]}
+            castShadow
+            receiveShadow
+            frustumCulled={false}
+          >
+            <cylinderGeometry args={[1.25, 1.27, 0.16, 16]} />
+            <meshStandardMaterial color="#94a3b8" roughness={0.32} metalness={0.76} />
+          </instancedMesh>
+          <instancedMesh
+            ref={binLidDomeRef}
+            args={[undefined, undefined, bins.length]}
+            castShadow
+            receiveShadow
+            frustumCulled={false}
+          >
+            <cylinderGeometry args={[0.92, 1.21, 0.14, 16]} />
+            <meshStandardMaterial color="#cbd5e1" roughness={0.28} metalness={0.8} />
+          </instancedMesh>
+          <instancedMesh
+            ref={binLidHandleRef}
+            args={[undefined, undefined, bins.length * 3]}
+            castShadow
             frustumCulled={false}
           >
             <boxGeometry args={[1, 1, 1]} />
-            <meshStandardMaterial color="#64748b" roughness={0.45} metalness={0.45} />
+            <meshStandardMaterial color="#334155" roughness={0.42} metalness={0.7} />
           </instancedMesh>
         </>
       )}

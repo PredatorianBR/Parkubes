@@ -3454,8 +3454,8 @@ export const generateCityLevel = (
       position: [c.cxP, 3.05 / 2, c.czP],
       scale: [2.5, 3.05, 2.5],
       rotation: Math.floor(Math.random() * 4) * (Math.PI / 2),
-      color: isBin ? '#334155' : '#a16207',
-      accentColor: isBin ? '#64748b' : '#713f12',
+      color: isBin ? '#94a3b8' : '#a16207',
+      accentColor: isBin ? '#cbd5e1' : '#713f12',
       type: isBin ? 'bin' : 'crate',
     });
   }

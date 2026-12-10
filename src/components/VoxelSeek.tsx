@@ -37,6 +37,7 @@ import {
   stepHomeownerAnger,
 } from '../utils/doors';
 import {
+  ActiveBinLidState,
   CAR_ALARM_COOLDOWN,
   CAR_ALARM_DURATION,
   CAR_ALARM_NOISE,
@@ -694,6 +695,9 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       propExitZ: number;
       propExitDirX: number;
       propExitDirZ: number;
+      propLidYaw: number;
+      propExitStartLidYaw: number;
+      propExitTargetLidYaw: number;
       timer: number;
       enteredDoorIndex: number;
     }>({
@@ -712,6 +716,9 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       propExitZ: 0,
       propExitDirX: 0,
       propExitDirZ: 0,
+      propLidYaw: 0,
+      propExitStartLidYaw: 0,
+      propExitTargetLidYaw: 0,
       timer: 0,
       enteredDoorIndex: 0,
     });
@@ -735,6 +742,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       evicted: false,
     });
     const activeDoorAnimRef = useRef<ActiveDoorAnimation | null>(null);
+    const activeBinLidRef = useRef<ActiveBinLidState | null>(null);
     const selectedExitDoorRef = useRef<BuildingDoorInfo | null>(null);
     const doorJumpLockRef = useRef(false);
     const lastPlayerHouseExitRef = useRef<{
@@ -834,6 +842,9 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           propExitZ: 0,
           propExitDirX: 0,
           propExitDirZ: 0,
+          propLidYaw: 0,
+          propExitStartLidYaw: 0,
+          propExitTargetLidYaw: 0,
           timer: 0,
           enteredDoorIndex: 0,
         };
@@ -848,6 +859,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           evicted: false,
         };
         activeDoorAnimRef.current = null;
+        activeBinLidRef.current = null;
         selectedExitDoorRef.current = null;
         doorJumpLockRef.current = false;
         lastPlayerHouseExitRef.current = null;
@@ -2071,6 +2083,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
 
       // Interactive Full-Round Replay Player (with speed, seek, rewind, forward controls)
       if (fullReplayCtrlRef?.current.active) {
+        activeBinLidRef.current = null;
         const rCtrl = fullReplayCtrlRef.current;
         const selectedRound = rCtrl.roundNumber ?? null;
         const archived =
@@ -2536,6 +2549,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
             pDoor.door = null;
             pDoor.chimney = chimneyMatch;
             pDoor.hideProp = null;
+            activeBinLidRef.current = null;
             pDoor.chimneyStartX = playerPos.current.x;
             pDoor.chimneyStartZ = playerPos.current.z;
             pDoor.chimneyMidPuffSent = false;
@@ -2572,6 +2586,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
               pDoor.door = adjDoor;
               pDoor.chimney = null;
               pDoor.hideProp = null;
+              activeBinLidRef.current = null;
               pDoor.timer = 0;
               pDoor.enteredDoorIndex = adjDoor.doorIndex;
               doorJumpLockRef.current = true;
@@ -2594,6 +2609,12 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
                 buildingHideProps,
               );
               if (hidePropMatch) {
+                const approachX = playerPos.current.x - hidePropMatch.worldX;
+                const approachZ = playerPos.current.z - hidePropMatch.worldZ;
+                const lidYaw =
+                  Math.hypot(approachX, approachZ) > 0.25
+                    ? Math.atan2(approachX, approachZ)
+                    : (hidePropMatch.rotation ?? 0);
                 pDoor.phase = 'prop-entering';
                 pDoor.buildingId = null;
                 pDoor.door = null;
@@ -2602,7 +2623,17 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
                 pDoor.propStartX = playerPos.current.x;
                 pDoor.propStartY = playerPos.current.y;
                 pDoor.propStartZ = playerPos.current.z;
+                pDoor.propLidYaw = lidYaw;
                 pDoor.timer = 0;
+                activeBinLidRef.current =
+                  hidePropMatch.kind === 'bin'
+                    ? {
+                        propId: hidePropMatch.id,
+                        phase: 'entering',
+                        progress: 0,
+                        lidYaw,
+                      }
+                    : null;
                 doorJumpLockRef.current = true;
                 playerVel.current.set(0, 0, 0);
                 jumpBufferTimer.current = 0;
@@ -2741,6 +2772,14 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         activeDoorAnimRef.current = null;
         activeHidePropCrouch = pose.crouch;
         activeHidePropTiltX = pose.tiltX;
+        if (pDoor.hideProp.kind === 'bin') {
+          activeBinLidRef.current = {
+            propId: pDoor.hideProp.id,
+            phase: t >= 1 ? 'hiding' : 'entering',
+            progress: t >= 1 ? 1 : t,
+            lidYaw: pDoor.propLidYaw,
+          };
+        }
 
         if (characterGroup.current) {
           characterGroup.current.visible = true;
@@ -2774,6 +2813,14 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         activeDoorAnimRef.current = null;
         activeHidePropCrouch = 1.0;
         activeHidePropTiltX = 0.06;
+        if (hp.kind === 'bin') {
+          activeBinLidRef.current = {
+            propId: hp.id,
+            phase: 'hiding',
+            progress: 1,
+            lidYaw: pDoor.propLidYaw,
+          };
+        }
 
         if (characterGroup.current) {
           characterGroup.current.visible = true;
@@ -2800,7 +2847,17 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           pDoor.propExitZ = exitPos.z;
           pDoor.propExitDirX = exitPos.dirX;
           pDoor.propExitDirZ = exitPos.dirZ;
+          pDoor.propExitStartLidYaw = pDoor.propLidYaw;
+          pDoor.propExitTargetLidYaw = Math.atan2(exitPos.dirX, exitPos.dirZ);
           pDoor.timer = 0;
+          if (hp.kind === 'bin') {
+            activeBinLidRef.current = {
+              propId: hp.id,
+              phase: 'exiting',
+              progress: 0,
+              lidYaw: pDoor.propLidYaw,
+            };
+          }
           doorJumpLockRef.current = true;
           isGrounded.current = false;
           soundEffects.playHidePropToggle(false, hp.kind);
@@ -2817,6 +2874,25 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         activeDoorAnimRef.current = null;
         activeHidePropCrouch = pose.crouch;
         activeHidePropTiltX = pose.tiltX;
+        if (pDoor.hideProp.kind === 'bin') {
+          if (t >= 1) {
+            activeBinLidRef.current = null;
+          } else {
+            const blend = Math.min(1, t / 0.22);
+            const diff = Math.atan2(
+              Math.sin(pDoor.propExitTargetLidYaw - pDoor.propExitStartLidYaw),
+              Math.cos(pDoor.propExitTargetLidYaw - pDoor.propExitStartLidYaw),
+            );
+            const lidYaw = pDoor.propExitStartLidYaw + diff * blend;
+            pDoor.propLidYaw = lidYaw;
+            activeBinLidRef.current = {
+              propId: pDoor.hideProp.id,
+              phase: 'exiting',
+              progress: t,
+              lidYaw,
+            };
+          }
+        }
 
         if (characterGroup.current) {
           characterGroup.current.visible = true;
@@ -4918,7 +4994,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           <VoxelCars cars={cars} activeCarAlarmsRef={activeCarAlarmsRef} />
           <VoxelTractors tractors={tractors} />
           <VoxelDumpsters dumpsters={dumpsters} />
-          <VoxelHideProps hideProps={hideProps} />
+          <VoxelHideProps hideProps={hideProps} activeBinLidRef={activeBinLidRef} />
           <VoxelStreetlamps streetlamps={streetlamps} />
           <WheatField
             wheatObjects={wheat}

@@ -72,6 +72,70 @@ export interface HidePropInfo {
   topY: number;
   halfWidth: number;
   halfDepth: number;
+  rotation?: number;
+}
+
+export const BIN_LID_HINGE_LOCAL_Y = 1.46;
+export const BIN_LID_HINGE_RADIUS = 1.18;
+export const BIN_LID_MAX_OPEN_ANGLE = 1.88;
+export const BIN_LID_HIDING_REST_ANGLE = 0.16;
+export const BIN_LID_HIDING_LIFT_Y = 0.41;
+
+export interface BinLidAnimState {
+  angle: number;
+  liftY: number;
+}
+
+export interface ActiveBinLidState {
+  propId: string;
+  phase: 'entering' | 'hiding' | 'exiting';
+  progress: number;
+  lidYaw: number;
+}
+
+export function computeBinLidAnimState(
+  phase: 'closed' | 'entering' | 'hiding' | 'exiting',
+  progress: number,
+): BinLidAnimState {
+  const t = Math.max(0, Math.min(1, progress));
+  if (phase === 'closed') {
+    return { angle: 0, liftY: 0 };
+  }
+  if (phase === 'hiding') {
+    return { angle: BIN_LID_HIDING_REST_ANGLE, liftY: BIN_LID_HIDING_LIFT_Y };
+  }
+  if (phase === 'entering') {
+    if (t <= 0.24) {
+      const s = t / 0.24;
+      const e = 1 - Math.pow(1 - s, 3);
+      return { angle: BIN_LID_MAX_OPEN_ANGLE * e, liftY: 0.1 * e };
+    }
+    if (t <= 0.68) {
+      return { angle: BIN_LID_MAX_OPEN_ANGLE, liftY: 0.1 };
+    }
+    const c = (t - 0.68) / 0.32;
+    const e = c * c * (3 - 2 * c);
+    return {
+      angle: BIN_LID_MAX_OPEN_ANGLE + (BIN_LID_HIDING_REST_ANGLE - BIN_LID_MAX_OPEN_ANGLE) * e,
+      liftY: 0.1 + (BIN_LID_HIDING_LIFT_Y - 0.1) * e,
+    };
+  }
+  // phase === 'exiting'
+  if (t <= 0.22) {
+    const s = t / 0.22;
+    const e = 1 - Math.pow(1 - s, 3);
+    return {
+      angle: BIN_LID_HIDING_REST_ANGLE + (BIN_LID_MAX_OPEN_ANGLE - BIN_LID_HIDING_REST_ANGLE) * e,
+      liftY: BIN_LID_HIDING_LIFT_Y + (0.1 - BIN_LID_HIDING_LIFT_Y) * e,
+    };
+  }
+  if (t <= 0.62) {
+    const u = (t - 0.22) / 0.4;
+    return { angle: BIN_LID_MAX_OPEN_ANGLE, liftY: 0.1 * (1 - u) };
+  }
+  const c = (t - 0.62) / 0.38;
+  const e = c * c * (3 - 2 * c);
+  return { angle: BIN_LID_MAX_OPEN_ANGLE * (1 - e), liftY: 0 };
 }
 
 export function extractCarProps(objects: VoxelObject[]): CarPropInfo[] {
@@ -142,6 +206,7 @@ export function extractHideProps(objects: VoxelObject[]): HidePropInfo[] {
       topY: obj.position[1] + obj.scale[1] * 0.5,
       halfWidth: effW * 0.5,
       halfDepth: effD * 0.5,
+      rotation: obj.rotation ?? 0,
     });
   }
 

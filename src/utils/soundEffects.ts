@@ -1291,6 +1291,24 @@ class SoundEffectsEngine {
       sGain.connect(dest);
       scuff.start(now, Math.random() * 0.4, 0.1);
     }
+
+    if (kind === 'bin') {
+      const closeAt = now + (entering ? 0.36 : 0.32);
+      const shutOsc = ctx.createOscillator();
+      shutOsc.type = 'triangle';
+      shutOsc.frequency.setValueAtTime(360, closeAt);
+      shutOsc.frequency.exponentialRampToValueAtTime(180, closeAt + 0.085);
+
+      const shutGain = ctx.createGain();
+      shutGain.gain.setValueAtTime(0.001, closeAt);
+      shutGain.gain.linearRampToValueAtTime(0.18, closeAt + 0.005);
+      shutGain.gain.exponentialRampToValueAtTime(0.001, closeAt + 0.095);
+
+      shutOsc.connect(shutGain);
+      shutGain.connect(dest);
+      shutOsc.start(closeAt);
+      shutOsc.stop(closeAt + 0.1);
+    }
   }
 
   /**

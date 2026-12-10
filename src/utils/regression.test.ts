@@ -85,6 +85,10 @@ import {
 } from './occlusion';
 import { GameMode, GameStatus, LadderState, MatchState, VisualState, VoxelObject } from '../types';
 import {
+  BIN_LID_HIDING_LIFT_Y,
+  BIN_LID_HIDING_REST_ANGLE,
+  BIN_LID_HINGE_LOCAL_Y,
+  BIN_LID_MAX_OPEN_ANGLE,
   CAR_ALARM_DURATION,
   CAR_ALARM_HONK_COUNT,
   CAR_ALARM_HONK_DURATION,
@@ -97,6 +101,7 @@ import {
   HIDE_PROP_EXIT_DURATION,
   HIDE_PROP_INSIDE_Y,
   STREETLAMP_LIGHT_POOL_SIZE,
+  computeBinLidAnimState,
   computeHidePropEnterPose,
   computeHidePropExitPos,
   computeHidePropExitPose,
@@ -7924,6 +7929,75 @@ describe('Hide Prop Crouching & Enter/Exit Animation', () => {
     expect(landed.y).toBeCloseTo(0, 4);
     expect(landed.crouch).toBe(0);
     expect(landed.tiltX).toBeCloseTo(0, 4);
+  });
+
+  it('opens and closes the round metal bin lid smoothly on enter/exit without clipping the crouched head', () => {
+    const closed = computeBinLidAnimState('closed', 0);
+    expect(closed).toEqual({ angle: 0, liftY: 0 });
+
+    const enterStart = computeBinLidAnimState('entering', 0);
+    expect(enterStart).toEqual({ angle: 0, liftY: 0 });
+
+    const enterPeak = computeBinLidAnimState('entering', 0.45);
+    expect(enterPeak.angle).toBeCloseTo(BIN_LID_MAX_OPEN_ANGLE, 4);
+    expect(enterPeak.liftY).toBeCloseTo(0.1, 4);
+
+    const enterEnd = computeBinLidAnimState('entering', 1);
+    expect(enterEnd.angle).toBeCloseTo(BIN_LID_HIDING_REST_ANGLE, 4);
+    expect(enterEnd.liftY).toBeCloseTo(BIN_LID_HIDING_LIFT_Y, 4);
+
+    const hiding = computeBinLidAnimState('hiding', 1);
+    expect(hiding.angle).toBeCloseTo(BIN_LID_HIDING_REST_ANGLE, 4);
+    expect(hiding.liftY).toBeCloseTo(BIN_LID_HIDING_LIFT_Y, 4);
+
+    // At the rear edge of the crouched head (z = -0.63), the lid's inner rim sits strictly above HIDE_PROP_CROUCH_HEAD_TOP_Y
+    const binCenterY = 3.05 / 2;
+    const lidPivotY = binCenterY + BIN_LID_HINGE_LOCAL_Y + hiding.liftY;
+    const lidInnerSkirtOffset = -0.06;
+    const rearHeadEdgeRimY =
+      lidPivotY +
+      Math.cos(hiding.angle) * lidInnerSkirtOffset +
+      Math.sin(hiding.angle) * (1.18 - 0.63);
+    expect(rearHeadEdgeRimY).toBeGreaterThan(HIDE_PROP_CROUCH_HEAD_TOP_Y);
+
+    const exitStart = computeBinLidAnimState('exiting', 0);
+    expect(exitStart).toEqual(hiding);
+
+    const exitOpen = computeBinLidAnimState('exiting', 0.25);
+    expect(exitOpen.angle).toBeCloseTo(BIN_LID_MAX_OPEN_ANGLE, 4);
+
+    const exitClosed = computeBinLidAnimState('exiting', 1);
+    expect(exitClosed).toEqual({ angle: 0, liftY: 0 });
+
+    const level = generateCityLevel(
+      new THREE.Vector2(0, 0),
+      {
+        worldSize: 96,
+        playerSpeed: 0.85,
+        staminaDuration: 2.0,
+        cameraZoom: 15,
+        cameraFollow: true,
+        riverWidth: 2,
+        riverFlow: 2,
+        ratios: {
+          farm: 6,
+          house: 24,
+          shop: 20,
+          highrise: 40,
+          factory: 6,
+          ruins: 4,
+          bushes: 5,
+          foliage: 10,
+        },
+      },
+      77,
+    );
+    const metalBins = level.objects.filter((o) => o.type === 'bin');
+    expect(metalBins.length).toBeGreaterThan(0);
+    expect(metalBins[0].color).toBe('#94a3b8');
+    expect(metalBins[0].accentColor).toBe('#cbd5e1');
+    const extracted = extractHideProps(metalBins);
+    expect(extracted[0].rotation).toBe(metalBins[0].rotation ?? 0);
   });
 });
 
