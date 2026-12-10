@@ -1,3 +1,5 @@
+import { getCarAlarmHonkSchedule } from './interactiveProps';
+
 export type SurfaceKind = 'grass' | 'water' | 'asphalt' | 'concrete';
 
 export function resolveSurfaceKind(surfaceCode: number, posY: number): SurfaceKind {
@@ -227,6 +229,14 @@ class SoundEffectsEngine {
   private muted = false;
   private volumes: SoundVolumes = { ...DEFAULT_VOLUMES };
   private unlockBound = false;
+  private activeCarAlarms = new Set<() => void>();
+
+  public stopCarAlarms(): void {
+    for (const stop of Array.from(this.activeCarAlarms)) {
+      stop();
+    }
+    this.activeCarAlarms.clear();
+  }
 
   constructor() {
     if (typeof window !== 'undefined') {
@@ -1044,7 +1054,7 @@ class SoundEffectsEngine {
   }
 
   /**
-   * Plays a classic two-tone car horn alarm chirp when a character triggers a parked car.
+   * Plays a ~5-second sequential dual-tone car horn alarm when a character triggers a parked car.
    */
   public playCarAlarm(opts?: { distance?: number; pan?: number }): void {
     if (this.muted) return;
@@ -1052,44 +1062,116 @@ class SoundEffectsEngine {
     const spatial = this.computeSpatialGain(distance, 36.0);
     if (spatial < 0.02) return;
 
-    const vol = 0.28 * spatial * this.volumes.effects;
+    const vol = 0.3 * spatial * this.volumes.effects;
     if (vol < 0.005) return;
 
     const ctx = this.ensureContext();
     if (!ctx || ctx.state !== 'running') return;
 
+    const schedule = getCarAlarmHonkSchedule();
+    if (schedule.length === 0) return;
+
     const now = ctx.currentTime;
     const dest = this.createDestination(ctx, opts?.pan ?? 0);
 
-    const bp = ctx.createBiquadFilter();
-    bp.type = 'bandpass';
-    bp.Q.value = 1.6;
-    bp.frequency.setValueAtTime(1350, now);
-    bp.connect(dest);
+    const pitchScale = 0.97 + Math.random() * 0.06;
+    const f1 = 415 * pitchScale;
+    const f2 = 520 * pitchScale;
 
-    const honkOffsets = [0.0, 0.22];
-    const honkDur = 0.14;
+    const osc1 = ctx.createOscillator();
+    osc1.type = 'sawtooth';
+    osc1.frequency.setValueAtTime(f1, now);
 
-    for (let h = 0; h < honkOffsets.length; h++) {
-      const start = now + honkOffsets[h];
-      const freqs = [660, 830];
-      for (let fIdx = 0; fIdx < freqs.length; fIdx++) {
-        const osc = ctx.createOscillator();
-        osc.type = fIdx === 0 ? 'sawtooth' : 'square';
-        osc.frequency.setValueAtTime(freqs[fIdx], start);
+    const osc2 = ctx.createOscillator();
+    osc2.type = 'sawtooth';
+    osc2.frequency.setValueAtTime(f2, now);
 
-        const g = ctx.createGain();
-        g.gain.setValueAtTime(0.001, start);
-        g.gain.linearRampToValueAtTime(vol * (fIdx === 0 ? 0.28 : 0.18), start + 0.01);
-        g.gain.setValueAtTime(vol * (fIdx === 0 ? 0.24 : 0.15), start + honkDur - 0.025);
-        g.gain.exponentialRampToValueAtTime(0.001, start + honkDur);
+    const g1 = ctx.createGain();
+    g1.gain.value = 0.58;
+    const g2 = ctx.createGain();
+    g2.gain.value = 0.42;
 
-        osc.connect(g);
-        g.connect(bp);
-        osc.start(start);
-        osc.stop(start + honkDur + 0.015);
-      }
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.setValueAtTime(300, now);
+
+    const peaking = ctx.createBiquadFilter();
+    peaking.type = 'peaking';
+    peaking.frequency.setValueAtTime(1180, now);
+    peaking.Q.value = 1.8;
+    peaking.gain.value = 7;
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(2500, now);
+    lp.Q.value = 1.0;
+
+    const envGain = ctx.createGain();
+    envGain.gain.setValueAtTime(0.0001, now);
+
+    osc1.connect(g1);
+    osc2.connect(g2);
+    g1.connect(hp);
+    g2.connect(hp);
+    hp.connect(peaking);
+    peaking.connect(lp);
+    lp.connect(envGain);
+    envGain.connect(dest);
+
+    for (let i = 0; i < schedule.length; i++) {
+      const { start: offset, duration } = schedule[i];
+      const start = now + offset;
+      const attackEnd = start + 0.014;
+      const releaseStart = Math.max(attackEnd + 0.01, start + duration - 0.022);
+      const end = start + duration;
+
+      osc1.frequency.setValueAtTime(f1 * 0.985, start);
+      osc1.frequency.linearRampToValueAtTime(f1, attackEnd);
+      osc2.frequency.setValueAtTime(f2 * 0.985, start);
+      osc2.frequency.linearRampToValueAtTime(f2, attackEnd);
+
+      envGain.gain.setValueAtTime(0.0001, start);
+      envGain.gain.linearRampToValueAtTime(vol * 0.44, attackEnd);
+      envGain.gain.linearRampToValueAtTime(vol * 0.38, releaseStart);
+      envGain.gain.exponentialRampToValueAtTime(0.0001, end);
+      envGain.gain.setValueAtTime(0.0001, end + 0.004);
     }
+
+    const last = schedule[schedule.length - 1];
+    const stopAt = now + last.start + last.duration + 0.04;
+
+    let stopped = false;
+    const stopAlarm = () => {
+      if (stopped) return;
+      stopped = true;
+      this.activeCarAlarms.delete(stopAlarm);
+      try {
+        const t = ctx.currentTime;
+        envGain.gain.cancelScheduledValues(t);
+        envGain.gain.setValueAtTime(Math.max(0.0001, envGain.gain.value), t);
+        envGain.gain.linearRampToValueAtTime(0.0001, t + 0.02);
+        osc1.stop(t + 0.03);
+        osc2.stop(t + 0.03);
+      } catch {
+        // Oscillators may already be stopped
+      }
+    };
+
+    this.activeCarAlarms.add(stopAlarm);
+    osc1.onended = () => {
+      stopped = true;
+      this.activeCarAlarms.delete(stopAlarm);
+      try {
+        envGain.disconnect();
+      } catch {
+        // Ignore disconnect errors on already torn down audio graph
+      }
+    };
+
+    osc1.start(now);
+    osc2.start(now);
+    osc1.stop(stopAt);
+    osc2.stop(stopAt);
   }
 
   /**

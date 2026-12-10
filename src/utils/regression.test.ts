@@ -73,11 +73,17 @@ import {
 } from './occlusion';
 import { GameMode, GameStatus, LadderState, MatchState, VisualState, VoxelObject } from '../types';
 import {
+  CAR_ALARM_DURATION,
+  CAR_ALARM_HONK_COUNT,
+  CAR_ALARM_HONK_DURATION,
+  CAR_ALARM_HONK_INTERVAL,
   computeHidePropExitPos,
   extractCarProps,
   extractHideProps,
   findHidePropForEntry,
   findTriggeredCar,
+  getCarAlarmHonkSchedule,
+  isCarAlarmHonkActive,
 } from './interactiveProps';
 import { computeMatchMedals, createEmptyMatchPlayerStats } from './medals';
 import { generateDistributedFlags } from './flags';
@@ -6710,8 +6716,30 @@ describe('fun medals, interactive props, cushions, and climbable streetlamps', (
     expect(reachedTop).toBe(true);
   });
 
-  it('plays car alarm, cushion bounce, and hide prop toggle sounds safely without throwing', () => {
+  it('plays sequential 5-second car alarm, cushion bounce, and hide prop toggle sounds safely without throwing', () => {
+    expect(CAR_ALARM_DURATION).toBe(5.0);
+    const schedule = getCarAlarmHonkSchedule();
+    expect(schedule.length).toBe(CAR_ALARM_HONK_COUNT);
+    expect(schedule.length).toBeGreaterThanOrEqual(8);
+    expect(schedule[0].start).toBe(0);
+    const last = schedule[schedule.length - 1];
+    expect(last.start + last.duration).toBeGreaterThanOrEqual(4.5);
+    expect(last.start + last.duration).toBeLessThanOrEqual(5.2);
+    for (let i = 0; i < schedule.length; i++) {
+      if (i > 0) expect(schedule[i].start).toBeGreaterThan(schedule[i - 1].start);
+      expect(isCarAlarmHonkActive(schedule[i].start + 0.05)).toBe(true);
+      if (i < schedule.length - 1) {
+        expect(isCarAlarmHonkActive(schedule[i].start + CAR_ALARM_HONK_DURATION + 0.05)).toBe(
+          false,
+        );
+        expect(CAR_ALARM_HONK_INTERVAL).toBeGreaterThan(CAR_ALARM_HONK_DURATION);
+      }
+    }
+    expect(isCarAlarmHonkActive(-0.1)).toBe(false);
+    expect(isCarAlarmHonkActive(5.0)).toBe(false);
+
     expect(() => soundEffects.playCarAlarm({ distance: 0, pan: 0 })).not.toThrow();
+    expect(() => soundEffects.stopCarAlarms()).not.toThrow();
     expect(() => soundEffects.playCushionBounce({ isFabric: true })).not.toThrow();
     expect(() => soundEffects.playCushionBounce({ isFabric: false })).not.toThrow();
     expect(() => soundEffects.playHidePropToggle(true, 'bin')).not.toThrow();

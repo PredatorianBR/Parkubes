@@ -2,9 +2,33 @@ import { VoxelObject } from '../types';
 import { isDownwardChimneyInput } from './doors';
 import { MAP_BOUND_MARGIN, PLAYER_RADIUS, SpatialHashGrid } from './physics';
 
-export const CAR_ALARM_DURATION = 4.5;
+export const CAR_ALARM_DURATION = 5.0;
 export const CAR_ALARM_COOLDOWN = 1.5;
 export const CAR_ALARM_NOISE = 28.0;
+export const CAR_ALARM_HONK_COUNT = 11;
+export const CAR_ALARM_HONK_INTERVAL = 0.47;
+export const CAR_ALARM_HONK_DURATION = 0.23;
+
+export function getCarAlarmHonkSchedule(
+  honkCount = CAR_ALARM_HONK_COUNT,
+  interval = CAR_ALARM_HONK_INTERVAL,
+  duration = CAR_ALARM_HONK_DURATION,
+): Array<{ start: number; duration: number }> {
+  const schedule: Array<{ start: number; duration: number }> = [];
+  for (let i = 0; i < honkCount; i++) {
+    schedule.push({
+      start: Number((i * interval).toFixed(4)),
+      duration,
+    });
+  }
+  return schedule;
+}
+
+export function isCarAlarmHonkActive(elapsedSec: number): boolean {
+  const totalEnd = (CAR_ALARM_HONK_COUNT - 1) * CAR_ALARM_HONK_INTERVAL + CAR_ALARM_HONK_DURATION;
+  if (elapsedSec < 0 || elapsedSec >= totalEnd) return false;
+  return elapsedSec % CAR_ALARM_HONK_INTERVAL < CAR_ALARM_HONK_DURATION;
+}
 
 export const HIDE_PROP_SPOT_RANGE = 13.5;
 export const HIDE_PROP_PEEK_HEAD_Y = 3.45;

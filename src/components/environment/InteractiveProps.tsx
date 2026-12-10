@@ -2,6 +2,7 @@ import React, { useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { VoxelObject } from '../../types';
+import { CAR_ALARM_DURATION, isCarAlarmHonkActive } from '../../utils/interactiveProps';
 
 const tempObj = new THREE.Object3D();
 const parentMat = new THREE.Matrix4();
@@ -65,7 +66,6 @@ export const VoxelCars = React.memo(function VoxelCars({
   const trimRef = useRef<THREE.InstancedMesh>(null);
   const headLightRef = useRef<THREE.InstancedMesh>(null);
   const tailLightRef = useRef<THREE.InstancedMesh>(null);
-  const beaconRef = useRef<THREE.InstancedMesh>(null);
   const hadActiveAlarmRef = useRef(false);
 
   const carMeta = useMemo(
@@ -92,9 +92,8 @@ export const VoxelCars = React.memo(function VoxelCars({
     const trim = trimRef.current;
     const head = headLightRef.current;
     const tail = tailLightRef.current;
-    const beacon = beaconRef.current;
 
-    if (!body || !cabin || !glass || !wheel || !hub || !trim || !head || !tail || !beacon) return;
+    if (!body || !cabin || !glass || !wheel || !hub || !trim || !head || !tail) return;
 
     for (let i = 0; i < count; i++) {
       const c = carMeta[i];
@@ -151,10 +150,6 @@ export const VoxelCars = React.memo(function VoxelCars({
         );
         tail.setColorAt(i * 2 + s, tempColor.set('#dc2626'));
       }
-
-      // Alarm beacon hidden when idle
-      setPartMatrix(beacon, i, c.px, c.py, c.pz, c.rotY, -0.26, 1.65, 0, 0.001, 0.001, 0.001);
-      beacon.setColorAt(i, tempColor.set('#ef4444'));
     }
 
     body.instanceMatrix.needsUpdate = true;
@@ -169,17 +164,14 @@ export const VoxelCars = React.memo(function VoxelCars({
     if (head.instanceColor) head.instanceColor.needsUpdate = true;
     tail.instanceMatrix.needsUpdate = true;
     if (tail.instanceColor) tail.instanceColor.needsUpdate = true;
-    beacon.instanceMatrix.needsUpdate = true;
-    if (beacon.instanceColor) beacon.instanceColor.needsUpdate = true;
   }, [count, carMeta]);
 
-  useFrame(({ clock }) => {
+  useFrame(() => {
     if (count === 0) return;
     const alarms = activeCarAlarmsRef?.current;
     const head = headLightRef.current;
     const tail = tailLightRef.current;
-    const beacon = beaconRef.current;
-    if (!head || !tail || !beacon) return;
+    if (!head || !tail) return;
 
     const now = performance.now();
     let anyActive = false;
@@ -195,37 +187,20 @@ export const VoxelCars = React.memo(function VoxelCars({
     if (!anyActive && !hadActiveAlarmRef.current) return;
     hadActiveAlarmRef.current = anyActive;
 
-    const flashPhase = Math.floor(clock.elapsedTime * 11) % 2 === 0;
-
     for (let i = 0; i < count; i++) {
       const c = carMeta[i];
       const expiresAt = alarms?.get(c.id) ?? 0;
       const isAlarming = expiresAt > now;
 
       if (isAlarming) {
-        const pulseScale = flashPhase ? 1.15 : 0.72;
-        setPartMatrix(
-          beacon,
-          i,
-          c.px,
-          c.py,
-          c.pz,
-          c.rotY,
-          -0.26,
-          1.7,
-          0,
-          0.64 * pulseScale,
-          0.32 * pulseScale,
-          0.64 * pulseScale,
-        );
-        beacon.setColorAt(i, tempColor.set(flashPhase ? '#ef4444' : '#facc15'));
+        const elapsedSec = Math.max(0, CAR_ALARM_DURATION - (expiresAt - now) / 1000);
+        const honkOn = isCarAlarmHonkActive(elapsedSec);
 
         for (let s = 0; s < 2; s++) {
-          head.setColorAt(i * 2 + s, tempColor.set(flashPhase ? '#ffffff' : '#ef4444'));
-          tail.setColorAt(i * 2 + s, tempColor.set(flashPhase ? '#facc15' : '#ef4444'));
+          head.setColorAt(i * 2 + s, tempColor.set(honkOn ? '#ffffff' : '#a16207'));
+          tail.setColorAt(i * 2 + s, tempColor.set(honkOn ? '#facc15' : '#7f1d1d'));
         }
       } else {
-        setPartMatrix(beacon, i, c.px, c.py, c.pz, c.rotY, -0.26, 1.65, 0, 0.001, 0.001, 0.001);
         for (let s = 0; s < 2; s++) {
           head.setColorAt(i * 2 + s, tempColor.set('#fef08a'));
           tail.setColorAt(i * 2 + s, tempColor.set('#dc2626'));
@@ -233,8 +208,6 @@ export const VoxelCars = React.memo(function VoxelCars({
       }
     }
 
-    beacon.instanceMatrix.needsUpdate = true;
-    if (beacon.instanceColor) beacon.instanceColor.needsUpdate = true;
     if (head.instanceColor) head.instanceColor.needsUpdate = true;
     if (tail.instanceColor) tail.instanceColor.needsUpdate = true;
   });
@@ -297,10 +270,6 @@ export const VoxelCars = React.memo(function VoxelCars({
         args={[undefined, undefined, count * 2]}
         frustumCulled={false}
       >
-        <boxGeometry args={[1, 1, 1]} />
-        <meshBasicMaterial toneMapped={false} />
-      </instancedMesh>
-      <instancedMesh ref={beaconRef} args={[undefined, undefined, count]} frustumCulled={false}>
         <boxGeometry args={[1, 1, 1]} />
         <meshBasicMaterial toneMapped={false} />
       </instancedMesh>

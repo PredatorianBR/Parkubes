@@ -653,6 +653,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
     useEffect(() => {
       return () => {
         soundEffects.updateRiverAmbience({ active: false, distance: 999, flow: 0, pan: 0 });
+        soundEffects.stopCarAlarms();
       };
     }, []);
 
@@ -818,6 +819,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         lastPlayerHouseExitRef.current = null;
         activeCarAlarmsRef.current.clear();
         carAlarmCooldownRef.current.clear();
+        soundEffects.stopCarAlarms();
         wasClimbingPoleRef.current = false;
         if (clearHomeownerAnger) {
           homeownerStateByBuildingRef.current.clear();
@@ -1112,6 +1114,11 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
     useEffect(() => {
       if (status === GameStatus.IDLE) {
         prepZoomAnimRef.current.active = false;
+        activeCarAlarmsRef.current.clear();
+        carAlarmCooldownRef.current.clear();
+        soundEffects.stopCarAlarms();
+      } else if (status === GameStatus.PAUSED) {
+        soundEffects.stopCarAlarms();
       }
     }, [status]);
 
@@ -1121,6 +1128,8 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         roundEndedRef.current = false;
       }
       if (status === GameStatus.ROUND_OVER || status === GameStatus.GAME_OVER) {
+        activeCarAlarmsRef.current.clear();
+        soundEffects.stopCarAlarms();
         const recordedWinner =
           props.match.roundWinners.length > 0
             ? props.match.roundWinners[props.match.roundWinners.length - 1]
