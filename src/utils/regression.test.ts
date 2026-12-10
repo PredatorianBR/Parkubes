@@ -6299,8 +6299,8 @@ describe('fun medals, interactive props, cushions, and climbable streetlamps', (
     const objs: VoxelObject[] = [
       {
         id: 'car-h',
-        position: [10, 0.86, 4],
-        scale: [3.8, 1.72, 1.9],
+        position: [10, 2.95 / 2, 4],
+        scale: [5.6, 2.95, 2.85],
         rotation: 0,
         color: '#ef4444',
         hasAlarm: true,
@@ -6308,8 +6308,8 @@ describe('fun medals, interactive props, cushions, and climbable streetlamps', (
       },
       {
         id: 'car-v',
-        position: [-12, 0.86, -8],
-        scale: [3.8, 1.72, 1.9],
+        position: [-12, 2.95 / 2, -8],
+        scale: [5.6, 2.95, 2.85],
         rotation: Math.PI / 2,
         color: '#3b82f6',
         hasAlarm: true,
@@ -6317,16 +6317,16 @@ describe('fun medals, interactive props, cushions, and climbable streetlamps', (
       },
       {
         id: 'bin-1',
-        position: [4, 1.175, -6],
-        scale: [1.7, 2.35, 1.7],
+        position: [4, 3.05 / 2, -6],
+        scale: [2.5, 3.05, 2.5],
         rotation: 0,
         color: '#334155',
         type: 'bin',
       },
       {
         id: 'crate-1',
-        position: [-6, 1.175, 12],
-        scale: [1.7, 2.35, 1.7],
+        position: [-6, 3.05 / 2, 12],
+        scale: [2.5, 3.05, 2.5],
         rotation: 0,
         color: '#a16207',
         type: 'crate',
@@ -6335,34 +6335,34 @@ describe('fun medals, interactive props, cushions, and climbable streetlamps', (
 
     const cars = extractCarProps(objs);
     expect(cars.length).toBe(2);
-    expect(findTriggeredCar(10.5, 1.72, 4.1, cars)?.id).toBe('car-h');
-    expect(findTriggeredCar(-11.8, 1.72, -6.6, cars)?.id).toBe('car-v');
+    expect(findTriggeredCar(10.5, 2.95, 4.1, cars)?.id).toBe('car-h');
+    expect(findTriggeredCar(-11.8, 2.95, -6.6, cars)?.id).toBe('car-v');
     expect(findTriggeredCar(10.5, 0, 4.1, cars)).toBeNull();
-    expect(findTriggeredCar(30, 1.72, 4.1, cars)).toBeNull();
+    expect(findTriggeredCar(30, 2.95, 4.1, cars)).toBeNull();
 
     const hideProps = extractHideProps(objs);
     expect(hideProps.length).toBe(2);
 
     // Side-push entry into bin from ground
-    const sideMatch = findHidePropForEntry(2.5, 0, -6.0, 1, 0, 0, -1, hideProps);
+    const sideMatch = findHidePropForEntry(1.8, 0, -6.0, 1, 0, 0, -1, hideProps);
     expect(sideMatch?.id).toBe('bin-1');
 
     // Downward input entry on top of crate
-    const topMatch = findHidePropForEntry(-6.0, 2.35, 12.0, 0, 1, 0, -1, hideProps);
+    const topMatch = findHidePropForEntry(-6.0, 3.05, 12.0, 0, 1, 0, -1, hideProps);
     expect(topMatch?.id).toBe('crate-1');
 
     // Safe exit outside bin collider and within map bounds
     const grid = new SpatialHashGrid(60);
     grid.insert({
-      minX: 4 - 0.85,
+      minX: 4 - 1.25,
       minY: 0,
-      minZ: -6 - 0.85,
-      maxX: 4 + 0.85,
-      maxY: 2.35,
-      maxZ: -6 + 0.85,
+      minZ: -6 - 1.25,
+      maxX: 4 + 1.25,
+      maxY: 3.05,
+      maxZ: -6 + 1.25,
     });
     const exitPos = computeHidePropExitPos(hideProps[0], 1, 0, 60, grid);
-    expect(Math.hypot(exitPos.x - 4, exitPos.z - -6)).toBeGreaterThan(1.1);
+    expect(Math.hypot(exitPos.x - 4, exitPos.z - -6)).toBeGreaterThan(1.5);
     expect(grid.isBlocked(exitPos.x, 0, exitPos.z, 0.5)).toBe(false);
   });
 
@@ -6420,10 +6420,16 @@ describe('fun medals, interactive props, cushions, and climbable streetlamps', (
           }
         } else if (obj.type === 'car') {
           carsCount++;
+          expect(obj.scale[0]).toBeGreaterThanOrEqual(5.0);
+          expect(obj.scale[1]).toBeGreaterThanOrEqual(2.7);
         } else if (obj.type === 'tractor') {
           tractorsCount++;
+          expect(obj.scale[0]).toBeGreaterThanOrEqual(4.0);
+          expect(obj.scale[1]).toBeGreaterThanOrEqual(3.2);
         } else if (obj.type === 'dumpster') {
           dumpstersCount++;
+          expect(obj.scale[0]).toBeGreaterThanOrEqual(3.6);
+          expect(obj.scale[1]).toBeGreaterThanOrEqual(2.5);
           const cushion = level.collisionGrid.getCushionInfoAt(
             obj.position[0],
             obj.position[2],
@@ -6432,6 +6438,8 @@ describe('fun medals, interactive props, cushions, and climbable streetlamps', (
           expect(cushion).toEqual({ cushioned: true, bounceStrength: 0 });
         } else if (obj.type === 'bin' || obj.type === 'crate') {
           hidePropsCount++;
+          expect(obj.scale[0]).toBeGreaterThanOrEqual(2.3);
+          expect(obj.scale[1]).toBeGreaterThanOrEqual(2.9);
         } else if (obj.type === 'hydrant') {
           hydrantsCount++;
           expect(level.collisionGrid.isBlocked(obj.position[0], 0.3, obj.position[2], 0.25)).toBe(

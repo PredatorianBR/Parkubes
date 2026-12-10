@@ -2683,68 +2683,6 @@ export const generateCityLevel = (
     }
   }
 
-  // Bushes open-grass scatter (scaled by ratios.bushes, strictly 0 when disabled)
-  const bushRatio = Math.max(0, settings.ratios.bushes ?? 0);
-  if (bushRatio > 0 && size - 2 - MIN_WALKABLE_GAP >= MIN_WALKABLE_GAP) {
-    const scatterBushCount = Math.min(18, Math.floor((size / 20) * (bushRatio / 10) * 1.2));
-    const maxOrigin = size - 2 - MIN_WALKABLE_GAP;
-    for (let i = 0; i < scatterBushCount; i++) {
-      let attempts = 25;
-      while (attempts > 0) {
-        const x = MIN_WALKABLE_GAP + Math.floor(Math.random() * (maxOrigin - MIN_WALKABLE_GAP + 1));
-        const z = MIN_WALKABLE_GAP + Math.floor(Math.random() * (maxOrigin - MIN_WALKABLE_GAP + 1));
-
-        let grassClear = true;
-        for (let dx = 0; dx < 2 && grassClear; dx++) {
-          for (let dz = 0; dz < 2; dz++) {
-            if (sGrid[(x + dx) * GRID_SCALE]?.[(z + dz) * GRID_SCALE] !== 0) {
-              grassClear = false;
-              break;
-            }
-          }
-        }
-
-        if (grassClear) {
-          for (let dx = -MIN_WALKABLE_GAP; dx < 2 + MIN_WALKABLE_GAP && grassClear; dx++) {
-            for (let dz = -MIN_WALKABLE_GAP; dz < 2 + MIN_WALKABLE_GAP; dz++) {
-              const nx = x + dx;
-              const nz = z + dz;
-              if (nx < 0 || nx >= size || nz < 0 || nz >= size) continue;
-              if (
-                tGrid[nx][nz] !== 0 ||
-                chimneyProtrusionTiles.has(`${nx},${nz}`) ||
-                isWaterLogic(nx - halfSize, nz - halfSize)
-              ) {
-                grassClear = false;
-                break;
-              }
-            }
-          }
-        }
-
-        if (grassClear) {
-          for (let dx = 0; dx < 2; dx++) {
-            for (let dz = 0; dz < 2; dz++) {
-              tGrid[x + dx][z + dz] = 6;
-            }
-          }
-          const w = 1.35 + Math.random() * 0.4;
-          const d = 1.35 + Math.random() * 0.4;
-          const h = BUSH_MIN_HEIGHT + Math.random() * (BUSH_MAX_HEIGHT - BUSH_MIN_HEIGHT);
-          objects.push({
-            id: uid(`bush-scatter-${x}-${z}-${i}`),
-            position: [x - halfSize + 1, h / 2, z - halfSize + 1],
-            scale: [w, h, d],
-            color: colors.bush[Math.floor(Math.random() * colors.bush.length)],
-            type: 'bush',
-          });
-          break;
-        }
-        attempts--;
-      }
-    }
-  }
-
   // Interactive Street & Yard Props (Cars with alarms, Tractors near farms, Dumpsters, Bins/Crates, Streetlamps, Hydrants)
   const doorAndLadderClearance = new Set<string>();
   const markClearanceRadius = (wx: number, wz: number, radiusTiles: number) => {
@@ -2891,35 +2829,37 @@ export const generateCityLevel = (
     const tier2: PropCandidate[] = [];
     for (let gx = MIN_WALKABLE_GAP; gx < size - MIN_WALKABLE_GAP; gx++) {
       for (let gz = MIN_WALKABLE_GAP; gz < size - MIN_WALKABLE_GAP; gz++) {
-        const sh = shapes[(gx + gz) % shapes.length];
-        if (canPlaceGroundProp(gx, gz, sh.tw, sh.td, preferredSurface, MIN_WALKABLE_GAP)) {
-          if (!extraFilter || extraFilter(gx, gz, sh.tw, sh.td, 1)) {
-            tier1.push({
-              gx,
-              gz,
-              tw: sh.tw,
-              td: sh.td,
-              horiz: sh.horiz,
-              cxP: gx - halfSize + sh.tw / 2,
-              czP: gz - halfSize + sh.td / 2,
-              tier: 1,
-            });
-          }
-        } else if (
-          fallbackSurface &&
-          canPlaceGroundProp(gx, gz, sh.tw, sh.td, fallbackSurface, MIN_WALKABLE_GAP)
-        ) {
-          if (!extraFilter || extraFilter(gx, gz, sh.tw, sh.td, 2)) {
-            tier2.push({
-              gx,
-              gz,
-              tw: sh.tw,
-              td: sh.td,
-              horiz: sh.horiz,
-              cxP: gx - halfSize + sh.tw / 2,
-              czP: gz - halfSize + sh.td / 2,
-              tier: 2,
-            });
+        for (let si = 0; si < shapes.length; si++) {
+          const sh = shapes[si];
+          if (canPlaceGroundProp(gx, gz, sh.tw, sh.td, preferredSurface, MIN_WALKABLE_GAP)) {
+            if (!extraFilter || extraFilter(gx, gz, sh.tw, sh.td, 1)) {
+              tier1.push({
+                gx,
+                gz,
+                tw: sh.tw,
+                td: sh.td,
+                horiz: sh.horiz,
+                cxP: gx - halfSize + sh.tw / 2,
+                czP: gz - halfSize + sh.td / 2,
+                tier: 1,
+              });
+            }
+          } else if (
+            fallbackSurface &&
+            canPlaceGroundProp(gx, gz, sh.tw, sh.td, fallbackSurface, MIN_WALKABLE_GAP)
+          ) {
+            if (!extraFilter || extraFilter(gx, gz, sh.tw, sh.td, 2)) {
+              tier2.push({
+                gx,
+                gz,
+                tw: sh.tw,
+                td: sh.td,
+                horiz: sh.horiz,
+                cxP: gx - halfSize + sh.tw / 2,
+                czP: gz - halfSize + sh.td / 2,
+                tier: 2,
+              });
+            }
           }
         }
       }
@@ -2944,71 +2884,22 @@ export const generateCityLevel = (
   const CAR_COLORS = ['#ef4444', '#3b82f6', '#eab308', '#e2e8f0', '#475569', '#10b981', '#f97316'];
   const mapScaleFactor = Math.max(0.75, size / 96);
 
-  // 1. Parked Cars with Alarms along Streets & Urban Parking Bays
-  const targetCars = Math.round((4 + Math.floor(Math.random() * 4)) * mapScaleFactor);
-  const placedCars: [number, number][] = [];
-  const carCandidates = collectPropCandidates(
-    [
-      { tw: 4, td: 2, horiz: true },
-      { tw: 2, td: 4, horiz: false },
-    ],
-    (s) => s === 2,
-    (s) => s === 0 || s === 2 || s === 3,
-    (gx, gz, tw, td, tier) => {
-      if (tier === 1) return true;
-      const midX = gx + Math.floor(tw / 2);
-      const midZ = gz + Math.floor(td / 2);
-      return hasStreetOrYardNeighbor(gx, gz) || hasStreetOrYardNeighbor(midX, midZ);
-    },
-  );
-  for (let ci = 0; ci < carCandidates.length && placedCars.length < targetCars; ci++) {
-    const c = carCandidates[ci];
-    if (placedCars.some(([px, pz]) => Math.hypot(px - c.cxP, pz - c.czP) < 9)) continue;
-    if (
-      !canPlaceGroundProp(
-        c.gx,
-        c.gz,
-        c.tw,
-        c.td,
-        (s) => s === 0 || s === 2 || s === 3,
-        MIN_WALKABLE_GAP,
-      )
-    ) {
-      continue;
-    }
-
-    occupyPropTiles(c.gx, c.gz, c.tw, c.td);
-    if (c.tier === 2) paintPropFootprint(c.gx, c.gz, c.tw, c.td, 2);
-    placedCars.push([c.cxP, c.czP]);
-    const color = CAR_COLORS[Math.floor(Math.random() * CAR_COLORS.length)];
-    objects.push({
-      id: uid(`car-${c.gx}-${c.gz}-${placedCars.length}`),
-      position: [c.cxP, 1.72 / 2, c.czP],
-      scale: [3.8, 1.72, 1.9],
-      rotation: c.horiz ? 0 : Math.PI / 2,
-      color,
-      accentColor: '#e0f2fe',
-      hasAlarm: true,
-      type: 'car',
-    });
-  }
-
-  // 2. Farm Tractors near cultivated fields
+  // 1. Farm Tractors near cultivated fields (placed first so farms retain adjacent heavy machinery)
   const farmPresent = currentArea.farm > 0;
   if (farmPresent) {
     const targetTractors = Math.max(
       1,
-      Math.round((2 + Math.floor(Math.random() * 2)) * mapScaleFactor),
+      Math.round((2 + Math.floor(Math.random() * 2)) * (size / 96)),
     );
     const placedTractors: [number, number][] = [];
     const tractorCandidates = collectPropCandidates(
       [
-        { tw: 3, td: 2, horiz: true },
-        { tw: 2, td: 3, horiz: false },
+        { tw: 5, td: 3, horiz: true },
+        { tw: 3, td: 5, horiz: false },
       ],
       (s) => s === 0 || s === 3 || s === 2,
       null,
-      (gx, gz, tw, td) => hasFarmNeighbor(gx + Math.floor(tw / 2), gz + Math.floor(td / 2), 2, 11),
+      (gx, gz, tw, td) => hasFarmNeighbor(gx + Math.floor(tw / 2), gz + Math.floor(td / 2), 2, 13),
     );
     for (
       let ti = 0;
@@ -3035,8 +2926,8 @@ export const generateCityLevel = (
       const isGreen = Math.random() < 0.65;
       objects.push({
         id: uid(`tractor-${c.gx}-${c.gz}-${placedTractors.length}`),
-        position: [c.cxP, 1.8 / 2, c.czP],
-        scale: [2.8, 1.8, 1.9],
+        position: [c.cxP, 3.45 / 2, c.czP],
+        scale: [4.5, 3.45, 2.9],
         rotation: c.horiz ? 0 : Math.PI / 2,
         color: isGreen ? '#16a34a' : '#dc2626',
         accentColor: '#facc15',
@@ -3045,13 +2936,65 @@ export const generateCityLevel = (
     }
   }
 
+  // 2. Parked Cars with Alarms along Streets & Urban Parking Bays
+  const targetCars = Math.max(2, Math.round((3 + Math.floor(Math.random() * 3)) * (size / 96)));
+  const placedCars: [number, number][] = [];
+  const carCandidates = collectPropCandidates(
+    [
+      { tw: 6, td: 3, horiz: true },
+      { tw: 3, td: 6, horiz: false },
+    ],
+    (s) => s === 2,
+    (s) => s === 0 || s === 2 || s === 3,
+    (gx, gz, tw, td, tier) => {
+      if (tier === 1) return true;
+      const midX = gx + Math.floor(tw / 2);
+      const midZ = gz + Math.floor(td / 2);
+      return hasStreetOrYardNeighbor(gx, gz) || hasStreetOrYardNeighbor(midX, midZ);
+    },
+  );
+  for (let ci = 0; ci < carCandidates.length && placedCars.length < targetCars; ci++) {
+    const c = carCandidates[ci];
+    if (placedCars.some(([px, pz]) => Math.hypot(px - c.cxP, pz - c.czP) < 9.5)) continue;
+    if (
+      !canPlaceGroundProp(
+        c.gx,
+        c.gz,
+        c.tw,
+        c.td,
+        (s) => s === 0 || s === 2 || s === 3,
+        MIN_WALKABLE_GAP,
+      )
+    ) {
+      continue;
+    }
+
+    occupyPropTiles(c.gx, c.gz, c.tw, c.td);
+    if (c.tier === 2) paintPropFootprint(c.gx, c.gz, c.tw, c.td, 2);
+    placedCars.push([c.cxP, c.czP]);
+    const color = CAR_COLORS[Math.floor(Math.random() * CAR_COLORS.length)];
+    objects.push({
+      id: uid(`car-${c.gx}-${c.gz}-${placedCars.length}`),
+      position: [c.cxP, 2.95 / 2, c.czP],
+      scale: [5.6, 2.95, 2.85],
+      rotation: c.horiz ? 0 : Math.PI / 2,
+      color,
+      accentColor: '#e0f2fe',
+      hasAlarm: true,
+      type: 'car',
+    });
+  }
+
   // 3. Shock-Absorbing Dumpsters in yards & street edges
-  const targetDumpsters = Math.round((3 + Math.floor(Math.random() * 4)) * mapScaleFactor);
+  const targetDumpsters = Math.max(
+    2,
+    Math.round((3 + Math.floor(Math.random() * 3)) * (size / 96)),
+  );
   const placedDumpsters: [number, number][] = [];
   const dumpsterCandidates = collectPropCandidates(
     [
-      { tw: 3, td: 2, horiz: true },
-      { tw: 2, td: 3, horiz: false },
+      { tw: 4, td: 3, horiz: true },
+      { tw: 3, td: 4, horiz: false },
     ],
     (s) => s === 2 || s === 3,
     (s) => s === 0 || s === 2 || s === 3,
@@ -3087,8 +3030,8 @@ export const generateCityLevel = (
     placedDumpsters.push([c.cxP, c.czP]);
     objects.push({
       id: uid(`dumpster-${c.gx}-${c.gz}-${placedDumpsters.length}`),
-      position: [c.cxP, 1.75 / 2, c.czP],
-      scale: [2.6, 1.75, 1.8],
+      position: [c.cxP, 2.7 / 2, c.czP],
+      scale: [3.9, 2.7, 2.7],
       rotation: c.horiz ? 0 : Math.PI / 2,
       color: Math.random() < 0.6 ? '#166534' : '#1e3a5f',
       accentColor: '#1e293b',
@@ -3097,10 +3040,13 @@ export const generateCityLevel = (
   }
 
   // 4. Semi-Effective Street Hideouts: Open Bins & Wooden Crates
-  const targetHideProps = Math.round((5 + Math.floor(Math.random() * 4)) * mapScaleFactor);
+  const targetHideProps = Math.max(
+    2,
+    Math.round((5 + Math.floor(Math.random() * 4)) * (size / 96)),
+  );
   const placedHideProps: [number, number][] = [];
   const hideCandidates = collectPropCandidates(
-    [{ tw: 2, td: 2, horiz: true }],
+    [{ tw: 3, td: 3, horiz: true }],
     (s) => s === 2 || s === 3,
     (s) => s === 0 || s === 2 || s === 3,
     (gx, gz, tw, td, tier) => {
@@ -3112,7 +3058,7 @@ export const generateCityLevel = (
   );
   for (let hi = 0; hi < hideCandidates.length && placedHideProps.length < targetHideProps; hi++) {
     const c = hideCandidates[hi];
-    if (placedHideProps.some(([px, pz]) => Math.hypot(px - c.cxP, pz - c.czP) < 7.5)) continue;
+    if (placedHideProps.some(([px, pz]) => Math.hypot(px - c.cxP, pz - c.czP) < 8)) continue;
     if (
       !canPlaceGroundProp(
         c.gx,
@@ -3133,8 +3079,8 @@ export const generateCityLevel = (
     const isBin = idx % 2 === 0;
     objects.push({
       id: uid(`${isBin ? 'bin' : 'crate'}-${c.gx}-${c.gz}-${idx}`),
-      position: [c.cxP, 2.35 / 2, c.czP],
-      scale: [1.7, 2.35, 1.7],
+      position: [c.cxP, 3.05 / 2, c.czP],
+      scale: [2.5, 3.05, 2.5],
       rotation: Math.floor(Math.random() * 4) * (Math.PI / 2),
       color: isBin ? '#334155' : '#a16207',
       accentColor: isBin ? '#64748b' : '#713f12',
@@ -3196,6 +3142,68 @@ export const generateCityLevel = (
         type: 'hydrant',
       });
       break;
+    }
+  }
+
+  // Bushes open-grass scatter (placed after larger interactive props so compact maps keep vehicle bays free)
+  const bushRatio = Math.max(0, settings.ratios.bushes ?? 0);
+  if (bushRatio > 0 && size - 2 - MIN_WALKABLE_GAP >= MIN_WALKABLE_GAP) {
+    const scatterBushCount = Math.min(18, Math.floor((size / 20) * (bushRatio / 10) * 1.2));
+    const maxOrigin = size - 2 - MIN_WALKABLE_GAP;
+    for (let i = 0; i < scatterBushCount; i++) {
+      let attempts = 25;
+      while (attempts > 0) {
+        const x = MIN_WALKABLE_GAP + Math.floor(Math.random() * (maxOrigin - MIN_WALKABLE_GAP + 1));
+        const z = MIN_WALKABLE_GAP + Math.floor(Math.random() * (maxOrigin - MIN_WALKABLE_GAP + 1));
+
+        let grassClear = true;
+        for (let dx = 0; dx < 2 && grassClear; dx++) {
+          for (let dz = 0; dz < 2; dz++) {
+            if (sGrid[(x + dx) * GRID_SCALE]?.[(z + dz) * GRID_SCALE] !== 0) {
+              grassClear = false;
+              break;
+            }
+          }
+        }
+
+        if (grassClear) {
+          for (let dx = -MIN_WALKABLE_GAP; dx < 2 + MIN_WALKABLE_GAP && grassClear; dx++) {
+            for (let dz = -MIN_WALKABLE_GAP; dz < 2 + MIN_WALKABLE_GAP; dz++) {
+              const nx = x + dx;
+              const nz = z + dz;
+              if (nx < 0 || nx >= size || nz < 0 || nz >= size) continue;
+              if (
+                tGrid[nx][nz] !== 0 ||
+                chimneyProtrusionTiles.has(`${nx},${nz}`) ||
+                isWaterLogic(nx - halfSize, nz - halfSize)
+              ) {
+                grassClear = false;
+                break;
+              }
+            }
+          }
+        }
+
+        if (grassClear) {
+          for (let dx = 0; dx < 2; dx++) {
+            for (let dz = 0; dz < 2; dz++) {
+              tGrid[x + dx][z + dz] = 6;
+            }
+          }
+          const w = 1.35 + Math.random() * 0.4;
+          const d = 1.35 + Math.random() * 0.4;
+          const h = BUSH_MIN_HEIGHT + Math.random() * (BUSH_MAX_HEIGHT - BUSH_MIN_HEIGHT);
+          objects.push({
+            id: uid(`bush-scatter-${x}-${z}-${i}`),
+            position: [x - halfSize + 1, h / 2, z - halfSize + 1],
+            scale: [w, h, d],
+            color: colors.bush[Math.floor(Math.random() * colors.bush.length)],
+            type: 'bush',
+          });
+          break;
+        }
+        attempts--;
+      }
     }
   }
 

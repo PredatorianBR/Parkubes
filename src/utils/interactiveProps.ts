@@ -7,8 +7,8 @@ export const CAR_ALARM_COOLDOWN = 1.5;
 export const CAR_ALARM_NOISE = 28.0;
 
 export const HIDE_PROP_SPOT_RANGE = 13.5;
-export const HIDE_PROP_PEEK_HEAD_Y = 2.75;
-export const HIDE_PROP_INSIDE_Y = -0.32;
+export const HIDE_PROP_PEEK_HEAD_Y = 3.45;
+export const HIDE_PROP_INSIDE_Y = -0.05;
 
 export interface CarPropInfo {
   id: string;
@@ -152,7 +152,8 @@ export function findHidePropForEntry(
     // Case 2: Standing on the ground next to the bin/crate and pushing toward it + Jump
     if (posY <= 1.2 && inputLen > 0.2) {
       const dist = Math.hypot(dx, dz);
-      if (dist < 0.1 || dist > 2.35) continue;
+      const maxEntryDist = Math.max(prop.halfWidth, prop.halfDepth) + 1.55;
+      if (dist < 0.1 || dist > maxEntryDist) continue;
       const pushDot = ndx * (dx / dist) + ndz * (dz / dist);
       if (pushDot < 0.35) continue;
 

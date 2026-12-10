@@ -101,46 +101,59 @@ export const VoxelCars = React.memo(function VoxelCars({
       tempColor.set(c.color);
 
       // Chassis
-      setPartMatrix(body, i, c.px, c.py, c.pz, c.rotY, 0, -0.22, 0, 3.66, 0.72, 1.82);
+      setPartMatrix(body, i, c.px, c.py, c.pz, c.rotY, 0, -0.34, 0, 5.42, 1.18, 2.74);
       body.setColorAt(i, tempColor);
 
       // Cabin roof shell
-      setPartMatrix(cabin, i, c.px, c.py, c.pz, c.rotY, -0.18, 0.44, 0, 1.95, 0.64, 1.58);
+      setPartMatrix(cabin, i, c.px, c.py, c.pz, c.rotY, -0.26, 0.84, 0, 2.92, 1.18, 2.4);
       cabin.setColorAt(i, tempColor);
 
       // Windshield + rear window & side windows
-      setPartMatrix(glass, i * 2, c.px, c.py, c.pz, c.rotY, -0.18, 0.41, 0, 2.02, 0.42, 1.44);
-      setPartMatrix(glass, i * 2 + 1, c.px, c.py, c.pz, c.rotY, -0.18, 0.41, 0, 1.45, 0.42, 1.62);
+      setPartMatrix(glass, i * 2, c.px, c.py, c.pz, c.rotY, -0.26, 0.78, 0, 3.02, 0.78, 2.18);
+      setPartMatrix(glass, i * 2 + 1, c.px, c.py, c.pz, c.rotY, -0.26, 0.78, 0, 2.18, 0.78, 2.46);
 
       // 4 Wheels & silver hubcaps
       const wheelOffsets: [number, number][] = [
-        [1.12, 0.84],
-        [1.12, -0.84],
-        [-1.12, 0.84],
-        [-1.12, -0.84],
+        [1.72, 1.26],
+        [1.72, -1.26],
+        [-1.72, 1.26],
+        [-1.72, -1.26],
       ];
       for (let w = 0; w < 4; w++) {
         const [wx, wz] = wheelOffsets[w];
-        setPartMatrix(wheel, i * 4 + w, c.px, c.py, c.pz, c.rotY, wx, -0.58, wz, 0.66, 0.56, 0.24);
-        setPartMatrix(hub, i * 4 + w, c.px, c.py, c.pz, c.rotY, wx, -0.58, wz, 0.32, 0.3, 0.28);
+        setPartMatrix(wheel, i * 4 + w, c.px, c.py, c.pz, c.rotY, wx, -0.995, wz, 1.04, 0.96, 0.36);
+        setPartMatrix(hub, i * 4 + w, c.px, c.py, c.pz, c.rotY, wx, -0.995, wz, 0.52, 0.5, 0.42);
       }
 
       // Bumpers + front grille (3 instances per car)
-      setPartMatrix(trim, i * 3, c.px, c.py, c.pz, c.rotY, 1.86, -0.44, 0, 0.16, 0.22, 1.86);
-      setPartMatrix(trim, i * 3 + 1, c.px, c.py, c.pz, c.rotY, -1.86, -0.44, 0, 0.16, 0.22, 1.86);
-      setPartMatrix(trim, i * 3 + 2, c.px, c.py, c.pz, c.rotY, 1.85, -0.15, 0, 0.08, 0.32, 0.88);
+      setPartMatrix(trim, i * 3, c.px, c.py, c.pz, c.rotY, 2.74, -0.74, 0, 0.24, 0.36, 2.8);
+      setPartMatrix(trim, i * 3 + 1, c.px, c.py, c.pz, c.rotY, -2.74, -0.74, 0, 0.24, 0.36, 2.8);
+      setPartMatrix(trim, i * 3 + 2, c.px, c.py, c.pz, c.rotY, 2.73, -0.24, 0, 0.12, 0.52, 1.32);
 
       // Headlights & Taillights (2 instances per car each)
       for (let s = 0; s < 2; s++) {
-        const lz = s === 0 ? 0.62 : -0.62;
-        setPartMatrix(head, i * 2 + s, c.px, c.py, c.pz, c.rotY, 1.84, -0.1, lz, 0.1, 0.22, 0.3);
+        const lz = s === 0 ? 0.92 : -0.92;
+        setPartMatrix(head, i * 2 + s, c.px, c.py, c.pz, c.rotY, 2.72, -0.16, lz, 0.14, 0.34, 0.46);
         head.setColorAt(i * 2 + s, tempColor.set('#fef08a'));
-        setPartMatrix(tail, i * 2 + s, c.px, c.py, c.pz, c.rotY, -1.84, -0.1, lz, 0.1, 0.22, 0.3);
+        setPartMatrix(
+          tail,
+          i * 2 + s,
+          c.px,
+          c.py,
+          c.pz,
+          c.rotY,
+          -2.72,
+          -0.16,
+          lz,
+          0.14,
+          0.34,
+          0.46,
+        );
         tail.setColorAt(i * 2 + s, tempColor.set('#dc2626'));
       }
 
       // Alarm beacon hidden when idle
-      setPartMatrix(beacon, i, c.px, c.py, c.pz, c.rotY, -0.18, 1.05, 0, 0.001, 0.001, 0.001);
+      setPartMatrix(beacon, i, c.px, c.py, c.pz, c.rotY, -0.26, 1.65, 0, 0.001, 0.001, 0.001);
       beacon.setColorAt(i, tempColor.set('#ef4444'));
     }
 
@@ -198,12 +211,12 @@ export const VoxelCars = React.memo(function VoxelCars({
           c.py,
           c.pz,
           c.rotY,
-          -0.18,
-          1.12,
+          -0.26,
+          1.7,
           0,
-          0.42 * pulseScale,
-          0.22 * pulseScale,
-          0.42 * pulseScale,
+          0.64 * pulseScale,
+          0.32 * pulseScale,
+          0.64 * pulseScale,
         );
         beacon.setColorAt(i, tempColor.set(flashPhase ? '#ef4444' : '#facc15'));
 
@@ -212,7 +225,7 @@ export const VoxelCars = React.memo(function VoxelCars({
           tail.setColorAt(i * 2 + s, tempColor.set(flashPhase ? '#facc15' : '#ef4444'));
         }
       } else {
-        setPartMatrix(beacon, i, c.px, c.py, c.pz, c.rotY, -0.18, 1.05, 0, 0.001, 0.001, 0.001);
+        setPartMatrix(beacon, i, c.px, c.py, c.pz, c.rotY, -0.26, 1.65, 0, 0.001, 0.001, 0.001);
         for (let s = 0; s < 2; s++) {
           head.setColorAt(i * 2 + s, tempColor.set('#fef08a'));
           tail.setColorAt(i * 2 + s, tempColor.set('#dc2626'));
@@ -326,32 +339,32 @@ export const VoxelTractors = React.memo(function VoxelTractors({
       tempColor.set(t.color);
 
       // Paint parts: hood, rear body/fenders, cab roof (3 per tractor)
-      setPartMatrix(paint, i * 3, px, py, pz, rotY, 0.55, 0.12, 0, 1.42, 0.72, 1.04);
-      setPartMatrix(paint, i * 3 + 1, px, py, pz, rotY, -0.68, 0.14, 0, 1.05, 0.58, 1.54);
-      setPartMatrix(paint, i * 3 + 2, px, py, pz, rotY, -0.64, 0.86, 0, 1.06, 0.14, 1.32);
+      setPartMatrix(paint, i * 3, px, py, pz, rotY, 0.86, 0.18, 0, 2.26, 1.32, 1.56);
+      setPartMatrix(paint, i * 3 + 1, px, py, pz, rotY, -1.06, 0.26, 0, 1.66, 1.06, 2.38);
+      setPartMatrix(paint, i * 3 + 2, px, py, pz, rotY, -1.0, 1.6, 0, 1.74, 0.24, 2.04);
       for (let p = 0; p < 3; p++) paint.setColorAt(i * 3 + p, tempColor);
 
       // Dark metal parts: lower frame, exhaust stack, 4 cab pillars (6 per tractor)
-      setPartMatrix(dark, i * 6, px, py, pz, rotY, 0, -0.35, 0, 2.2, 0.42, 0.96);
-      setPartMatrix(dark, i * 6 + 1, px, py, pz, rotY, 0.68, 0.62, 0.34, 0.16, 0.92, 0.16);
-      setPartMatrix(dark, i * 6 + 2, px, py, pz, rotY, -1.08, 0.58, 0.56, 0.1, 0.56, 0.1);
-      setPartMatrix(dark, i * 6 + 3, px, py, pz, rotY, -1.08, 0.58, -0.56, 0.1, 0.56, 0.1);
-      setPartMatrix(dark, i * 6 + 4, px, py, pz, rotY, -0.22, 0.58, 0.56, 0.1, 0.56, 0.1);
-      setPartMatrix(dark, i * 6 + 5, px, py, pz, rotY, -0.22, 0.58, -0.56, 0.1, 0.56, 0.1);
+      setPartMatrix(dark, i * 6, px, py, pz, rotY, 0, -0.68, 0, 3.48, 0.72, 1.44);
+      setPartMatrix(dark, i * 6 + 1, px, py, pz, rotY, 1.12, 1.12, 0.54, 0.24, 1.56, 0.24);
+      setPartMatrix(dark, i * 6 + 2, px, py, pz, rotY, -1.74, 1.08, 0.88, 0.16, 1.04, 0.16);
+      setPartMatrix(dark, i * 6 + 3, px, py, pz, rotY, -1.74, 1.08, -0.88, 0.16, 1.04, 0.16);
+      setPartMatrix(dark, i * 6 + 4, px, py, pz, rotY, -0.28, 1.08, 0.88, 0.16, 1.04, 0.16);
+      setPartMatrix(dark, i * 6 + 5, px, py, pz, rotY, -0.28, 1.08, -0.88, 0.16, 1.04, 0.16);
 
       // Large rear & smaller front tires + yellow hubs (4 per tractor)
-      setPartMatrix(wheel, i * 4, px, py, pz, rotY, -0.68, -0.41, 0.8, 0.98, 0.98, 0.38);
-      setPartMatrix(wheel, i * 4 + 1, px, py, pz, rotY, -0.68, -0.41, -0.8, 0.98, 0.98, 0.38);
-      setPartMatrix(wheel, i * 4 + 2, px, py, pz, rotY, 0.92, -0.59, 0.72, 0.62, 0.62, 0.28);
-      setPartMatrix(wheel, i * 4 + 3, px, py, pz, rotY, 0.92, -0.59, -0.72, 0.62, 0.62, 0.28);
+      setPartMatrix(wheel, i * 4, px, py, pz, rotY, -1.06, -0.795, 1.14, 1.86, 1.86, 0.62);
+      setPartMatrix(wheel, i * 4 + 1, px, py, pz, rotY, -1.06, -0.795, -1.14, 1.86, 1.86, 0.62);
+      setPartMatrix(wheel, i * 4 + 2, px, py, pz, rotY, 1.42, -1.155, 1.06, 1.14, 1.14, 0.44);
+      setPartMatrix(wheel, i * 4 + 3, px, py, pz, rotY, 1.42, -1.155, -1.06, 1.14, 1.14, 0.44);
 
-      setPartMatrix(rim, i * 4, px, py, pz, rotY, -0.68, -0.41, 0.8, 0.48, 0.48, 0.42);
-      setPartMatrix(rim, i * 4 + 1, px, py, pz, rotY, -0.68, -0.41, -0.8, 0.48, 0.48, 0.42);
-      setPartMatrix(rim, i * 4 + 2, px, py, pz, rotY, 0.92, -0.59, 0.72, 0.32, 0.32, 0.32);
-      setPartMatrix(rim, i * 4 + 3, px, py, pz, rotY, 0.92, -0.59, -0.72, 0.32, 0.32, 0.32);
+      setPartMatrix(rim, i * 4, px, py, pz, rotY, -1.06, -0.795, 1.14, 0.94, 0.94, 0.68);
+      setPartMatrix(rim, i * 4 + 1, px, py, pz, rotY, -1.06, -0.795, -1.14, 0.94, 0.94, 0.68);
+      setPartMatrix(rim, i * 4 + 2, px, py, pz, rotY, 1.42, -1.155, 1.06, 0.58, 0.58, 0.5);
+      setPartMatrix(rim, i * 4 + 3, px, py, pz, rotY, 1.42, -1.155, -1.06, 0.58, 0.58, 0.5);
 
       // Front glass windshield
-      setPartMatrix(glass, i, px, py, pz, rotY, -0.22, 0.58, 0, 0.08, 0.46, 1.06);
+      setPartMatrix(glass, i, px, py, pz, rotY, -0.28, 1.08, 0, 0.12, 0.88, 1.66);
     }
 
     paint.instanceMatrix.needsUpdate = true;
@@ -433,14 +446,14 @@ export const VoxelDumpsters = React.memo(function VoxelDumpsters({
       tempColor.set(d.color);
 
       // Tub body + upper collar rim (2 per dumpster)
-      setPartMatrix(bin, i * 2, px, py, pz, rotY, 0, -0.14, 0, 2.5, 1.32, 1.72);
-      setPartMatrix(bin, i * 2 + 1, px, py, pz, rotY, 0, 0.56, 0, 2.62, 0.16, 1.84);
+      setPartMatrix(bin, i * 2, px, py, pz, rotY, 0, -0.18, 0, 3.74, 1.96, 2.58);
+      setPartMatrix(bin, i * 2 + 1, px, py, pz, rotY, 0, 0.86, 0, 3.92, 0.24, 2.74);
       bin.setColorAt(i * 2, tempColor);
       bin.setColorAt(i * 2 + 1, tempColor);
 
       // Base skids + open propped rear lids (4 per dumpster)
-      setPartMatrix(lid, i * 4, px, py, pz, rotY, -1.02, -0.8, 0, 0.28, 0.16, 1.74);
-      setPartMatrix(lid, i * 4 + 1, px, py, pz, rotY, 1.02, -0.8, 0, 0.28, 0.16, 1.74);
+      setPartMatrix(lid, i * 4, px, py, pz, rotY, -1.52, -1.23, 0, 0.42, 0.24, 2.6);
+      setPartMatrix(lid, i * 4 + 1, px, py, pz, rotY, 1.52, -1.23, 0, 0.42, 0.24, 2.6);
       setPartMatrix(
         lid,
         i * 4 + 2,
@@ -448,12 +461,12 @@ export const VoxelDumpsters = React.memo(function VoxelDumpsters({
         py,
         pz,
         rotY,
-        -0.62,
-        0.72,
-        -0.78,
-        1.16,
-        0.08,
-        0.74,
+        -0.94,
+        1.12,
+        -1.16,
+        1.76,
+        0.12,
+        1.12,
         -0.72,
         0,
         0,
@@ -465,12 +478,12 @@ export const VoxelDumpsters = React.memo(function VoxelDumpsters({
         py,
         pz,
         rotY,
-        0.62,
-        0.72,
-        -0.78,
-        1.16,
-        0.08,
-        0.74,
+        0.94,
+        1.12,
+        -1.16,
+        1.76,
+        0.12,
+        1.12,
         -0.72,
         0,
         0,
@@ -484,12 +497,12 @@ export const VoxelDumpsters = React.memo(function VoxelDumpsters({
         py,
         pz,
         rotY,
-        -0.55,
-        0.7,
-        0.08,
+        -0.84,
         1.08,
-        0.34,
-        1.24,
+        0.12,
+        1.62,
+        0.54,
+        1.86,
         0.05,
         0.12,
         -0.04,
@@ -502,12 +515,12 @@ export const VoxelDumpsters = React.memo(function VoxelDumpsters({
         py,
         pz,
         rotY,
-        0.52,
-        0.72,
-        -0.02,
-        1.12,
-        0.38,
-        1.18,
+        0.8,
+        1.11,
+        -0.04,
+        1.68,
+        0.58,
+        1.78,
         -0.06,
         -0.1,
         0.04,
@@ -520,12 +533,12 @@ export const VoxelDumpsters = React.memo(function VoxelDumpsters({
         py,
         pz,
         rotY,
-        0.05,
-        0.73,
-        0.32,
-        0.78,
-        0.34,
-        0.68,
+        0.08,
+        1.12,
+        0.48,
+        1.16,
+        0.52,
+        1.02,
         0.08,
         0.25,
         0,
@@ -602,19 +615,19 @@ export const VoxelHideProps = React.memo(function VoxelHideProps({
         const rotY = b.rotation ?? 0;
 
         // 5 parts per bin: bottom floor + 4 hollow vertical walls (open top so head peeks out)
-        setPartMatrix(wall, i * 5, px, py, pz, rotY, 0, -1.075, 0, 1.56, 0.2, 1.56);
-        setPartMatrix(wall, i * 5 + 1, px, py, pz, rotY, 0, 0.015, 0.72, 1.62, 2.18, 0.18);
-        setPartMatrix(wall, i * 5 + 2, px, py, pz, rotY, 0, 0.015, -0.72, 1.62, 2.18, 0.18);
-        setPartMatrix(wall, i * 5 + 3, px, py, pz, rotY, 0.72, 0.015, 0, 0.18, 2.18, 1.26);
-        setPartMatrix(wall, i * 5 + 4, px, py, pz, rotY, -0.72, 0.015, 0, 0.18, 2.18, 1.26);
+        setPartMatrix(wall, i * 5, px, py, pz, rotY, 0, -1.405, 0, 2.3, 0.24, 2.3);
+        setPartMatrix(wall, i * 5 + 1, px, py, pz, rotY, 0, 0.015, 1.08, 2.4, 2.84, 0.24);
+        setPartMatrix(wall, i * 5 + 2, px, py, pz, rotY, 0, 0.015, -1.08, 2.4, 2.84, 0.24);
+        setPartMatrix(wall, i * 5 + 3, px, py, pz, rotY, 1.08, 0.015, 0, 0.24, 2.84, 1.92);
+        setPartMatrix(wall, i * 5 + 4, px, py, pz, rotY, -1.08, 0.015, 0, 0.24, 2.84, 1.92);
 
         // 4 top metallic rim bars + 2 middle bands (6 parts per bin)
-        setPartMatrix(trim, i * 6, px, py, pz, rotY, 0, 1.12, 0.73, 1.7, 0.12, 0.22);
-        setPartMatrix(trim, i * 6 + 1, px, py, pz, rotY, 0, 1.12, -0.73, 1.7, 0.12, 0.22);
-        setPartMatrix(trim, i * 6 + 2, px, py, pz, rotY, 0.73, 1.12, 0, 0.22, 0.12, 1.26);
-        setPartMatrix(trim, i * 6 + 3, px, py, pz, rotY, -0.73, 1.12, 0, 0.22, 0.12, 1.26);
-        setPartMatrix(trim, i * 6 + 4, px, py, pz, rotY, 0, 0.05, 0.82, 1.66, 0.14, 0.05);
-        setPartMatrix(trim, i * 6 + 5, px, py, pz, rotY, 0, 0.05, -0.82, 1.66, 0.14, 0.05);
+        setPartMatrix(trim, i * 6, px, py, pz, rotY, 0, 1.465, 1.09, 2.52, 0.14, 0.3);
+        setPartMatrix(trim, i * 6 + 1, px, py, pz, rotY, 0, 1.465, -1.09, 2.52, 0.14, 0.3);
+        setPartMatrix(trim, i * 6 + 2, px, py, pz, rotY, 1.09, 1.465, 0, 0.3, 0.14, 1.92);
+        setPartMatrix(trim, i * 6 + 3, px, py, pz, rotY, -1.09, 1.465, 0, 0.3, 0.14, 1.92);
+        setPartMatrix(trim, i * 6 + 4, px, py, pz, rotY, 0, 0.06, 1.21, 2.44, 0.2, 0.06);
+        setPartMatrix(trim, i * 6 + 5, px, py, pz, rotY, 0, 0.06, -1.21, 2.44, 0.2, 0.06);
       }
       wall.instanceMatrix.needsUpdate = true;
       trim.instanceMatrix.needsUpdate = true;
@@ -631,21 +644,21 @@ export const VoxelHideProps = React.memo(function VoxelHideProps({
         const rotY = c.rotation ?? 0;
 
         // 5 dark frame parts: bottom floor + 4 tall corner posts
-        setPartMatrix(frame, i * 5, px, py, pz, rotY, 0, -1.085, 0, 1.62, 0.18, 1.62);
-        setPartMatrix(frame, i * 5 + 1, px, py, pz, rotY, 0.73, -0.015, 0.73, 0.24, 2.32, 0.24);
-        setPartMatrix(frame, i * 5 + 2, px, py, pz, rotY, -0.73, -0.015, 0.73, 0.24, 2.32, 0.24);
-        setPartMatrix(frame, i * 5 + 3, px, py, pz, rotY, 0.73, -0.015, -0.73, 0.24, 2.32, 0.24);
-        setPartMatrix(frame, i * 5 + 4, px, py, pz, rotY, -0.73, -0.015, -0.73, 0.24, 2.32, 0.24);
+        setPartMatrix(frame, i * 5, px, py, pz, rotY, 0, -1.415, 0, 2.38, 0.22, 2.38);
+        setPartMatrix(frame, i * 5 + 1, px, py, pz, rotY, 1.08, -0.005, 1.08, 0.34, 3.04, 0.34);
+        setPartMatrix(frame, i * 5 + 2, px, py, pz, rotY, -1.08, -0.005, 1.08, 0.34, 3.04, 0.34);
+        setPartMatrix(frame, i * 5 + 3, px, py, pz, rotY, 1.08, -0.005, -1.08, 0.34, 3.04, 0.34);
+        setPartMatrix(frame, i * 5 + 4, px, py, pz, rotY, -1.08, -0.005, -1.08, 0.34, 3.04, 0.34);
 
         // 12 horizontal wooden slats (3 per face) with gaps between slats
-        const slatHeights = [-0.72, 0.04, 0.84];
+        const slatHeights = [-0.94, 0.04, 1.06];
         let sIdx = i * 12;
         for (let hIdx = 0; hIdx < 3; hIdx++) {
           const sy = slatHeights[hIdx];
-          setPartMatrix(slats, sIdx++, px, py, pz, rotY, 0, sy, 0.75, 1.32, 0.5, 0.12);
-          setPartMatrix(slats, sIdx++, px, py, pz, rotY, 0, sy, -0.75, 1.32, 0.5, 0.12);
-          setPartMatrix(slats, sIdx++, px, py, pz, rotY, 0.75, sy, 0, 0.12, 0.5, 1.32);
-          setPartMatrix(slats, sIdx++, px, py, pz, rotY, -0.75, sy, 0, 0.12, 0.5, 1.32);
+          setPartMatrix(slats, sIdx++, px, py, pz, rotY, 0, sy, 1.11, 1.94, 0.64, 0.16);
+          setPartMatrix(slats, sIdx++, px, py, pz, rotY, 0, sy, -1.11, 1.94, 0.64, 0.16);
+          setPartMatrix(slats, sIdx++, px, py, pz, rotY, 1.11, sy, 0, 0.16, 0.64, 1.94);
+          setPartMatrix(slats, sIdx++, px, py, pz, rotY, -1.11, sy, 0, 0.16, 0.64, 1.94);
         }
       }
       frame.instanceMatrix.needsUpdate = true;

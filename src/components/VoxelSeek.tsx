@@ -2615,7 +2615,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         if (characterGroup.current) {
           characterGroup.current.visible = true;
           characterGroup.current.position.copy(playerPos.current);
-          characterGroup.current.scale.set(0.84, 0.84, 0.84);
+          characterGroup.current.scale.set(0.94, 0.94, 0.94);
           if (doorInputX !== 0 || doorInputZ !== 0) {
             const lookAngle = Math.atan2(doorInputX, doorInputZ);
             const curAngle = characterGroup.current.rotation.y;
@@ -4114,7 +4114,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           aiDoor.phase === 'inside' &&
           aiDoor.buildingId === pDoor.buildingId;
         const dist = playerPos.current.distanceTo(aiPos.current);
-        const catchThreshold = pDoor.phase === 'prop-hiding' ? 2.25 : 1.8;
+        const catchThreshold = pDoor.phase === 'prop-hiding' ? 2.75 : 1.8;
         const caughtOutside = !playerIndoors && aiDoor.phase === 'outside' && dist < catchThreshold;
 
         if (caughtInSameBuilding || caughtOutside) {
