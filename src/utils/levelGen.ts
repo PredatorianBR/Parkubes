@@ -6,6 +6,12 @@ import {
   STRUCTURAL_BIOME_KEYS,
   StructuralBiomeKey,
 } from './mapPresets';
+import {
+  computeAwningWidthForDoor,
+  computeAwningWorldYForOpeningTop,
+  getDoorWorldDimensions,
+  getDoorWorldTopY,
+} from './doors';
 
 export const MIN_WALKABLE_GAP = 2; // Clear >= 2.0m gap (> 2 * PLAYER_RADIUS = 1.6m)
 export const MIN_RUIN_PILLAR_GAP = 3; // Match 3m street width around ruin pillars
@@ -1391,7 +1397,7 @@ export const generateCityLevel = (
               height: 3.6,
               accentColor: shopTheme.accent,
               displayColors: shopTheme.display,
-              signPos: [signWorldX - cx, 5.42 - height / 2, signWorldZ - cz],
+              signPos: [signWorldX - cx, 5.58 - height / 2, signWorldZ - cz],
               signWidth: Number(Math.min(f.width - 0.5, assemblySpan + 0.2).toFixed(2)),
             });
 
@@ -2166,6 +2172,85 @@ export const generateCityLevel = (
             ['#ea580c', '#fff7ed'],
             ['#7c3aed', '#f5f3ff'],
           ];
+          const findOverlappingDoor = (
+            worldX: number,
+            worldZ: number,
+            normX: number,
+            normZ: number,
+            awWidth: number,
+          ) => {
+            const tanX = Math.abs(normX) > 0.5 ? 0 : 1;
+            const tanZ = Math.abs(normX) > 0.5 ? 1 : 0;
+            let bestDoor: (typeof assignedDoors)[0] | null = null;
+            let bestTopY = -Infinity;
+            for (const door of assignedDoors) {
+              const dNormX = Math.sin(door.rot[1]);
+              const dNormZ = Math.cos(door.rot[1]);
+              if (Math.abs(dNormX - normX) >= 0.05 || Math.abs(dNormZ - normZ) >= 0.05) continue;
+              const doorWorldX = cx + door.pos[0];
+              const doorWorldZ = cz + door.pos[2];
+              const normalDist = Math.abs(
+                (doorWorldX - worldX) * normX + (doorWorldZ - worldZ) * normZ,
+              );
+              if (normalDist >= 0.6) continue;
+              const doorW = getDoorWorldDimensions(door.type).width;
+              const tanDist = Math.abs((doorWorldX - worldX) * tanX + (doorWorldZ - worldZ) * tanZ);
+              if (tanDist < awWidth * 0.5 + doorW * 0.5 + 0.15) {
+                const topY = getDoorWorldTopY(door.pos[1], height / 2, door.type);
+                if (topY > bestTopY) {
+                  bestTopY = topY;
+                  bestDoor = door;
+                }
+              }
+            }
+            return bestDoor;
+          };
+
+          const getMaxOpeningTopUnderAwning = (
+            worldX: number,
+            worldZ: number,
+            normX: number,
+            normZ: number,
+            awWidth: number,
+          ) => {
+            const tanX = Math.abs(normX) > 0.5 ? 0 : 1;
+            const tanZ = Math.abs(normX) > 0.5 ? 1 : 0;
+            let maxTop = 0;
+            for (const door of assignedDoors) {
+              const dNormX = Math.sin(door.rot[1]);
+              const dNormZ = Math.cos(door.rot[1]);
+              if (Math.abs(dNormX - normX) >= 0.05 || Math.abs(dNormZ - normZ) >= 0.05) continue;
+              const doorWorldX = cx + door.pos[0];
+              const doorWorldZ = cz + door.pos[2];
+              const normalDist = Math.abs(
+                (doorWorldX - worldX) * normX + (doorWorldZ - worldZ) * normZ,
+              );
+              if (normalDist >= 0.6) continue;
+              const doorW = getDoorWorldDimensions(door.type).width;
+              const tanDist = Math.abs((doorWorldX - worldX) * tanX + (doorWorldZ - worldZ) * tanZ);
+              if (tanDist < awWidth * 0.5 + doorW * 0.5 + 0.15) {
+                maxTop = Math.max(maxTop, getDoorWorldTopY(door.pos[1], height / 2, door.type));
+              }
+            }
+            for (const sf of assignedStorefronts) {
+              const sNormX = Math.sin(sf.rot[1]);
+              const sNormZ = Math.cos(sf.rot[1]);
+              if (Math.abs(sNormX - normX) >= 0.05 || Math.abs(sNormZ - normZ) >= 0.05) continue;
+              const sfWorldX = cx + sf.pos[0];
+              const sfWorldZ = cz + sf.pos[2];
+              const normalDist = Math.abs(
+                (sfWorldX - worldX) * normX + (sfWorldZ - worldZ) * normZ,
+              );
+              if (normalDist >= 0.6) continue;
+              const tanDist = Math.abs((sfWorldX - worldX) * tanX + (sfWorldZ - worldZ) * tanZ);
+              if (tanDist < awWidth * 0.5 + (sf.width * 0.5 + 0.09) + 0.05) {
+                const sfTopY = height / 2 + sf.pos[1] + sf.height * 0.5 + 0.13;
+                maxTop = Math.max(maxTop, sfTopY);
+              }
+            }
+            return maxTop;
+          };
+
           const canPlaceAwningAt = (
             worldX: number,
             worldZ: number,
@@ -2221,12 +2306,22 @@ export const generateCityLevel = (
               const f = meta.facade;
               const normX = f.normal.dx;
               const normZ = f.normal.dz;
-              const pushShopAwning = (centerU: number, awW: number, awDepth: number) => {
+              const pushShopAwning = (
+                centerU: number,
+                awW: number,
+                awDepth: number,
+                baseOpeningTopY: number,
+              ) => {
                 const wx = meta.baseX + meta.tanX * centerU;
                 const wz = meta.baseZ + meta.tanZ * centerU;
-                if (!canPlaceAwningAt(wx, wz, normX, normZ, awW)) return false;
+                const effectiveTopY = Math.max(
+                  baseOpeningTopY,
+                  getMaxOpeningTopUnderAwning(wx, wz, normX, normZ, awW),
+                );
+                const awWorldY = computeAwningWorldYForOpeningTop(effectiveTopY, height);
+                if (awWorldY === null || !canPlaceAwningAt(wx, wz, normX, normZ, awW)) return false;
                 assignedAwnings.push({
-                  pos: [wx + normX * 1.05 - cx, 4.75 - height / 2, wz + normZ * 1.05 - cz],
+                  pos: [wx + normX * 1.05 - cx, awWorldY - height / 2, wz + normZ * 1.05 - cz],
                   rot: f.rotVec,
                   width: awW,
                   depth: awDepth,
@@ -2240,34 +2335,66 @@ export const generateCityLevel = (
                 const unifiedW = Number(
                   Math.min(f.width - 0.2, meta.assemblySpan + 0.3).toFixed(2),
                 );
-                if (!pushShopAwning(meta.assemblyCenterU, unifiedW, 2.1)) {
+                if (!pushShopAwning(meta.assemblyCenterU, unifiedW, 2.1, 4.48)) {
                   pushShopAwning(
                     meta.vitrineCenterU,
                     Number((meta.vitrineW + 0.15).toFixed(2)),
                     2.1,
+                    4.48,
                   );
                 }
               } else {
-                pushShopAwning(meta.vitrineCenterU, Number((meta.vitrineW + 0.1).toFixed(2)), 2.1);
+                pushShopAwning(
+                  meta.vitrineCenterU,
+                  Number((meta.vitrineW + 0.1).toFixed(2)),
+                  2.1,
+                  4.48,
+                );
                 if (Math.random() < 0.5) {
-                  pushShopAwning(meta.doorCenterU, 2.0, 2.0);
+                  pushShopAwning(
+                    meta.doorCenterU,
+                    computeAwningWidthForDoor('shop', f.width),
+                    2.0,
+                    4.4,
+                  );
                 }
               }
             }
           } else {
             for (const door of assignedDoors) {
-              if (door.type !== 'standard' || Math.random() >= 0.75) continue;
+              if (Math.random() >= 0.75) continue;
               const normX = Math.sin(door.rot[1]);
               const normZ = Math.cos(door.rot[1]);
               const worldX = cx + door.pos[0];
               const worldZ = cz + door.pos[2];
-              if (!canPlaceAwningAt(worldX, worldZ, normX, normZ)) continue;
+              const doorFacade = facades.find(
+                (fac) =>
+                  Math.abs(fac.normal.dx - normX) < 0.05 &&
+                  Math.abs(fac.normal.dz - normZ) < 0.05 &&
+                  fac.columns.some(
+                    (col) => Math.hypot(col.worldX + 0.5 - worldX, col.worldZ + 0.5 - worldZ) < 1.6,
+                  ),
+              );
+              const awWidth = computeAwningWidthForDoor(door.type, doorFacade?.width);
+              const doorTopY = getDoorWorldTopY(door.pos[1], height / 2, door.type);
+              const effectiveTopY = Math.max(
+                doorTopY,
+                getMaxOpeningTopUnderAwning(worldX, worldZ, normX, normZ, awWidth),
+              );
+              const awWorldY = computeAwningWorldYForOpeningTop(effectiveTopY, height);
+              if (awWorldY === null || !canPlaceAwningAt(worldX, worldZ, normX, normZ, awWidth)) {
+                continue;
+              }
 
               const pal = AWNING_COLORS[Math.floor(Math.random() * AWNING_COLORS.length)];
               assignedAwnings.push({
-                pos: [worldX + normX * 1.05 - cx, 4.75 - height / 2, worldZ + normZ * 1.05 - cz],
+                pos: [
+                  worldX + normX * 1.05 - cx,
+                  awWorldY - height / 2,
+                  worldZ + normZ * 1.05 - cz,
+                ],
                 rot: door.rot,
-                width: 3.2,
+                width: awWidth,
                 depth: 2.1,
                 color: pal[0],
                 stripeColor: pal[1],
@@ -2280,13 +2407,33 @@ export const generateCityLevel = (
                 const normZ = slot.f.normal.dz;
                 const wx = slot.worldPosX ?? slot.f.columns[slot.x].worldX + 0.5;
                 const wz = slot.worldPosZ ?? slot.f.columns[slot.x].worldZ + 0.5;
-                if (!canPlaceAwningAt(wx, wz, normX, normZ)) continue;
+                const overlappingDoor = findOverlappingDoor(wx, wz, normX, normZ, 3.2);
+                const awCenterX = overlappingDoor ? cx + overlappingDoor.pos[0] : wx;
+                const awCenterZ = overlappingDoor ? cz + overlappingDoor.pos[2] : wz;
+                const awWidth = overlappingDoor
+                  ? computeAwningWidthForDoor(overlappingDoor.type, slot.f.width)
+                  : Number(Math.min(3.2, Math.max(2.0, slot.f.width - 0.2)).toFixed(2));
+                const effectiveTopY = Math.max(
+                  4.42,
+                  getMaxOpeningTopUnderAwning(awCenterX, awCenterZ, normX, normZ, awWidth),
+                );
+                const awWorldY = computeAwningWorldYForOpeningTop(effectiveTopY, height);
+                if (
+                  awWorldY === null ||
+                  !canPlaceAwningAt(awCenterX, awCenterZ, normX, normZ, awWidth)
+                ) {
+                  continue;
+                }
 
                 const pal = AWNING_COLORS[Math.floor(Math.random() * AWNING_COLORS.length)];
                 assignedAwnings.push({
-                  pos: [wx + normX * 1.05 - cx, 4.75 - height / 2, wz + normZ * 1.05 - cz],
+                  pos: [
+                    awCenterX + normX * 1.05 - cx,
+                    awWorldY - height / 2,
+                    awCenterZ + normZ * 1.05 - cz,
+                  ],
                   rot: slot.f.rotVec,
-                  width: 3.2,
+                  width: awWidth,
                   depth: 2.1,
                   color: pal[0],
                   stripeColor: pal[1],

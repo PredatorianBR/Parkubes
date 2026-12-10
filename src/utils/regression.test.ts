@@ -31,15 +31,21 @@ import {
   getSpawnQuadrant,
 } from './levelGen';
 import {
+  AWNING_BACK_RISE,
+  AWNING_VALANCE_DROP,
   CHIMNEY_ENTER_DURATION,
   HOMEOWNER_EVICT_STUN_DURATION,
   HOMEOWNER_MAX_ANGER_DURATION,
   HOMEOWNER_REENTRY_EVICT_DELAY,
+  computeAwningWidthForDoor,
+  computeAwningWorldYForOpeningTop,
   createHomeownerBuildingState,
   extractBuildingChimneys,
   extractBuildingDoors,
   findAdjacentDoorForEntry,
   findChimneyForEntry,
+  getDoorWorldDimensions,
+  getDoorWorldTopY,
   isDownwardChimneyInput,
   onBuildingEntered,
   pickFarthestExitDoor,
@@ -7578,5 +7584,151 @@ describe('Streetlamp Top Light Pool Selector', () => {
     const count = selectNearestStreetlampIndices(lamps, 0, 0, outIdx, outDistSq);
     expect(count).toBe(2);
     expect([lamps[outIdx[0]].id, lamps[outIdx[1]].id]).toEqual(['a', 'b']);
+  });
+});
+
+describe('Awning Height & Width Adaptation to Different Door Heights', () => {
+  it('computes clearance-preserving awning height and width for standard, shop, industrial, and custom doors', () => {
+    // Standard/shop door (4.40m tall, 2.04m wide) on 6m building
+    expect(computeAwningWorldYForOpeningTop(4.4, 6.0)).toBeCloseTo(4.88, 2);
+    // Shop storefront assembly (4.48m tall) on 6m shop building
+    expect(computeAwningWorldYForOpeningTop(4.48, 6.0)).toBeCloseTo(4.96, 2);
+    // Industrial door (6.00m tall, 4.00m wide) on >=12m highrise
+    const indAwY = computeAwningWorldYForOpeningTop(6.0, 12.0);
+    expect(indAwY).toBeCloseTo(6.48, 2);
+    expect(indAwY! - AWNING_VALANCE_DROP).toBeGreaterThanOrEqual(6.0);
+    // Single-story 6m building cannot fit an awning above a 6.0m industrial door below roofline
+    expect(computeAwningWorldYForOpeningTop(6.0, 6.0)).toBeNull();
+    // Arbitrary taller/custom door opening (5.20m)
+    expect(computeAwningWorldYForOpeningTop(5.2, 12.0)).toBeCloseTo(5.68, 2);
+
+    // Door widths must always be covered by computed awning widths (clamped cleanly to facade width)
+    expect(computeAwningWidthForDoor('standard')).toBeGreaterThanOrEqual(
+      getDoorWorldDimensions('standard').width,
+    );
+    expect(computeAwningWidthForDoor('shop')).toBeGreaterThanOrEqual(
+      getDoorWorldDimensions('shop').width,
+    );
+    expect(computeAwningWidthForDoor('industrial')).toBeGreaterThanOrEqual(
+      getDoorWorldDimensions('industrial').width,
+    );
+    expect(computeAwningWidthForDoor('industrial', 4.0)).toBeGreaterThanOrEqual(4.0);
+  });
+
+  it('never clips awnings into standard, shop, or 6m industrial doors across generated city maps', () => {
+    let sawStandardOrShopDoorAwning = false;
+    let sawIndustrialDoorAwning = false;
+
+    for (let run = 0; run < 8; run++) {
+      const level = generateCityLevel(
+        new THREE.Vector2(0, 0),
+        {
+          worldSize: 80,
+          playerSpeed: 0.85,
+          staminaDuration: 2.0,
+          cameraZoom: 15,
+          cameraFollow: true,
+          ratios: {
+            farm: 6,
+            house: 24,
+            shop: 20,
+            highrise: 40,
+            factory: 6,
+            ruins: 4,
+            bushes: 5,
+            foliage: 10,
+          },
+          riverWidth: 2,
+          riverFlow: 2,
+        },
+        300 + run,
+      );
+
+      for (const obj of level.objects) {
+        if (
+          obj.type !== 'box' &&
+          obj.type !== 'shop' &&
+          obj.type !== 'highrise' &&
+          obj.type !== 'factory'
+        ) {
+          continue;
+        }
+        const awnings = obj.awnings ?? [];
+        const doors = obj.doors ?? [];
+        const storefronts = obj.storefronts ?? [];
+        const bHeight = obj.scale[1];
+        const bCenterY = obj.position[1];
+
+        for (const aw of awnings) {
+          const awWorldY = bCenterY + aw.pos[1];
+          // Must sit cleanly below roofline
+          expect(awWorldY + AWNING_BACK_RISE).toBeLessThanOrEqual(bHeight);
+
+          const normX = Math.sin(aw.rot[1]);
+          const normZ = Math.cos(aw.rot[1]);
+          const tanX = Math.abs(normX) > 0.5 ? 0 : 1;
+          const tanZ = Math.abs(normX) > 0.5 ? 1 : 0;
+
+          for (const door of doors) {
+            const dNormX = Math.sin(door.rot[1]);
+            const dNormZ = Math.cos(door.rot[1]);
+            if (Math.abs(dNormX - normX) >= 0.05 || Math.abs(dNormZ - normZ) >= 0.05) continue;
+
+            // Same facade plane check
+            const normalDist = Math.abs(
+              (door.pos[0] - aw.pos[0]) * normX + (door.pos[2] - aw.pos[2]) * normZ,
+            );
+            if (normalDist >= 1.5) continue;
+
+            const doorW = getDoorWorldDimensions(door.type).width;
+            const tanDist = Math.abs(
+              (door.pos[0] - aw.pos[0]) * tanX + (door.pos[2] - aw.pos[2]) * tanZ,
+            );
+            if (tanDist >= aw.width * 0.5 + doorW * 0.5 + 0.1) continue;
+
+            const doorTopY = getDoorWorldTopY(door.pos[1], bCenterY, door.type);
+            expect(awWorldY - AWNING_VALANCE_DROP).toBeGreaterThanOrEqual(doorTopY);
+
+            if (door.type === 'industrial') {
+              sawIndustrialDoorAwning = true;
+              expect(aw.width).toBeGreaterThanOrEqual(doorW);
+              expect(awWorldY).toBeGreaterThanOrEqual(6.4);
+            } else {
+              sawStandardOrShopDoorAwning = true;
+              expect(awWorldY).toBeLessThan(5.5);
+            }
+          }
+
+          if (obj.type === 'shop') {
+            for (const sf of storefronts) {
+              const sNormX = Math.sin(sf.rot[1]);
+              const sNormZ = Math.cos(sf.rot[1]);
+              if (Math.abs(sNormX - normX) >= 0.05 || Math.abs(sNormZ - normZ) >= 0.05) continue;
+
+              const normalDist = Math.abs(
+                (sf.pos[0] - aw.pos[0]) * normX + (sf.pos[2] - aw.pos[2]) * normZ,
+              );
+              if (normalDist >= 1.5) continue;
+
+              const tanDist = Math.abs(
+                (sf.pos[0] - aw.pos[0]) * tanX + (sf.pos[2] - aw.pos[2]) * tanZ,
+              );
+              if (tanDist >= aw.width * 0.5 + sf.width * 0.5 + 0.1) continue;
+
+              const storefrontTopY = bCenterY + sf.pos[1] + sf.height * 0.5 + 0.13;
+              expect(awWorldY - AWNING_VALANCE_DROP).toBeGreaterThanOrEqual(storefrontTopY);
+
+              if (sf.signPos) {
+                const signBottomY = bCenterY + sf.signPos[1] - 0.29;
+                expect(awWorldY + AWNING_BACK_RISE).toBeLessThanOrEqual(signBottomY);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    expect(sawStandardOrShopDoorAwning).toBe(true);
+    expect(sawIndustrialDoorAwning).toBe(true);
   });
 });

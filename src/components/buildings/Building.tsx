@@ -992,23 +992,23 @@ export const Building: React.FC<BuildingProps> = React.memo(
                       <meshStandardMaterial color={aw.color} roughness={0.78} />
                     </mesh>
                     <mesh
-                      position={[-aw.width * 0.44, -0.32, -aw.depth * 0.12]}
-                      rotation={[0.55, 0, 0]}
+                      position={[-aw.width * 0.44, -0.25, -aw.depth * 0.14]}
+                      rotation={[-0.145, 0, 0]}
                     >
-                      <boxGeometry args={[0.1, 0.1, aw.depth * 0.85]} />
+                      <boxGeometry args={[0.1, 0.1, aw.depth * 0.72]} />
                       <meshStandardMaterial color="#1e293b" roughness={0.65} metalness={0.35} />
                     </mesh>
                     {aw.width >= 5.5 && (
-                      <mesh position={[0, -0.32, -aw.depth * 0.12]} rotation={[0.55, 0, 0]}>
-                        <boxGeometry args={[0.1, 0.1, aw.depth * 0.85]} />
+                      <mesh position={[0, -0.25, -aw.depth * 0.14]} rotation={[-0.145, 0, 0]}>
+                        <boxGeometry args={[0.1, 0.1, aw.depth * 0.72]} />
                         <meshStandardMaterial color="#1e293b" roughness={0.65} metalness={0.35} />
                       </mesh>
                     )}
                     <mesh
-                      position={[aw.width * 0.44, -0.32, -aw.depth * 0.12]}
-                      rotation={[0.55, 0, 0]}
+                      position={[aw.width * 0.44, -0.25, -aw.depth * 0.14]}
+                      rotation={[-0.145, 0, 0]}
                     >
-                      <boxGeometry args={[0.1, 0.1, aw.depth * 0.85]} />
+                      <boxGeometry args={[0.1, 0.1, aw.depth * 0.72]} />
                       <meshStandardMaterial color="#1e293b" roughness={0.65} metalness={0.35} />
                     </mesh>
                   </group>

@@ -29,6 +29,57 @@ export interface BuildingDoorsIndex {
   doorsByBuilding: Map<string, BuildingDoorInfo[]>;
 }
 
+export const DOOR_WORLD_DIMENSIONS: Record<
+  'standard' | 'industrial' | 'shop',
+  { width: number; height: number }
+> = {
+  standard: { width: 2.04, height: 4.4 },
+  shop: { width: 2.04, height: 4.4 },
+  industrial: { width: 4.0, height: 6.0 },
+};
+
+export const AWNING_VALANCE_DROP = 0.43;
+export const AWNING_BACK_RISE = 0.32;
+export const AWNING_CLEARANCE_ABOVE_OPENING = 0.05;
+
+export function getDoorWorldDimensions(doorType?: 'standard' | 'industrial' | 'shop'): {
+  width: number;
+  height: number;
+} {
+  return DOOR_WORLD_DIMENSIONS[doorType ?? 'standard'];
+}
+
+export function getDoorWorldTopY(
+  doorLocalY: number,
+  buildingCenterY: number,
+  doorType?: 'standard' | 'industrial' | 'shop',
+): number {
+  return buildingCenterY + doorLocalY + getDoorWorldDimensions(doorType).height * 0.5;
+}
+
+export function computeAwningWorldYForOpeningTop(
+  openingTopY: number,
+  buildingHeight: number,
+  clearance = AWNING_CLEARANCE_ABOVE_OPENING,
+): number | null {
+  const desiredY = Number((openingTopY + AWNING_VALANCE_DROP + clearance).toFixed(2));
+  if (desiredY + AWNING_BACK_RISE > buildingHeight - 0.15) return null;
+  return desiredY;
+}
+
+export function computeAwningWidthForDoor(
+  doorType?: 'standard' | 'industrial' | 'shop',
+  maxFacadeWidth?: number,
+): number {
+  const doorDims = getDoorWorldDimensions(doorType);
+  const baseWidth = doorType === 'industrial' ? 4.8 : doorType === 'shop' ? 2.4 : 3.2;
+  if (maxFacadeWidth === undefined) return baseWidth;
+  if (maxFacadeWidth < doorDims.width) {
+    return Number(Math.max(doorDims.width, maxFacadeWidth).toFixed(2));
+  }
+  return Number(Math.min(baseWidth, Math.max(doorDims.width, maxFacadeWidth - 0.2)).toFixed(2));
+}
+
 export function extractBuildingDoors(objects: VoxelObject[]): BuildingDoorsIndex {
   const allDoors: BuildingDoorInfo[] = [];
   const doorsByBuilding = new Map<string, BuildingDoorInfo[]>();
