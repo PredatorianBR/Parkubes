@@ -106,7 +106,6 @@ import {
   VoxelCars,
   VoxelDumpsters,
   VoxelHideProps,
-  VoxelHydrants,
   VoxelStreetlamps,
   VoxelTractors,
 } from './environment/InteractiveProps';
@@ -4755,7 +4754,6 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       const tractors: VoxelObject[] = [];
       const dumpsters: VoxelObject[] = [];
       const hideProps: VoxelObject[] = [];
-      const hydrants: VoxelObject[] = [];
       const streetlamps: VoxelObject[] = [];
       const buildings: VoxelObject[] = [];
       for (let i = 0; i < mapData.objects.length; i++) {
@@ -4769,7 +4767,6 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         else if (o.type === 'tractor') tractors.push(o);
         else if (o.type === 'dumpster') dumpsters.push(o);
         else if (o.type === 'bin' || o.type === 'crate') hideProps.push(o);
-        else if (o.type === 'hydrant') hydrants.push(o);
         else if (o.type === 'streetlamp') streetlamps.push(o);
         else buildings.push(o);
       }
@@ -4796,7 +4793,6 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           <VoxelTractors tractors={tractors} />
           <VoxelDumpsters dumpsters={dumpsters} />
           <VoxelHideProps hideProps={hideProps} />
-          <VoxelHydrants hydrants={hydrants} />
           <VoxelStreetlamps streetlamps={streetlamps} />
           <WheatField
             wheatObjects={wheat}

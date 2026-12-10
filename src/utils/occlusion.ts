@@ -413,18 +413,6 @@ export function buildCharacterOcclusionGrid(
       continue;
     }
 
-    if (obj.type === 'hydrant') {
-      grid.insert({
-        minX: posX - 0.4,
-        minY: 0,
-        minZ: posZ - 0.4,
-        maxX: posX + 0.4,
-        maxY: 1.45,
-        maxZ: posZ + 0.4,
-      });
-      continue;
-    }
-
     if (obj.type === 'streetlamp') {
       grid.insert({
         minX: posX - 0.12,
@@ -435,12 +423,12 @@ export function buildCharacterOcclusionGrid(
         maxZ: posZ + 0.12,
       });
       grid.insert({
-        minX: posX - 0.55,
-        minY: 6.2,
-        minZ: posZ - 0.55,
-        maxX: posX + 0.55,
-        maxY: 6.9,
-        maxZ: posZ + 0.55,
+        minX: posX - 0.5,
+        minY: 5.95,
+        minZ: posZ - 0.5,
+        maxX: posX + 0.5,
+        maxY: 6.8,
+        maxZ: posZ + 0.5,
       });
       continue;
     }

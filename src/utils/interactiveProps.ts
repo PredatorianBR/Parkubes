@@ -231,3 +231,47 @@ export function computeHidePropExitPos(
     dirZ: 1,
   };
 }
+
+export const STREETLAMP_LIGHT_POOL_SIZE = 6;
+export const STREETLAMP_LIGHT_HEIGHT_OFFSET = 2.95;
+export const STREETLAMP_LIGHT_INTENSITY = 3.6;
+export const STREETLAMP_LIGHT_DISTANCE = 14;
+export const STREETLAMP_LIGHT_DECAY = 1.0;
+
+/**
+ * Selects up to `maxCount` nearest streetlamp indices sorted by ascending XZ distance squared
+ * to `(focusX, focusZ)` without allocating temporary arrays.
+ */
+export function selectNearestStreetlampIndices(
+  streetlamps: readonly VoxelObject[],
+  focusX: number,
+  focusZ: number,
+  outIndices: Int32Array,
+  outDistSq: Float64Array,
+  maxCount = STREETLAMP_LIGHT_POOL_SIZE,
+): number {
+  const limit = Math.min(streetlamps.length, maxCount, outIndices.length, outDistSq.length);
+  if (limit <= 0) return 0;
+
+  let selected = 0;
+  for (let i = 0; i < streetlamps.length; i++) {
+    const pos = streetlamps[i].position;
+    const dx = pos[0] - focusX;
+    const dz = pos[2] - focusZ;
+    const dSq = dx * dx + dz * dz;
+
+    if (selected < limit || dSq < outDistSq[selected - 1]) {
+      let insertAt = selected < limit ? selected : limit - 1;
+      if (selected < limit) selected++;
+      while (insertAt > 0 && dSq < outDistSq[insertAt - 1]) {
+        outDistSq[insertAt] = outDistSq[insertAt - 1];
+        outIndices[insertAt] = outIndices[insertAt - 1];
+        insertAt--;
+      }
+      outDistSq[insertAt] = dSq;
+      outIndices[insertAt] = i;
+    }
+  }
+
+  return selected;
+}

@@ -112,7 +112,6 @@ export interface VoxelObject {
     | 'dumpster'
     | 'bin'
     | 'crate'
-    | 'hydrant'
     | 'streetlamp';
   color: string;
   accentColor?: string;

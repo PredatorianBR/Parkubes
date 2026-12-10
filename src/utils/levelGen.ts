@@ -2907,7 +2907,7 @@ export const generateCityLevel = (
     }
   }
 
-  // Interactive Street & Yard Props (Cars with alarms, Tractors near farms, Dumpsters, Bins/Crates, Streetlamps, Hydrants)
+  // Interactive Street & Yard Props (Cars with alarms, Tractors near farms, Dumpsters, Bins/Crates, Streetlamps)
   const doorAndLadderClearance = new Set<string>();
   const markClearanceRadius = (wx: number, wz: number, radiusTiles: number) => {
     const cxTile = Math.floor(wx + halfSize);
@@ -3342,33 +3342,6 @@ export const generateCityLevel = (
     }
   }
 
-  // 6. Decorative Fire Hydrants along sidewalks & street corners
-  const targetHydrants = Math.round((6 + Math.floor(Math.random() * 4)) * mapScaleFactor);
-  const placedHydrants: [number, number][] = [];
-  for (let i = 0; i < targetHydrants; i++) {
-    for (let attempt = 0; attempt < 45; attempt++) {
-      const gx = MIN_WALKABLE_GAP + Math.floor(Math.random() * (size - 1 - MIN_WALKABLE_GAP * 2));
-      const gz = MIN_WALKABLE_GAP + Math.floor(Math.random() * (size - 1 - MIN_WALKABLE_GAP * 2));
-      const cxP = gx - halfSize + 0.5;
-      const czP = gz - halfSize + 0.5;
-      if (placedHydrants.some(([px, pz]) => Math.hypot(px - cxP, pz - czP) < 9)) continue;
-      if (!canPlaceGroundProp(gx, gz, 1, 1, (s) => s === 2 || s === 3, 1)) continue;
-
-      occupyPropTiles(gx, gz, 1, 1);
-      placedHydrants.push([cxP, czP]);
-      objects.push({
-        id: uid(`hydrant-${gx}-${gz}-${i}`),
-        position: [cxP, 1.15 / 2, czP],
-        scale: [0.65, 1.15, 0.65],
-        rotation: Math.floor(Math.random() * 4) * (Math.PI / 2),
-        color: '#dc2626',
-        accentColor: '#cbd5e1',
-        type: 'hydrant',
-      });
-      break;
-    }
-  }
-
   // Bushes open-grass scatter (placed after larger interactive props so compact maps keep vehicle bays free)
   const bushRatio = Math.max(0, settings.ratios.bushes ?? 0);
   if (bushRatio > 0 && size - 2 - MIN_WALKABLE_GAP >= MIN_WALKABLE_GAP) {
@@ -3534,8 +3507,8 @@ export const generateCityLevel = (
       return;
     }
 
-    if (obj.type === 'wheat' || obj.type === 'foliage' || obj.type === 'hydrant') {
-      // Wheat, foliage, and decorative hydrants should be non-collidable for gameplay
+    if (obj.type === 'wheat' || obj.type === 'foliage') {
+      // Wheat and foliage should be non-collidable for gameplay
       return;
     }
 

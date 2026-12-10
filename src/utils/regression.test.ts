@@ -82,6 +82,7 @@ import {
   CAR_ALARM_HONK_COUNT,
   CAR_ALARM_HONK_DURATION,
   CAR_ALARM_HONK_INTERVAL,
+  STREETLAMP_LIGHT_POOL_SIZE,
   computeHidePropExitPos,
   extractCarProps,
   extractHideProps,
@@ -89,6 +90,7 @@ import {
   findTriggeredCar,
   getCarAlarmHonkSchedule,
   isCarAlarmHonkActive,
+  selectNearestStreetlampIndices,
 } from './interactiveProps';
 import { computeMatchMedals, createEmptyMatchPlayerStats } from './medals';
 import { generateDistributedFlags } from './flags';
@@ -6385,7 +6387,7 @@ describe('fun medals, interactive props, cushions, and climbable streetlamps', (
     expect(grid.isBlocked(exitPos.x, 0, exitPos.z, 0.5)).toBe(false);
   });
 
-  it('generates smoking residential chimneys, flower boxes, awnings, streetlamps, hydrants, vehicles, dumpsters, bins, and crates', () => {
+  it('generates smoking residential chimneys, flower boxes, awnings, streetlamps, vehicles, dumpsters, bins, and crates (and no hydrants)', () => {
     const worldSize = 96;
     let smokingChimneys = 0;
     let flowerBoxes = 0;
@@ -6394,8 +6396,8 @@ describe('fun medals, interactive props, cushions, and climbable streetlamps', (
     let tractorsCount = 0;
     let dumpstersCount = 0;
     let hidePropsCount = 0;
-    let hydrantsCount = 0;
     let streetlampsCount = 0;
+    let hydrantsCount = 0;
 
     for (let run = 0; run < 3; run++) {
       const level = generateCityLevel(
@@ -6460,11 +6462,8 @@ describe('fun medals, interactive props, cushions, and climbable streetlamps', (
           hidePropsCount++;
           expect(obj.scale[0]).toBeGreaterThanOrEqual(2.3);
           expect(obj.scale[1]).toBeGreaterThanOrEqual(2.9);
-        } else if (obj.type === 'hydrant') {
+        } else if ((obj.type as string) === 'hydrant') {
           hydrantsCount++;
-          expect(level.collisionGrid.isBlocked(obj.position[0], 0.3, obj.position[2], 0.25)).toBe(
-            false,
-          );
         } else if (obj.type === 'streetlamp') {
           streetlampsCount++;
           const hasPoleZone = (level.ladderZones ?? []).some(
@@ -6485,7 +6484,7 @@ describe('fun medals, interactive props, cushions, and climbable streetlamps', (
     expect(tractorsCount).toBeGreaterThan(0);
     expect(dumpstersCount).toBeGreaterThan(0);
     expect(hidePropsCount).toBeGreaterThan(0);
-    expect(hydrantsCount).toBeGreaterThan(0);
+    expect(hydrantsCount).toBe(0);
     expect(streetlampsCount).toBeGreaterThan(0);
   });
 
@@ -6968,13 +6967,6 @@ describe('Character X-Ray Outline - Majority Obstruction Only', () => {
         neighbors: { n: false, s: false, e: true, w: false },
       },
       {
-        id: 'hydrant-1',
-        position: [12.2, 0.725, 2.2],
-        scale: [0.8, 1.45, 0.8],
-        color: '#dc2626',
-        type: 'hydrant',
-      },
-      {
         id: 'lamp-1',
         position: [-10 + 1.5, 0, -10 + 1.5],
         scale: [0.6, 6.8, 0.6],
@@ -7016,17 +7008,6 @@ describe('Character X-Ray Outline - Majority Obstruction Only', () => {
     );
     expect(fenceFrac).toBeLessThanOrEqual(CHARACTER_XRAY_OCCLUSION_THRESHOLD);
     expect(isCharacterMostlyOccluded(fenceFrac)).toBe(false);
-
-    // Standing behind a 1.45m hydrant
-    const hydrantFrac = computeCharacterOcclusionFraction(
-      { x: 10.9, y: 0, z: 0.9 },
-      isoCamPos,
-      isoCamForward,
-      true,
-      grid,
-    );
-    expect(hydrantFrac).toBeLessThanOrEqual(CHARACTER_XRAY_OCCLUSION_THRESHOLD);
-    expect(isCharacterMostlyOccluded(hydrantFrac)).toBe(false);
 
     // Standing behind a slender streetlamp pole
     const lampFrac = computeCharacterOcclusionFraction(
@@ -7223,5 +7204,53 @@ describe('Character X-Ray Outline - Majority Obstruction Only', () => {
     expect(isCharacterMostlyOccluded(0.55, false)).toBe(true);
     expect(isCharacterMostlyOccluded(0.47, true)).toBe(true);
     expect(isCharacterMostlyOccluded(CHARACTER_XRAY_HYSTERESIS_OFF_THRESHOLD, true)).toBe(false);
+  });
+});
+
+describe('Streetlamp Top Light Pool Selector', () => {
+  const makeLamp = (id: string, x: number, z: number): VoxelObject => ({
+    id,
+    position: [x, 3.4, z],
+    scale: [0.35, 6.8, 0.35],
+    color: '#1e293b',
+    accentColor: '#fef08a',
+    type: 'streetlamp',
+  });
+
+  it('selects the nearest STREETLAMP_LIGHT_POOL_SIZE streetlamps sorted by ascending XZ distance', () => {
+    const lamps: VoxelObject[] = [
+      makeLamp('far-1', 40, 40),
+      makeLamp('mid-1', 12, 0),
+      makeLamp('near-3', 5, 4),
+      makeLamp('near-1', 1, 2),
+      makeLamp('far-2', -35, 25),
+      makeLamp('near-4', -7, -3),
+      makeLamp('near-2', -3, 2),
+      makeLamp('mid-2', 9, -6),
+      makeLamp('mid-3', 14, -10),
+    ];
+
+    const outIdx = new Int32Array(STREETLAMP_LIGHT_POOL_SIZE);
+    const outDistSq = new Float64Array(STREETLAMP_LIGHT_POOL_SIZE);
+    const count = selectNearestStreetlampIndices(lamps, 0, 0, outIdx, outDistSq);
+
+    expect(count).toBe(STREETLAMP_LIGHT_POOL_SIZE);
+    const selectedIds = Array.from(outIdx.slice(0, count)).map((i) => lamps[i].id);
+    expect(selectedIds).toEqual(['near-1', 'near-2', 'near-3', 'near-4', 'mid-2', 'mid-1']);
+    for (let i = 1; i < count; i++) {
+      expect(outDistSq[i]).toBeGreaterThanOrEqual(outDistSq[i - 1]);
+    }
+  });
+
+  it('handles fewer streetlamps than pool slots and empty lists', () => {
+    const lamps: VoxelObject[] = [makeLamp('b', 10, 0), makeLamp('a', 2, 0)];
+    const outIdx = new Int32Array(STREETLAMP_LIGHT_POOL_SIZE);
+    const outDistSq = new Float64Array(STREETLAMP_LIGHT_POOL_SIZE);
+
+    expect(selectNearestStreetlampIndices([], 0, 0, outIdx, outDistSq)).toBe(0);
+
+    const count = selectNearestStreetlampIndices(lamps, 0, 0, outIdx, outDistSq);
+    expect(count).toBe(2);
+    expect([lamps[outIdx[0]].id, lamps[outIdx[1]].id]).toEqual(['a', 'b']);
   });
 });
