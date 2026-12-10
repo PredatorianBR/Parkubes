@@ -1107,6 +1107,7 @@ export const updateEntityPhysics = (
   }
 
   // --- LADDER ZONE DETECTION (early, so jump can be suppressed) ---
+  const alreadyOnLadder = current.isClimbing || current.isLadderHanging || current.isLadderSliding;
   let onLadder = false;
   let matchedLadderAngle = 0;
   let matchedLadderIsPole = false;
@@ -1124,9 +1125,23 @@ export const updateEntityPhysics = (
       // XZ containment check
       if (px < zone.minX || px > zone.maxX || pz < zone.minZ || pz > zone.maxZ) continue;
 
-      // Do not attach to ladder if entity is grounded on top of the roof (unless pressing ladderDown)
-      const isGroundedOnRoof = next.isGrounded && py >= zone.maxY - 0.2 && !actions.ladderDown;
-      if (!isGroundedOnRoof && py >= zone.minY - 1.0 && py <= zone.maxY + 2.0) {
+      if (!alreadyOnLadder) {
+        if (zone.isPole) {
+          // On top of (or jumping / coyote-jumping off) a freestanding pole:
+          // never suppress directional jumps or snap back onto the center perch (allow all 360° jumps).
+          if (py >= zone.maxY - 0.4) continue;
+        } else {
+          // Building ladder: do not attach when on/above the roof unless explicitly grounded and pressing ladderDown.
+          const isMountingDownFromRoof =
+            next.isGrounded &&
+            actions.ladderDown &&
+            py >= zone.maxY - 0.25 &&
+            py <= zone.maxY + 0.5;
+          if (!isMountingDownFromRoof && py >= zone.maxY - 0.25) continue;
+        }
+      }
+
+      if (py >= zone.minY - 1.0 && py <= zone.maxY + 2.0) {
         onLadder = true;
         matchedLadderAngle = zone.faceAngle;
         matchedLadderIsPole = Boolean(zone.isPole);
@@ -1138,8 +1153,6 @@ export const updateEntityPhysics = (
       }
     }
   }
-
-  const alreadyOnLadder = current.isClimbing || current.isLadderHanging || current.isLadderSliding;
 
   const expectedSprintFactor =
     actions.run && next.stamina > 0 && !next.isCharging && !next.isRolling

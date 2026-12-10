@@ -6729,6 +6729,332 @@ describe('fun medals, interactive props, cushions, and climbable streetlamps', (
     expect(reachedTop).toBe(true);
   });
 
+  it('allows jumping off the top of a streetlamp pole in any direction even while holding jump or pressing down', () => {
+    const worldSize = 40;
+    const camera = new THREE.PerspectiveCamera();
+    camera.position.set(20, 20, 20);
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld(true);
+
+    const poleGrid = new SpatialHashGrid(worldSize);
+    poleGrid.insert({
+      minX: -0.75,
+      minY: 6.5,
+      minZ: -0.75,
+      maxX: 0.75,
+      maxY: 6.8,
+      maxZ: 0.75,
+    });
+    const bGrid = createEmptyGrid(worldSize);
+    const wGrid = createEmptyGrid(worldSize);
+    const poleZone = {
+      minX: -1.55,
+      minY: 0,
+      minZ: -1.55,
+      maxX: 1.55,
+      maxY: 6.8,
+      maxZ: 1.55,
+      faceAngle: 0,
+      railX: 0,
+      railZ: 0,
+      isPole: true,
+    };
+
+    const makePoleRefs = (x: number, y: number, z: number, grounded: boolean) => ({
+      pos: new THREE.Vector3(x, y, z),
+      vel: new THREE.Vector3(0, 0, 0),
+      isGrounded: { current: grounded },
+      isCharging: { current: false },
+      landingAnimTimer: { current: 0 },
+      jumpDelayTimer: { current: 0 },
+      airTimeHighPoint: { current: y },
+      stamina: { current: 100 },
+      stunTimer: { current: 0 },
+      keys: { current: {} as Record<string, boolean> },
+      lastDir: { current: new THREE.Vector2(0, 0) },
+      jumpPressedPrev: { current: false },
+      rollTimer: { current: 0 },
+      jumpBufferTimer: { current: 0 },
+      isRolling: { current: false },
+      stumbleTimer: { current: 0 },
+      stumbleVelocity: { current: new THREE.Vector3(0, 0, 0) },
+      lastFallDist: { current: 0 },
+      ladderState: {
+        current: {
+          isClimbing: false,
+          isLadderSliding: false,
+          isLadderHanging: false,
+          isLadderMounting: false,
+          ladderMountTimer: 0,
+          isWallClimbing: false,
+          wallClimbProgress: 0,
+          wallClimbDir: new THREE.Vector2(0, 0),
+        } as LadderState,
+      },
+    });
+
+    // 1. Jump East while holding Jump for 15 frames (real keyboard input via keys.current + aiInput check)
+    const eastRefs = makePoleRefs(0, 6.8, 0, true);
+    let eastPeakY = eastRefs.pos.y;
+    let eastSnappedBack = false;
+    let eastSawLadderState = false;
+    for (let f = 0; f < 36; f++) {
+      const holdJump = f < 15;
+      const res = updatePlayerPhysics(
+        1 / 60,
+        eastRefs.pos,
+        eastRefs.vel,
+        eastRefs.isGrounded,
+        eastRefs.isCharging,
+        eastRefs.landingAnimTimer,
+        eastRefs.jumpDelayTimer,
+        eastRefs.airTimeHighPoint,
+        eastRefs.stamina,
+        eastRefs.stunTimer,
+        false,
+        eastRefs.keys,
+        eastRefs.lastDir,
+        eastRefs.jumpPressedPrev,
+        1.0,
+        poleGrid,
+        bGrid,
+        wGrid,
+        worldSize,
+        true,
+        eastRefs.rollTimer,
+        eastRefs.jumpBufferTimer,
+        eastRefs.isRolling,
+        eastRefs.stumbleTimer,
+        eastRefs.stumbleVelocity,
+        camera,
+        eastRefs.lastFallDist,
+        -1,
+        0,
+        [poleZone],
+        {
+          moveDir: new THREE.Vector3(1, 0, 0),
+          jump: holdJump,
+          run: false,
+          climb: holdJump,
+          grabLadder: holdJump,
+          ladderUp: false,
+          ladderDown: false,
+        },
+        eastRefs.ladderState,
+      );
+      if (eastRefs.pos.y > eastPeakY) eastPeakY = eastRefs.pos.y;
+      if (res.isClimbing || res.isLadderSliding) eastSawLadderState = true;
+      if (f > 0 && eastRefs.pos.x < 0.02) eastSnappedBack = true;
+    }
+    expect(eastPeakY).toBeGreaterThan(8.5);
+    expect(eastRefs.pos.x).toBeGreaterThan(3.0);
+    expect(eastSawLadderState).toBe(false);
+    expect(eastSnappedBack).toBe(false);
+
+    // 2a. Jump in downward/south direction via real keyboard input (keys['s'] + keys[' ']) held for 15 frames
+    const keySouthRefs = makePoleRefs(0, 6.8, 0, true);
+    let keySouthPeakY = keySouthRefs.pos.y;
+    let keySouthSawSliding = false;
+    for (let f = 0; f < 36; f++) {
+      keySouthRefs.keys.current = f < 15 ? { ' ': true, s: true } : { s: true };
+      const res = updatePlayerPhysics(
+        1 / 60,
+        keySouthRefs.pos,
+        keySouthRefs.vel,
+        keySouthRefs.isGrounded,
+        keySouthRefs.isCharging,
+        keySouthRefs.landingAnimTimer,
+        keySouthRefs.jumpDelayTimer,
+        keySouthRefs.airTimeHighPoint,
+        keySouthRefs.stamina,
+        keySouthRefs.stunTimer,
+        false,
+        keySouthRefs.keys,
+        keySouthRefs.lastDir,
+        keySouthRefs.jumpPressedPrev,
+        1.0,
+        poleGrid,
+        bGrid,
+        wGrid,
+        worldSize,
+        true,
+        keySouthRefs.rollTimer,
+        keySouthRefs.jumpBufferTimer,
+        keySouthRefs.isRolling,
+        keySouthRefs.stumbleTimer,
+        keySouthRefs.stumbleVelocity,
+        camera,
+        keySouthRefs.lastFallDist,
+        -1,
+        0,
+        [poleZone],
+        undefined,
+        keySouthRefs.ladderState,
+      );
+      if (keySouthRefs.pos.y > keySouthPeakY) keySouthPeakY = keySouthRefs.pos.y;
+      if (res.isLadderSliding || res.isClimbing) keySouthSawSliding = true;
+    }
+    expect(keySouthPeakY).toBeGreaterThan(8.5);
+    expect(Math.hypot(keySouthRefs.pos.x, keySouthRefs.pos.z)).toBeGreaterThan(3.0);
+    expect(keySouthSawSliding).toBe(false);
+
+    // 2b. Jump South (+Z) while ladderDown is true for 15 frames
+    const southRefs = makePoleRefs(0, 6.8, 0, true);
+    let southPeakY = southRefs.pos.y;
+    let sawSliding = false;
+    for (let f = 0; f < 36; f++) {
+      const holdJump = f < 15;
+      const res = updatePlayerPhysics(
+        1 / 60,
+        southRefs.pos,
+        southRefs.vel,
+        southRefs.isGrounded,
+        southRefs.isCharging,
+        southRefs.landingAnimTimer,
+        southRefs.jumpDelayTimer,
+        southRefs.airTimeHighPoint,
+        southRefs.stamina,
+        southRefs.stunTimer,
+        false,
+        southRefs.keys,
+        southRefs.lastDir,
+        southRefs.jumpPressedPrev,
+        1.0,
+        poleGrid,
+        bGrid,
+        wGrid,
+        worldSize,
+        true,
+        southRefs.rollTimer,
+        southRefs.jumpBufferTimer,
+        southRefs.isRolling,
+        southRefs.stumbleTimer,
+        southRefs.stumbleVelocity,
+        camera,
+        southRefs.lastFallDist,
+        -1,
+        0,
+        [poleZone],
+        {
+          moveDir: new THREE.Vector3(0, 0, 1),
+          jump: holdJump,
+          run: false,
+          climb: holdJump,
+          grabLadder: holdJump,
+          ladderDown: true,
+        },
+        southRefs.ladderState,
+      );
+      if (southRefs.pos.y > southPeakY) southPeakY = southRefs.pos.y;
+      if (res.isLadderSliding) sawSliding = true;
+    }
+    expect(southPeakY).toBeGreaterThan(8.5);
+    expect(southRefs.pos.z).toBeGreaterThan(3.0);
+    expect(sawSliding).toBe(false);
+
+    // 3. Coyote jump after stepping off the pole perch edge
+    const coyoteRefs = makePoleRefs(0.65, 6.8, 0, true);
+    let leftPerchEdge = false;
+    for (let f = 0; f < 5; f++) {
+      updatePlayerPhysics(
+        1 / 60,
+        coyoteRefs.pos,
+        coyoteRefs.vel,
+        coyoteRefs.isGrounded,
+        coyoteRefs.isCharging,
+        coyoteRefs.landingAnimTimer,
+        coyoteRefs.jumpDelayTimer,
+        coyoteRefs.airTimeHighPoint,
+        coyoteRefs.stamina,
+        coyoteRefs.stunTimer,
+        false,
+        coyoteRefs.keys,
+        coyoteRefs.lastDir,
+        coyoteRefs.jumpPressedPrev,
+        1.0,
+        poleGrid,
+        bGrid,
+        wGrid,
+        worldSize,
+        true,
+        coyoteRefs.rollTimer,
+        coyoteRefs.jumpBufferTimer,
+        coyoteRefs.isRolling,
+        coyoteRefs.stumbleTimer,
+        coyoteRefs.stumbleVelocity,
+        camera,
+        coyoteRefs.lastFallDist,
+        -1,
+        0,
+        [poleZone],
+        {
+          moveDir: new THREE.Vector3(1, 0, 0),
+          jump: false,
+          run: false,
+          climb: false,
+          grabLadder: false,
+        },
+        coyoteRefs.ladderState,
+      );
+      if (!coyoteRefs.isGrounded.current && coyoteRefs.pos.x > 0.75) {
+        leftPerchEdge = true;
+        break;
+      }
+    }
+    expect(leftPerchEdge).toBe(true);
+
+    let coyotePeakY = coyoteRefs.pos.y;
+    let coyoteSawClimbing = false;
+    for (let f = 0; f < 36; f++) {
+      const holdJump = f < 15;
+      const res = updatePlayerPhysics(
+        1 / 60,
+        coyoteRefs.pos,
+        coyoteRefs.vel,
+        coyoteRefs.isGrounded,
+        coyoteRefs.isCharging,
+        coyoteRefs.landingAnimTimer,
+        coyoteRefs.jumpDelayTimer,
+        coyoteRefs.airTimeHighPoint,
+        coyoteRefs.stamina,
+        coyoteRefs.stunTimer,
+        false,
+        coyoteRefs.keys,
+        coyoteRefs.lastDir,
+        coyoteRefs.jumpPressedPrev,
+        1.0,
+        poleGrid,
+        bGrid,
+        wGrid,
+        worldSize,
+        true,
+        coyoteRefs.rollTimer,
+        coyoteRefs.jumpBufferTimer,
+        coyoteRefs.isRolling,
+        coyoteRefs.stumbleTimer,
+        coyoteRefs.stumbleVelocity,
+        camera,
+        coyoteRefs.lastFallDist,
+        -1,
+        0,
+        [poleZone],
+        {
+          moveDir: new THREE.Vector3(1, 0, 0),
+          jump: holdJump,
+          run: false,
+          climb: holdJump,
+          grabLadder: holdJump,
+        },
+        coyoteRefs.ladderState,
+      );
+      if (coyoteRefs.pos.y > coyotePeakY) coyotePeakY = coyoteRefs.pos.y;
+      if (res.isClimbing || res.isLadderSliding) coyoteSawClimbing = true;
+    }
+    expect(coyotePeakY).toBeGreaterThan(8.2);
+    expect(coyoteRefs.pos.x).toBeGreaterThan(3.0);
+    expect(coyoteSawClimbing).toBe(false);
+  });
+
   it('plays sequential 5-second car alarm, cushion bounce, and hide prop toggle sounds safely without throwing', () => {
     expect(CAR_ALARM_DURATION).toBe(5.0);
     const schedule = getCarAlarmHonkSchedule();
