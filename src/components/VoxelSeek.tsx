@@ -40,11 +40,15 @@ import {
   CAR_ALARM_COOLDOWN,
   CAR_ALARM_DURATION,
   CAR_ALARM_NOISE,
+  HIDE_PROP_ENTER_DURATION,
+  HIDE_PROP_EXIT_DURATION,
   HIDE_PROP_INSIDE_Y,
   HIDE_PROP_PEEK_HEAD_Y,
   HIDE_PROP_SPOT_RANGE,
   HidePropInfo,
+  computeHidePropEnterPose,
   computeHidePropExitPos,
+  computeHidePropExitPose,
   extractCarProps,
   extractHideProps,
   findHidePropForEntry,
@@ -670,7 +674,9 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         | 'outside'
         | 'entering'
         | 'chimney-entering'
+        | 'prop-entering'
         | 'prop-hiding'
+        | 'prop-exiting'
         | 'inside'
         | 'exiting'
         | 'evicting';
@@ -681,6 +687,13 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       chimneyStartX: number;
       chimneyStartZ: number;
       chimneyMidPuffSent: boolean;
+      propStartX: number;
+      propStartY: number;
+      propStartZ: number;
+      propExitX: number;
+      propExitZ: number;
+      propExitDirX: number;
+      propExitDirZ: number;
       timer: number;
       enteredDoorIndex: number;
     }>({
@@ -692,6 +705,13 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       chimneyStartX: 0,
       chimneyStartZ: 0,
       chimneyMidPuffSent: false,
+      propStartX: 0,
+      propStartY: 0,
+      propStartZ: 0,
+      propExitX: 0,
+      propExitZ: 0,
+      propExitDirX: 0,
+      propExitDirZ: 0,
       timer: 0,
       enteredDoorIndex: 0,
     });
@@ -791,6 +811,8 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         visualStateRef.current.roundOutcome = null;
         visualStateRef.current.isEnteringChimney = false;
         visualStateRef.current.isInHideProp = false;
+        visualStateRef.current.hidePropCrouch = 0;
+        visualStateRef.current.hidePropTiltX = 0;
         aiVisualStateRef.current.roundOutcome = null;
         if (characterGroup.current) {
           characterGroup.current.scale.set(1, 1, 1);
@@ -805,6 +827,13 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           chimneyStartX: 0,
           chimneyStartZ: 0,
           chimneyMidPuffSent: false,
+          propStartX: 0,
+          propStartY: 0,
+          propStartZ: 0,
+          propExitX: 0,
+          propExitZ: 0,
+          propExitDirX: 0,
+          propExitDirZ: 0,
           timer: 0,
           enteredDoorIndex: 0,
         };
@@ -2478,6 +2507,9 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       const pDoor = playerDoorStateRef.current;
       let doorIntercepted = false;
       let playerJustFinishedEvict = false;
+      let playerJustFinishedPropExit = false;
+      let activeHidePropCrouch = 0;
+      let activeHidePropTiltX = 0;
 
       if (pDoor.phase === 'outside' && finalPlayerCanMove) {
         if (
@@ -2562,22 +2594,20 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
                 buildingHideProps,
               );
               if (hidePropMatch) {
-                pDoor.phase = 'prop-hiding';
+                pDoor.phase = 'prop-entering';
                 pDoor.buildingId = null;
                 pDoor.door = null;
                 pDoor.chimney = null;
                 pDoor.hideProp = hidePropMatch;
+                pDoor.propStartX = playerPos.current.x;
+                pDoor.propStartY = playerPos.current.y;
+                pDoor.propStartZ = playerPos.current.z;
                 pDoor.timer = 0;
                 doorJumpLockRef.current = true;
-                playerPos.current.set(
-                  hidePropMatch.worldX,
-                  HIDE_PROP_INSIDE_Y,
-                  hidePropMatch.worldZ,
-                );
                 playerVel.current.set(0, 0, 0);
                 jumpBufferTimer.current = 0;
-                isGrounded.current = true;
-                airTimeHighPoint.current = 0;
+                isGrounded.current = false;
+                airTimeHighPoint.current = Math.max(playerPos.current.y, hidePropMatch.topY);
                 soundEffects.playHidePropToggle(true, hidePropMatch.kind);
                 if (status === GameStatus.PLAYING) {
                   matchStatsRef.current.hidePropUses += 1;
@@ -2693,6 +2723,47 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
             characterGroup.current.visible = false;
           }
         }
+      } else if (pDoor.phase === 'prop-entering' && pDoor.hideProp) {
+        doorIntercepted = true;
+        pDoor.timer += dt;
+        const t = Math.min(1, pDoor.timer / HIDE_PROP_ENTER_DURATION);
+        const pose = computeHidePropEnterPose(
+          pDoor.propStartX,
+          pDoor.propStartY,
+          pDoor.propStartZ,
+          pDoor.hideProp,
+          t,
+        );
+        playerPos.current.set(pose.x, pose.y, pose.z);
+        playerVel.current.set(0, 0, 0);
+        isGrounded.current = false;
+        selectedExitDoorRef.current = null;
+        activeDoorAnimRef.current = null;
+        activeHidePropCrouch = pose.crouch;
+        activeHidePropTiltX = pose.tiltX;
+
+        if (characterGroup.current) {
+          characterGroup.current.visible = true;
+          characterGroup.current.position.copy(playerPos.current);
+          characterGroup.current.scale.set(1, 1, 1);
+          if (pose.facingYaw !== null) {
+            const curAngle = characterGroup.current.rotation.y;
+            const diff = Math.atan2(
+              Math.sin(pose.facingYaw - curAngle),
+              Math.cos(pose.facingYaw - curAngle),
+            );
+            characterGroup.current.rotation.y += diff * Math.min(1, dt * 14);
+          }
+        }
+
+        if (t >= 1) {
+          pDoor.phase = 'prop-hiding';
+          pDoor.timer = 0;
+          isGrounded.current = true;
+          airTimeHighPoint.current = HIDE_PROP_INSIDE_Y;
+          activeHidePropCrouch = 1.0;
+          activeHidePropTiltX = 0.06;
+        }
       } else if (pDoor.phase === 'prop-hiding' && pDoor.hideProp) {
         doorIntercepted = true;
         const hp = pDoor.hideProp;
@@ -2701,11 +2772,13 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         isGrounded.current = true;
         selectedExitDoorRef.current = null;
         activeDoorAnimRef.current = null;
+        activeHidePropCrouch = 1.0;
+        activeHidePropTiltX = 0.06;
 
         if (characterGroup.current) {
           characterGroup.current.visible = true;
           characterGroup.current.position.copy(playerPos.current);
-          characterGroup.current.scale.set(0.94, 0.94, 0.94);
+          characterGroup.current.scale.set(1, 1, 1);
           if (doorInputX !== 0 || doorInputZ !== 0) {
             const lookAngle = Math.atan2(doorInputX, doorInputZ);
             const curAngle = characterGroup.current.rotation.y;
@@ -2722,18 +2795,55 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
             settings.worldSize,
             mapData.collisionGrid,
           );
-          playerPos.current.set(exitPos.x, 0.25, exitPos.z);
-          playerVel.current.set(0, 6.2, 0);
+          pDoor.phase = 'prop-exiting';
+          pDoor.propExitX = exitPos.x;
+          pDoor.propExitZ = exitPos.z;
+          pDoor.propExitDirX = exitPos.dirX;
+          pDoor.propExitDirZ = exitPos.dirZ;
+          pDoor.timer = 0;
+          doorJumpLockRef.current = true;
           isGrounded.current = false;
-          airTimeHighPoint.current = 0.25;
+          soundEffects.playHidePropToggle(false, hp.kind);
+        }
+      } else if (pDoor.phase === 'prop-exiting' && pDoor.hideProp) {
+        doorIntercepted = true;
+        pDoor.timer += dt;
+        const t = Math.min(1, pDoor.timer / HIDE_PROP_EXIT_DURATION);
+        const pose = computeHidePropExitPose(pDoor.hideProp, pDoor.propExitX, pDoor.propExitZ, t);
+        playerPos.current.set(pose.x, pose.y, pose.z);
+        playerVel.current.set(0, 0, 0);
+        isGrounded.current = false;
+        selectedExitDoorRef.current = null;
+        activeDoorAnimRef.current = null;
+        activeHidePropCrouch = pose.crouch;
+        activeHidePropTiltX = pose.tiltX;
+
+        if (characterGroup.current) {
+          characterGroup.current.visible = true;
+          characterGroup.current.position.copy(playerPos.current);
+          characterGroup.current.scale.set(1, 1, 1);
+          const exitYaw = pose.facingYaw ?? Math.atan2(pDoor.propExitDirX, pDoor.propExitDirZ);
+          const curAngle = characterGroup.current.rotation.y;
+          const diff = Math.atan2(Math.sin(exitYaw - curAngle), Math.cos(exitYaw - curAngle));
+          characterGroup.current.rotation.y += diff * Math.min(1, dt * 14);
+        }
+
+        if (t >= 1) {
+          playerPos.current.set(pDoor.propExitX, 0, pDoor.propExitZ);
+          playerVel.current.set(0, 0, 0);
+          isGrounded.current = true;
+          airTimeHighPoint.current = 0;
+          playerLastDir.current.set(pDoor.propExitDirX, pDoor.propExitDirZ);
           pDoor.phase = 'outside';
           pDoor.hideProp = null;
           pDoor.timer = 0;
-          doorJumpLockRef.current = true;
+          playerJustFinishedPropExit = true;
+          activeHidePropCrouch = 0;
+          activeHidePropTiltX = 0;
           if (characterGroup.current) {
+            characterGroup.current.position.copy(playerPos.current);
             characterGroup.current.scale.set(1, 1, 1);
           }
-          soundEffects.playHidePropToggle(false, hp.kind);
         }
       } else if (pDoor.phase === 'inside' && pDoor.buildingId) {
         doorIntercepted = true;
@@ -3050,7 +3160,10 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
             pDir: doorScratchVec.set(playerLastDir.current.x, 0, playerLastDir.current.y),
             effectiveStunned: isPlayerEvicting,
             isStumbling: isPlayerEvicting,
-            isGrounded: !isPlayerEvicting || playerJustFinishedEvict,
+            isGrounded:
+              pDoor.phase === 'prop-entering' || pDoor.phase === 'prop-exiting'
+                ? false
+                : !isPlayerEvicting || playerJustFinishedEvict,
             isClimbing: false,
             ladderFaceAngle: 0,
             isLadderSliding: false,
@@ -3062,9 +3175,9 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
               : pDoor.phase === 'inside' && homeownerAngerRef.current > 0
                 ? 12.0 + homeownerAngerRef.current * 18.0
                 : 0,
-            landingFactor: playerJustFinishedEvict ? 1.0 : 0,
+            landingFactor: playerJustFinishedEvict ? 1.0 : playerJustFinishedPropExit ? 0.55 : 0,
             fallDistance: playerJustFinishedEvict ? 3.5 : 0,
-            justLanded: playerJustFinishedEvict,
+            justLanded: playerJustFinishedEvict || playerJustFinishedPropExit,
             landedOnCushion: false,
             cushionBounce: false,
             isWallClimbing: false,
@@ -4204,7 +4317,12 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           aiDoor.phase === 'inside' &&
           aiDoor.buildingId === pDoor.buildingId;
         const dist = playerPos.current.distanceTo(aiPos.current);
-        const catchThreshold = pDoor.phase === 'prop-hiding' ? 2.75 : 1.8;
+        const catchThreshold =
+          pDoor.phase === 'prop-hiding' ||
+          pDoor.phase === 'prop-entering' ||
+          pDoor.phase === 'prop-exiting'
+            ? 2.75
+            : 1.8;
         const caughtOutside = !playerIndoors && aiDoor.phase === 'outside' && dist < catchThreshold;
 
         if (caughtInSameBuilding || caughtOutside) {
@@ -4305,6 +4423,9 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       const isPlayerStandingStill =
         !isPlayerMoving &&
         pDoor.phase !== 'chimney-entering' &&
+        pDoor.phase !== 'prop-entering' &&
+        pDoor.phase !== 'prop-hiding' &&
+        pDoor.phase !== 'prop-exiting' &&
         physicsOutput.isGrounded &&
         !physicsOutput.effectiveStunned &&
         !physicsOutput.isRolling &&
@@ -4352,7 +4473,12 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       vs.isWallClimbing = physicsOutput.isWallClimbing;
       vs.wallClimbProgress = physicsOutput.wallClimbProgress;
       vs.isEnteringChimney = pDoor.phase === 'chimney-entering';
-      vs.isInHideProp = pDoor.phase === 'prop-hiding';
+      vs.isInHideProp =
+        pDoor.phase === 'prop-hiding' ||
+        pDoor.phase === 'prop-entering' ||
+        pDoor.phase === 'prop-exiting';
+      vs.hidePropCrouch = activeHidePropCrouch;
+      vs.hidePropTiltX = activeHidePropTiltX;
 
       // Speed-synchronized footstep, jump & landing sound effects (Player + spatial nearby AI)
       if (status === GameStatus.PLAYING || status === GameStatus.PREP) {

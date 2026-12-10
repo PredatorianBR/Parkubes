@@ -88,8 +88,17 @@ import {
   CAR_ALARM_HONK_COUNT,
   CAR_ALARM_HONK_DURATION,
   CAR_ALARM_HONK_INTERVAL,
+  HIDE_PROP_CROUCH_BODY_LOCAL_Y,
+  HIDE_PROP_CROUCH_BODY_SCALE_Y,
+  HIDE_PROP_CROUCH_HEAD_TOP_Y,
+  HIDE_PROP_CROUCH_TUCK_XZ,
+  HIDE_PROP_ENTER_DURATION,
+  HIDE_PROP_EXIT_DURATION,
+  HIDE_PROP_INSIDE_Y,
   STREETLAMP_LIGHT_POOL_SIZE,
+  computeHidePropEnterPose,
   computeHidePropExitPos,
+  computeHidePropExitPose,
   extractCarProps,
   extractHideProps,
   findHidePropForEntry,
@@ -7730,5 +7739,80 @@ describe('Awning Height & Width Adaptation to Different Door Heights', () => {
 
     expect(sawStandardOrShopDoorAwning).toBe(true);
     expect(sawIndustrialDoorAwning).toBe(true);
+  });
+});
+
+describe('Hide Prop Crouching & Enter/Exit Animation', () => {
+  const binProp = {
+    id: 'bin-test',
+    kind: 'bin' as const,
+    worldX: 0,
+    worldZ: 0,
+    topY: 3.05,
+    halfWidth: 1.25,
+    halfDepth: 1.25,
+  };
+
+  it('crouches deeply inside bins/crates so only a small top part of the head peeks above the rim', () => {
+    expect(HIDE_PROP_INSIDE_Y).toBeGreaterThanOrEqual(0.2);
+
+    const binRimY = 3.06;
+    const headPeekAmount = HIDE_PROP_CROUCH_HEAD_TOP_Y - binRimY;
+    expect(headPeekAmount).toBeGreaterThan(0.15);
+    expect(headPeekAmount).toBeLessThanOrEqual(0.4);
+
+    const crouchedBodyTopY =
+      HIDE_PROP_INSIDE_Y +
+      HIDE_PROP_CROUCH_BODY_LOCAL_Y +
+      2.4 * HIDE_PROP_CROUCH_BODY_SCALE_Y * 0.5;
+    expect(crouchedBodyTopY).toBeLessThan(2.1);
+
+    const tuckedDiagonal = 1.4 * HIDE_PROP_CROUCH_TUCK_XZ * Math.SQRT2;
+    expect(tuckedDiagonal).toBeLessThan(1.92);
+  });
+
+  it('animates a leap over the rim and crouch into the bin when entering from the street or from on top', () => {
+    expect(HIDE_PROP_ENTER_DURATION).toBeGreaterThan(0.3);
+
+    const start = computeHidePropEnterPose(2.0, 0, 0, binProp, 0);
+    expect(start.x).toBeCloseTo(2.0, 4);
+    expect(start.y).toBeCloseTo(0, 4);
+    expect(start.crouch).toBe(0);
+
+    const midRim = computeHidePropEnterPose(2.0, 0, 0, binProp, 0.35);
+    expect(midRim.y).toBeGreaterThan(binProp.topY);
+    expect(midRim.tiltX).toBeGreaterThan(0.2);
+
+    const settled = computeHidePropEnterPose(2.0, 0, 0, binProp, 1);
+    expect(settled.x).toBeCloseTo(0, 4);
+    expect(settled.z).toBeCloseTo(0, 4);
+    expect(settled.y).toBeCloseTo(HIDE_PROP_INSIDE_Y, 4);
+    expect(settled.crouch).toBe(1);
+
+    const fromTopMid = computeHidePropEnterPose(0, binProp.topY, 0, binProp, 0.25);
+    expect(fromTopMid.y).toBeGreaterThan(binProp.topY);
+    const fromTopEnd = computeHidePropEnterPose(0, binProp.topY, 0, binProp, 1);
+    expect(fromTopEnd.y).toBeCloseTo(HIDE_PROP_INSIDE_Y, 4);
+    expect(fromTopEnd.crouch).toBe(1);
+  });
+
+  it('animates popping out and hopping clear onto the street when exiting the bin', () => {
+    expect(HIDE_PROP_EXIT_DURATION).toBeGreaterThan(0.25);
+
+    const start = computeHidePropExitPose(binProp, 2.2, 0, 0);
+    expect(start.x).toBeCloseTo(0, 4);
+    expect(start.y).toBeCloseTo(HIDE_PROP_INSIDE_Y, 4);
+    expect(start.crouch).toBe(1);
+
+    const midAir = computeHidePropExitPose(binProp, 2.2, 0, 0.5);
+    expect(midAir.y).toBeGreaterThan(binProp.topY);
+    expect(midAir.crouch).toBeLessThan(0.15);
+
+    const landed = computeHidePropExitPose(binProp, 2.2, 0, 1);
+    expect(landed.x).toBeCloseTo(2.2, 4);
+    expect(landed.z).toBeCloseTo(0, 4);
+    expect(landed.y).toBeCloseTo(0, 4);
+    expect(landed.crouch).toBe(0);
+    expect(landed.tiltX).toBeCloseTo(0, 4);
   });
 });

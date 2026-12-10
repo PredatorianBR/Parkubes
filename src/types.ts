@@ -249,6 +249,8 @@ export interface VisualState {
   isStumbling?: boolean;
   isHiding?: boolean;
   isInHideProp?: boolean;
+  hidePropCrouch?: number;
+  hidePropTiltX?: number;
   isClimbing?: boolean;
   isLadderSliding?: boolean;
   isNearLadder?: boolean;

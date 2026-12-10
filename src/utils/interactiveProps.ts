@@ -32,7 +32,26 @@ export function isCarAlarmHonkActive(elapsedSec: number): boolean {
 
 export const HIDE_PROP_SPOT_RANGE = 13.5;
 export const HIDE_PROP_PEEK_HEAD_Y = 3.45;
-export const HIDE_PROP_INSIDE_Y = -0.05;
+export const HIDE_PROP_INSIDE_Y = 0.22;
+
+export const HIDE_PROP_CROUCH_BODY_SCALE_Y = 0.7;
+export const HIDE_PROP_CROUCH_HEAD_SCALE_Y = 0.96;
+export const HIDE_PROP_CROUCH_BODY_LOCAL_Y = 0.84;
+export const HIDE_PROP_CROUCH_HEAD_LOCAL_Y = 2.4;
+export const HIDE_PROP_CROUCH_TUCK_XZ = 0.9;
+export const HIDE_PROP_CROUCH_HEAD_TOP_Y =
+  HIDE_PROP_INSIDE_Y + HIDE_PROP_CROUCH_HEAD_LOCAL_Y + (1.6 * HIDE_PROP_CROUCH_HEAD_SCALE_Y) / 2;
+export const HIDE_PROP_ENTER_DURATION = 0.44;
+export const HIDE_PROP_EXIT_DURATION = 0.38;
+
+export interface HidePropAnimPose {
+  x: number;
+  y: number;
+  z: number;
+  crouch: number;
+  tiltX: number;
+  facingYaw: number | null;
+}
 
 export interface CarPropInfo {
   id: string;
@@ -274,4 +293,76 @@ export function selectNearestStreetlampIndices(
   }
 
   return selected;
+}
+
+export function computeHidePropEnterPose(
+  startX: number,
+  startY: number,
+  startZ: number,
+  prop: HidePropInfo,
+  progress: number,
+): HidePropAnimPose {
+  const t = Math.max(0, Math.min(1, progress));
+  const toCenterX = prop.worldX - startX;
+  const toCenterZ = prop.worldZ - startZ;
+  const facingYaw =
+    Math.hypot(toCenterX, toCenterZ) > 0.05 ? Math.atan2(toCenterX, toCenterZ) : null;
+
+  const HOP_SPLIT = 0.58;
+  const fromTop = startY >= prop.topY - 0.5;
+  const endRimY = fromTop ? prop.topY - 0.25 : prop.topY - 0.15;
+
+  if (t <= HOP_SPLIT) {
+    const s = t / HOP_SPLIT;
+    const u = s * s * (3 - 2 * s);
+    const x = startX + (prop.worldX - startX) * u;
+    const z = startZ + (prop.worldZ - startZ) * u;
+    const ctrlY = fromTop ? startY + 0.95 : prop.topY + 2.2;
+    const oneMinusS = 1 - s;
+    const y = oneMinusS * oneMinusS * startY + 2 * oneMinusS * s * ctrlY + s * s * endRimY;
+    const crouch = 0.25 * s;
+    const tiltX = Math.sin(s * Math.PI) * (fromTop ? 0.22 : 0.42);
+    return { x, y, z, crouch, tiltX, facingYaw };
+  }
+
+  const d = (t - HOP_SPLIT) / (1 - HOP_SPLIT);
+  const e = 1 - Math.pow(1 - d, 3);
+  const y = endRimY + (HIDE_PROP_INSIDE_Y - endRimY) * (d * d);
+  const crouch = 0.25 + 0.75 * e;
+  const tiltX = 0.06 + (1 - e) * 0.12;
+  return { x: prop.worldX, y, z: prop.worldZ, crouch, tiltX, facingYaw };
+}
+
+export function computeHidePropExitPose(
+  prop: HidePropInfo,
+  exitX: number,
+  exitZ: number,
+  progress: number,
+): HidePropAnimPose {
+  const t = Math.max(0, Math.min(1, progress));
+  const dx = exitX - prop.worldX;
+  const dz = exitZ - prop.worldZ;
+  const facingYaw = Math.hypot(dx, dz) > 0.05 ? Math.atan2(dx, dz) : null;
+
+  const POP_SPLIT = 0.34;
+  const rimExitY = prop.topY - 0.05;
+
+  if (t <= POP_SPLIT) {
+    const p = t / POP_SPLIT;
+    const e = 1 - (1 - p) * (1 - p);
+    const y = HIDE_PROP_INSIDE_Y + (rimExitY - HIDE_PROP_INSIDE_Y) * e;
+    const crouch = 1.0 - 0.9 * e;
+    const tiltX = 0.06 * (1 - e) - 0.1 * Math.sin(p * Math.PI);
+    return { x: prop.worldX, y, z: prop.worldZ, crouch, tiltX, facingYaw };
+  }
+
+  const l = (t - POP_SPLIT) / (1 - POP_SPLIT);
+  const x = prop.worldX + (exitX - prop.worldX) * l;
+  const z = prop.worldZ + (exitZ - prop.worldZ) * l;
+  const ctrlY = prop.topY + 1.55;
+  const oneMinusL = 1 - l;
+  const y = oneMinusL * oneMinusL * rimExitY + 2 * oneMinusL * l * ctrlY;
+  const crouch = 0.1 * (1 - l);
+  const tiltX = l >= 1 ? 0 : Math.sin(l * Math.PI) * 0.32;
+  return { x, y, z, crouch, tiltX, facingYaw };
 }

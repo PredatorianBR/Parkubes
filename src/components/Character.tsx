@@ -6,6 +6,13 @@ import { MatchContext } from '../MatchContext';
 import { VisualState } from '../types';
 import { ParticleEffects } from './ParticleEffects';
 import { SILENT_WALK_SPEED_THRESHOLD } from '../utils/soundEffects';
+import {
+  HIDE_PROP_CROUCH_BODY_LOCAL_Y,
+  HIDE_PROP_CROUCH_BODY_SCALE_Y,
+  HIDE_PROP_CROUCH_HEAD_LOCAL_Y,
+  HIDE_PROP_CROUCH_HEAD_SCALE_Y,
+  HIDE_PROP_CROUCH_TUCK_XZ,
+} from '../utils/interactiveProps';
 
 interface CharacterProps {
   groupRef: React.RefObject<THREE.Group>;
@@ -176,6 +183,7 @@ export const Character: React.FC<CharacterProps> = React.memo(
     const wallClimbRecoveryTimer = useRef(0);
 
     // Smooth Hiding / Crouch Transition & Alert Look-around
+    const propHideProgress = useRef(0);
     const hidingProgress = useRef(0);
     const hidingLookTimer = useRef(0);
     const hidingLookState = useRef(0); // 0 = forward, 1 = turning, 2 = holding glance, 3 = returning
@@ -209,6 +217,19 @@ export const Character: React.FC<CharacterProps> = React.memo(
         const wallClimbProgress = vs.wallClimbProgress ?? _wallClimbProgress;
         const isEnteringChimney = Boolean(vs.isEnteringChimney);
         const isInHideProp = Boolean(vs.isInHideProp);
+        const rawHidePropCrouch = vs.hidePropCrouch ?? (isInHideProp ? 1 : 0);
+        const hidePropTiltX = vs.hidePropTiltX ?? 0;
+        propHideProgress.current = THREE.MathUtils.lerp(
+          propHideProgress.current,
+          rawHidePropCrouch,
+          Math.min(1, delta * 22),
+        );
+        if (propHideProgress.current < 0.002 && rawHidePropCrouch === 0) {
+          propHideProgress.current = 0;
+        } else if (propHideProgress.current > 0.998 && rawHidePropCrouch === 1) {
+          propHideProgress.current = 1;
+        }
+        const propCrouch = propHideProgress.current;
 
         const stunTimeLeft = stunTimerRef?.current || 0;
         const time = state.clock.elapsedTime;
@@ -345,7 +366,9 @@ export const Character: React.FC<CharacterProps> = React.memo(
           hideP < 0.3 &&
           !isClimbing &&
           !isLadderSliding &&
-          !isNearLadder
+          !isNearLadder &&
+          !isInHideProp &&
+          propCrouch < 0.05
         ) {
           idleTimer.current += delta;
 
@@ -954,11 +977,31 @@ export const Character: React.FC<CharacterProps> = React.memo(
         const BODY_HEIGHT = 2.4;
         const HEAD_SIZE = 1.6;
 
-        const targetScaleY = (1.0 - totalSquash) * breathingScale;
-        const targetScaleXZ = 1.0 + totalSquash * 0.5;
+        let targetScaleY = (1.0 - totalSquash) * breathingScale;
+        let targetScaleXZ = 1.0 + totalSquash * 0.5;
 
-        const standardBodyY = BODY_HEIGHT / 2 - totalSquash * 0.5;
-        const standardHeadY = BODY_HEIGHT + HEAD_SIZE / 2 - totalSquash * 1.5;
+        let standardBodyY = BODY_HEIGHT / 2 - totalSquash * 0.5;
+        let standardHeadY = BODY_HEIGHT + HEAD_SIZE / 2 - totalSquash * 1.5;
+
+        if (propCrouch > 0.001) {
+          const propBreath = Math.sin(time * 2.4) * 0.014 * propCrouch;
+          targetScaleY = THREE.MathUtils.lerp(
+            targetScaleY,
+            HIDE_PROP_CROUCH_BODY_SCALE_Y + propBreath,
+            propCrouch,
+          );
+          targetScaleXZ = THREE.MathUtils.lerp(targetScaleXZ, 1.0, propCrouch);
+          standardBodyY = THREE.MathUtils.lerp(
+            standardBodyY,
+            HIDE_PROP_CROUCH_BODY_LOCAL_Y,
+            propCrouch,
+          );
+          standardHeadY = THREE.MathUtils.lerp(
+            standardHeadY,
+            HIDE_PROP_CROUCH_HEAD_LOCAL_Y + propBreath * 1.1,
+            propCrouch,
+          );
+        }
 
         // --- ROTATION & PIVOT LOGIC ---
         let applyRoll = false;
@@ -1051,6 +1094,19 @@ export const Character: React.FC<CharacterProps> = React.memo(
           targetHeadRotX = -0.12;
         }
 
+        if (isInHideProp || propCrouch > 0.001) {
+          targetRotX = THREE.MathUtils.lerp(
+            targetRotX,
+            hidePropTiltX,
+            isInHideProp ? 1 : propCrouch,
+          );
+          bobY = THREE.MathUtils.lerp(bobY, 0, propCrouch);
+          targetHeadRotX = THREE.MathUtils.lerp(targetHeadRotX, 0.14, propCrouch);
+          if (propCrouch > 0.85 && isInHideProp) {
+            headRotYTarget += Math.sin(time * 1.15) * 0.14;
+          }
+        }
+
         // Apply Lerps (clamped to <= 1 so frame spikes never overshoot)
         const clampedRotLerp = Math.min(1, rotLerpSpeed);
         const squashLerpSpeed = Math.min(1, delta * 20);
@@ -1085,7 +1141,9 @@ export const Character: React.FC<CharacterProps> = React.memo(
               !isWallClimbing &&
               !isLadderMounting &&
               !isRolling &&
-              !stunned
+              !stunned &&
+              !isInHideProp &&
+              propCrouch <= 0.01
             ) {
               vaultAnimTimerRef.current = 0.28;
               vaultStartOffsetRef.current = -Math.min(dyStep, 1.85);
@@ -1130,10 +1188,11 @@ export const Character: React.FC<CharacterProps> = React.memo(
           }
 
           modelGroup.current.position.y = baseYRef.current + bobY + floatingY + vaultYOffset;
+          const propTuckXZ = THREE.MathUtils.lerp(1.0, HIDE_PROP_CROUCH_TUCK_XZ, propCrouch);
           modelGroup.current.scale.set(
-            1.0 / Math.sqrt(vaultScaleY),
+            (1.0 / Math.sqrt(vaultScaleY)) * propTuckXZ,
             vaultScaleY,
-            1.0 / Math.sqrt(vaultScaleY),
+            (1.0 / Math.sqrt(vaultScaleY)) * propTuckXZ,
           );
           modelGroup.current.position.z = THREE.MathUtils.lerp(
             modelGroup.current.position.z,
@@ -1228,7 +1287,11 @@ export const Character: React.FC<CharacterProps> = React.memo(
           );
           headMesh.current.rotation.x = headRotX.current;
           // Head squash compensation (stays rounder when body squishes)
-          const headSquashComp = 1.0 + totalSquash * 0.12;
+          const headSquashComp = THREE.MathUtils.lerp(
+            1.0 + totalSquash * 0.12,
+            HIDE_PROP_CROUCH_HEAD_SCALE_Y,
+            propCrouch,
+          );
           headScaleY.current = THREE.MathUtils.lerp(
             headScaleY.current,
             headSquashComp,
@@ -1237,7 +1300,8 @@ export const Character: React.FC<CharacterProps> = React.memo(
           headMesh.current.scale.y = headScaleY.current;
         }
         if (eyesMesh.current) {
-          const eyeTargetY = targetHeadLocalY + 0.1 - headBobLag;
+          const eyeTargetY =
+            targetHeadLocalY + THREE.MathUtils.lerp(0.1, 0.06, propCrouch) - headBobLag;
           eyesMesh.current.position.y = THREE.MathUtils.lerp(
             eyesMesh.current.position.y,
             eyeTargetY,
@@ -1327,7 +1391,8 @@ export const Character: React.FC<CharacterProps> = React.memo(
 
         const isCharacterVisible = groupRef.current ? groupRef.current.visible !== false : visible;
         const xrayAllowed = xrayActiveRef ? xrayActiveRef.current : true;
-        const showXRayMeshes = !isEnteringChimney && !isInHideProp && xrayAllowed;
+        const showXRayMeshes =
+          !isEnteringChimney && !isInHideProp && propCrouch <= 0.05 && xrayAllowed;
         if (xrayHeadRef.current && xrayHeadRef.current.visible !== showXRayMeshes) {
           xrayHeadRef.current.visible = showXRayMeshes;
         }
