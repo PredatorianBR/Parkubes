@@ -649,3 +649,127 @@ export function computeOccludedBuildingIds(
     }
   }
 }
+
+/**
+ * Finds the building ID that an elevated position (such as a rooftop flag) rests on,
+ * or null if at ground level or not on any building roof/attached awning/AC.
+ * Prefers tight XZ footprint containment and the closest roof height so a flag on a
+ * tall building never falsely binds to an adjacent shorter building.
+ */
+export function findSupportingBuildingId(
+  pos: { x: number; y: number; z: number },
+  entries: readonly BuildingOcclusionEntry[],
+  objects?: readonly VoxelObject[],
+  horizMargin: number = 0.2,
+  vertTolerance: number = ROOFTOP_VERT_TOLERANCE,
+): string | null {
+  if (pos.y <= 0.5) return null;
+
+  let bestId: string | null = null;
+  let bestRoofDiff = Infinity;
+
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    const outer = entry.outerBox;
+    if (pos.y < outer.maxY - vertTolerance) continue;
+    if (
+      pos.x < outer.minX - horizMargin ||
+      pos.x > outer.maxX + horizMargin ||
+      pos.z < outer.minZ - horizMargin ||
+      pos.z > outer.maxZ + horizMargin
+    ) {
+      continue;
+    }
+
+    let insideFootprint = false;
+    for (let k = 0; k < entry.boxes.length; k++) {
+      const b = entry.boxes[k];
+      if (
+        pos.x >= b.minX - horizMargin &&
+        pos.x <= b.maxX + horizMargin &&
+        pos.z >= b.minZ - horizMargin &&
+        pos.z <= b.maxZ + horizMargin
+      ) {
+        insideFootprint = true;
+        break;
+      }
+    }
+    if (!insideFootprint) continue;
+
+    const roofDiff = Math.abs(pos.y - outer.maxY);
+    if (roofDiff < bestRoofDiff) {
+      bestRoofDiff = roofDiff;
+      bestId = entry.id;
+    }
+  }
+
+  if (bestId !== null || !objects) return bestId;
+
+  // Fallback: check attached building details (awnings & wall/roof ACs) that fade with their building
+  for (let i = 0; i < objects.length; i++) {
+    const obj = objects[i];
+    if (
+      obj.type !== 'box' &&
+      obj.type !== 'shop' &&
+      obj.type !== 'factory' &&
+      obj.type !== 'highrise'
+    ) {
+      continue;
+    }
+    const [bx, by, bz] = obj.position;
+
+    const awnings = obj.awnings ?? [];
+    for (let a = 0; a < awnings.length; a++) {
+      const aw = awnings[a];
+      const rotated = Math.abs(Math.sin(aw.rot[1])) > 0.5;
+      const awW = rotated ? aw.depth : aw.width;
+      const awD = rotated ? aw.width : aw.depth;
+      const absX = bx + aw.pos[0];
+      const absY = by + aw.pos[1];
+      const absZ = bz + aw.pos[2];
+      const topY = absY + 0.3;
+      if (
+        Math.abs(pos.y - topY) <= 0.45 &&
+        Math.abs(pos.x - absX) <= awW * 0.5 + horizMargin &&
+        Math.abs(pos.z - absZ) <= awD * 0.5 + horizMargin
+      ) {
+        return obj.id;
+      }
+    }
+
+    const acs = obj.acs ?? [];
+    for (let a = 0; a < acs.length; a++) {
+      const ac = acs[a];
+      const rotated = ac.rotation !== undefined && Math.abs(Math.sin(ac.rotation)) > 0.5;
+      const dW = rotated ? ac.scale[2] : ac.scale[0];
+      const dD = rotated ? ac.scale[0] : ac.scale[2];
+      const absX = bx + ac.pos[0];
+      const absY = by + ac.pos[1];
+      const absZ = bz + ac.pos[2];
+      const topY = absY + ac.scale[1] * 0.5;
+      if (
+        Math.abs(pos.y - topY) <= 0.45 &&
+        Math.abs(pos.x - absX) <= dW * 0.5 + horizMargin &&
+        Math.abs(pos.z - absZ) <= dD * 0.5 + horizMargin
+      ) {
+        return obj.id;
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Returns true if a flag rests on a building that is currently faded/transparent
+ * (occluded by camera-to-player rays and not currently stood on by the player).
+ */
+export function isFlagHostBuildingOccluded(
+  hostBuildingId: string | null,
+  occludedBuildingIds?: ReadonlySet<string> | null,
+  standingBuildingIds?: ReadonlySet<string> | null,
+): boolean {
+  if (!hostBuildingId) return false;
+  if (standingBuildingIds?.has(hostBuildingId)) return false;
+  return Boolean(occludedBuildingIds?.has(hostBuildingId));
+}

@@ -80,7 +80,9 @@ import {
   collectStandingBuildingIds,
   computeCharacterOcclusionFraction,
   computeOccludedBuildingIds,
+  findSupportingBuildingId,
   isCharacterMostlyOccluded,
+  isFlagHostBuildingOccluded,
   isPositionOnTopOfBuilding,
 } from './occlusion';
 import { GameMode, GameStatus, LadderState, MatchState, VisualState, VoxelObject } from '../types';
@@ -8478,5 +8480,153 @@ describe('Bin Stealth - Close & Non-Running AI Detection', () => {
       });
     }
     expect(spottedDec.aiHasVisualContact).toBe(true);
+  });
+});
+
+describe('Collectible Flag Transparency on Occluded Buildings', () => {
+  it('binds elevated flags to their exact supporting building/detail and skips ground flags', () => {
+    const entries: BuildingOcclusionEntry[] = [
+      {
+        id: 'bldg-short',
+        outerBox: { minX: -10, minY: 0, minZ: -6, maxX: 0, maxY: 6.3, maxZ: 6 },
+        boxes: [{ minX: -10, minY: 0, minZ: -6, maxX: 0, maxY: 6.3, maxZ: 6 }],
+      },
+      {
+        id: 'bldg-tall',
+        outerBox: { minX: 0, minY: 0, minZ: -6, maxX: 10, maxY: 12.3, maxZ: 6 },
+        boxes: [{ minX: 0, minY: 0, minZ: -6, maxX: 10, maxY: 12.3, maxZ: 6 }],
+      },
+    ];
+    const objects: VoxelObject[] = [
+      {
+        id: 'bldg-short',
+        type: 'shop',
+        position: [-5, 3, 0],
+        scale: [10, 6, 12],
+        color: '#94a3b8',
+        awnings: [
+          {
+            pos: [0, 1.9, 7.05],
+            rot: [0, 0, 0],
+            width: 3.2,
+            depth: 2.1,
+            color: '#e11d48',
+            stripeColor: '#fff1f2',
+          },
+        ],
+      },
+      {
+        id: 'bldg-tall',
+        type: 'highrise',
+        position: [5, 6, 0],
+        scale: [10, 12, 12],
+        color: '#64748b',
+        acs: [
+          {
+            pos: [0, 6.5, 0],
+            scale: [1.6, 1.0, 1.6],
+            color: '#475569',
+            rotation: 0,
+            type: 'roof',
+          },
+        ],
+      },
+    ];
+
+    // 1. Ground flag never binds to a building
+    expect(findSupportingBuildingId({ x: -5, y: 0, z: 8 }, entries, objects)).toBeNull();
+    expect(findSupportingBuildingId({ x: -0.05, y: 0, z: 8 }, entries, objects)).toBeNull();
+
+    // 2. Rooftop flags resolve to their exact host (boundary 12.3m near x=0 picks tall building, never short!)
+    expect(findSupportingBuildingId({ x: -5, y: 6.3, z: 0 }, entries, objects)).toBe('bldg-short');
+    expect(findSupportingBuildingId({ x: 0.05, y: 12.3, z: 0 }, entries, objects)).toBe(
+      'bldg-tall',
+    );
+
+    // 3. Elevated roof AC & facade awning resolve cleanly to their host building
+    expect(findSupportingBuildingId({ x: 5, y: 13.0, z: 0 }, entries, objects)).toBe('bldg-tall');
+    expect(findSupportingBuildingId({ x: -5, y: 5.2, z: 7.05 }, entries, objects)).toBe(
+      'bldg-short',
+    );
+  });
+
+  it('marks flags transparent when their host building is occluded, unless the player stands on it or the flag is on the ground', () => {
+    const occluded = new Set<string>(['bldg-tall']);
+    const standingEmpty = new Set<string>();
+    const standingTall = new Set<string>(['bldg-tall']);
+
+    expect(isFlagHostBuildingOccluded(null, occluded, standingEmpty)).toBe(false);
+    expect(isFlagHostBuildingOccluded('bldg-short', occluded, standingEmpty)).toBe(false);
+    expect(isFlagHostBuildingOccluded('bldg-tall', occluded, standingEmpty)).toBe(true);
+    expect(isFlagHostBuildingOccluded('bldg-tall', occluded, standingTall)).toBe(false);
+
+    // Integration with real generated city map + flags
+    const level = generateCityLevel(
+      new THREE.Vector2(0, 0),
+      {
+        worldSize: 80,
+        playerSpeed: 0.85,
+        staminaDuration: 2.0,
+        cameraZoom: 15,
+        cameraFollow: true,
+        riverWidth: 2,
+        riverFlow: 2,
+        ratios: {
+          farm: 4,
+          house: 26,
+          shop: 20,
+          highrise: 40,
+          factory: 6,
+          ruins: 4,
+          bushes: 5,
+          foliage: 10,
+        },
+      },
+      99,
+    );
+    const graph = new NavigationGraph({
+      objects: level.objects,
+      collisionGrid: level.collisionGrid,
+      bGrid: level.bGrid,
+      wGrid: level.wGrid,
+      sGrid: level.sGrid,
+      tGrid: level.tGrid,
+      ladderZones: level.ladderZones,
+      worldSize: level.worldSize,
+    });
+    const entries: BuildingOcclusionEntry[] = level.objects
+      .filter(
+        (o) =>
+          o.type === 'box' || o.type === 'shop' || o.type === 'factory' || o.type === 'highrise',
+      )
+      .map((obj) => {
+        const [w, h, d] = obj.scale;
+        const [px, py, pz] = obj.position;
+        const outerBox = {
+          minX: px - w / 2,
+          minY: py - h / 2,
+          minZ: pz - d / 2,
+          maxX: px + w / 2,
+          maxY: py + h / 2 + 0.3,
+          maxZ: pz + d / 2,
+        };
+        return { id: obj.id, outerBox, boxes: [outerBox] };
+      });
+    const flags = generateDistributedFlags(
+      graph,
+      level.spawnPos,
+      new THREE.Vector3(-level.spawnPos.x, 0, -level.spawnPos.z),
+    );
+    expect(flags.length).toBeGreaterThan(0);
+
+    for (const f of flags) {
+      const host = findSupportingBuildingId(f, entries, level.objects);
+      if (f.y <= 0.5) {
+        expect(host).toBeNull();
+      } else if (f.y >= 6.0) {
+        expect(host).not.toBeNull();
+        expect(isFlagHostBuildingOccluded(host, new Set([host!]), standingEmpty)).toBe(true);
+      }
+    }
   });
 });

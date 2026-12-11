@@ -5207,6 +5207,10 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
               alwaysVisible={alwaysShowAI}
               showAllRef={isReplayActiveRef}
               replayFlagsMaskRef={replayFlagsMaskRef}
+              buildingOcclusionEntries={buildingOcclusionEntries}
+              mapObjects={mapData.objects}
+              occludedBuildingIdsRef={occludedBuildingIdsRef}
+              standingBuildingIdsRef={standingBuildingIdsRef}
             />
           )}
         <CatchImpactEffect impactRef={catchImpactRef} />
