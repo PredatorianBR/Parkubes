@@ -738,6 +738,7 @@ export interface AIUpdateParams {
   onEmojiChange: (emoji: string) => void;
   activeFlags?: FlagObjective[];
   playerHiddenInWheat?: boolean;
+  playerHidePropVisibility?: 'none' | 'concealed' | 'spotted';
   wheatCells?: Set<number>;
   playerSpeed?: number;
   playerIsRunning?: boolean;
@@ -881,6 +882,7 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
     navGraph,
     activeFlags,
     playerHiddenInWheat = false,
+    playerHidePropVisibility = 'none',
     wheatCells,
     playerSpeed,
     playerIsRunning,
@@ -983,11 +985,17 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
       );
       const aiWheatRevealDist =
         clampedAssist > 0 ? rawWheatRevealDist * (1 - clampedAssist * 0.25) : rawWheatRevealDist;
-      aiHasVisualContact =
-        distToPlayer < effectiveVisionDist &&
-        !(playerHiddenInWheat && distToPlayer > aiWheatRevealDist) &&
-        (checkLineOfSight(scratchEyeA, scratchHead, collisionGrid) ||
-          checkLineOfSight(scratchEyeA, scratchTorso, collisionGrid));
+      if (playerHidePropVisibility === 'concealed') {
+        aiHasVisualContact = false;
+      } else if (playerHidePropVisibility === 'spotted') {
+        aiHasVisualContact = true;
+      } else {
+        aiHasVisualContact =
+          distToPlayer < effectiveVisionDist &&
+          !(playerHiddenInWheat && distToPlayer > aiWheatRevealDist) &&
+          (checkLineOfSight(scratchEyeA, scratchHead, collisionGrid) ||
+            checkLineOfSight(scratchEyeA, scratchTorso, collisionGrid));
+      }
 
       aiHasVisualContact = applyReactionDelay(human, aiHasVisualContact, dt, clampedAssist);
       const rawSeekerHeard = effectiveNoiseLevel > 0 && distToPlayer <= effectiveNoiseLevel;
@@ -1290,7 +1298,11 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
         );
 
         let rawVisualLOS = false;
-        if (distToPlayer < effectiveVisionDist) {
+        if (playerHidePropVisibility === 'concealed') {
+          rawVisualLOS = false;
+        } else if (playerHidePropVisibility === 'spotted') {
+          rawVisualLOS = true;
+        } else if (distToPlayer < effectiveVisionDist) {
           scratchEyeA.set(playerPos.x, playerPos.y + 1.4, playerPos.z);
           scratchEyeB.set(ai.pos.current.x, ai.pos.current.y + 1.4, ai.pos.current.z);
           // Eye-to-eye LOS is symmetric — test it once instead of twice

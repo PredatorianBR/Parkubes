@@ -89,6 +89,8 @@ import {
   BIN_LID_HIDING_REST_ANGLE,
   BIN_LID_HINGE_LOCAL_Y,
   BIN_LID_MAX_OPEN_ANGLE,
+  BIN_SPOT_MAX_SPEED,
+  BIN_SPOT_RANGE,
   CAR_ALARM_DURATION,
   CAR_ALARM_HONK_COUNT,
   CAR_ALARM_HONK_DURATION,
@@ -100,7 +102,9 @@ import {
   HIDE_PROP_ENTER_DURATION,
   HIDE_PROP_EXIT_DURATION,
   HIDE_PROP_INSIDE_Y,
+  HIDE_PROP_SPOT_RANGE,
   STREETLAMP_LIGHT_POOL_SIZE,
+  canAiSpotPlayerInHideProp,
   computeBinLidAnimState,
   computeHidePropEnterPose,
   computeHidePropExitPos,
@@ -8339,5 +8343,140 @@ describe('Awning Ceiling Collision - Jumping Under Awnings', () => {
       );
       expect(genRefs.pos.y + PLAYER_HEIGHT).toBeLessThanOrEqual(expectedMinY);
     }
+  });
+});
+
+describe('Bin Stealth - Close & Non-Running AI Detection', () => {
+  it('only spots a player hiding in a metal bin when AI is close, not running, and has clear LOS (crates keep normal spot range)', () => {
+    const worldSize = 40;
+    const grid = new SpatialHashGrid(worldSize);
+    // Insert the real bin collision box (2.5 x 3.05 x 2.5 centered at origin)
+    grid.insert({
+      minX: -1.25,
+      minY: 0,
+      minZ: -1.25,
+      maxX: 1.25,
+      maxY: 3.05,
+      maxZ: 1.25,
+    });
+
+    const binProp = {
+      id: 'bin-stealth',
+      kind: 'bin' as const,
+      worldX: 0,
+      worldZ: 0,
+      topY: 3.05,
+      halfWidth: 1.25,
+      halfDepth: 1.25,
+      rotation: 0,
+    };
+    const crateProp = {
+      ...binProp,
+      id: 'crate-stealth',
+      kind: 'crate' as const,
+    };
+
+    // 1. AI running close to the bin -> CANNOT spot the player
+    expect(canAiSpotPlayerInHideProp(binProp, 3.0, 0, 0, true, 12.0, false, grid)).toBe(false);
+
+    // 2. AI moving at sprint speed or rolling close to the bin -> CANNOT spot
+    expect(
+      canAiSpotPlayerInHideProp(binProp, 3.0, 0, 0, false, BIN_SPOT_MAX_SPEED, false, grid),
+    ).toBe(false);
+    expect(canAiSpotPlayerInHideProp(binProp, 3.0, 0, 0, false, 6.0, true, grid)).toBe(false);
+
+    // 3. AI walking calmly but too far away -> CANNOT spot
+    expect(
+      canAiSpotPlayerInHideProp(binProp, BIN_SPOT_RANGE + 1.5, 0, 0, false, 6.5, false, grid),
+    ).toBe(false);
+
+    // 4. AI walking right next to or near the bin -> CAN spot (3.0m & near max BIN_SPOT_RANGE)
+    expect(canAiSpotPlayerInHideProp(binProp, 3.0, 0, 0, false, 6.5, false, grid)).toBe(true);
+    expect(
+      canAiSpotPlayerInHideProp(binProp, BIN_SPOT_RANGE - 0.2, 0, 0, false, 6.0, false, grid),
+    ).toBe(true);
+
+    // 5. Blocked by a tall wall even when walking nearby -> CANNOT spot
+    const blockedGrid = new SpatialHashGrid(worldSize);
+    blockedGrid.insert({ minX: -1.25, minY: 0, minZ: -1.25, maxX: 1.25, maxY: 3.05, maxZ: 1.25 });
+    blockedGrid.insert({ minX: 2.0, minY: 0, minZ: -2.0, maxX: 3.0, maxY: 6.0, maxZ: 2.0 });
+    expect(canAiSpotPlayerInHideProp(binProp, 5.0, 0, 0, false, 5.5, false, blockedGrid)).toBe(
+      false,
+    );
+
+    // 6. Slatted crate keeps HIDE_PROP_SPOT_RANGE even while running
+    expect(
+      canAiSpotPlayerInHideProp(
+        crateProp,
+        HIDE_PROP_SPOT_RANGE - 1.5,
+        0,
+        0,
+        true,
+        12.0,
+        false,
+        grid,
+      ),
+    ).toBe(true);
+  });
+
+  it('prevents AI Seeker from spotting a concealed player in a bin even inside 2.8m, and engages once spotted', () => {
+    const worldSize = 40;
+    const collisionGrid = new SpatialHashGrid(worldSize);
+    const empty = createEmptyGrid(worldSize);
+    const graph = new NavigationGraph({
+      objects: [],
+      collisionGrid,
+      bGrid: empty,
+      wGrid: empty,
+      sGrid: empty,
+      tGrid: empty,
+      ladderZones: [],
+      worldSize,
+    });
+
+    const aiSpawn = new THREE.Vector3(2.4, 0, 0);
+    const ai = createTestAIContext(aiSpawn);
+    resetAIStateForRound(ai, aiSpawn, graph);
+
+    const common = {
+      dt: 0.2,
+      status: GameStatus.PLAYING,
+      mode: GameMode.HIDE_AND_SEEK,
+      currentRound: 1, // AI is Seeker
+      worldSize,
+      addDestinationMode: false,
+      playerPos: new THREE.Vector3(0, 0, 0),
+      playerVel: new THREE.Vector3(0, 0, 0),
+      playerNoiseLevel: 0,
+      collisionGrid,
+      bGrid: empty,
+      wGrid: empty,
+      ladderZones: [],
+      navGraph: graph,
+      onEmojiChange: () => {},
+      assist: 0,
+    };
+
+    // Concealed inside a bin at 2.4m (closer than 2.8m wheat sprint radius): stays hidden
+    for (let f = 0; f < 5; f++) {
+      const hiddenDec = updateAIDecisionAndInput(ai, {
+        ...common,
+        playerHidePropVisibility: 'concealed',
+      });
+      expect(hiddenDec.aiHasVisualContact).toBe(false);
+    }
+
+    // Once spotted close while not running: AI Seeker acquires visual contact and reacts
+    let spottedDec = updateAIDecisionAndInput(ai, {
+      ...common,
+      playerHidePropVisibility: 'spotted',
+    });
+    for (let f = 0; f < 4 && !spottedDec.aiHasVisualContact; f++) {
+      spottedDec = updateAIDecisionAndInput(ai, {
+        ...common,
+        playerHidePropVisibility: 'spotted',
+      });
+    }
+    expect(spottedDec.aiHasVisualContact).toBe(true);
   });
 });

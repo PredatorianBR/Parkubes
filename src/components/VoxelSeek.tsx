@@ -38,6 +38,7 @@ import {
 } from '../utils/doors';
 import {
   ActiveBinLidState,
+  BIN_SPOT_EYE_HEIGHT,
   CAR_ALARM_COOLDOWN,
   CAR_ALARM_DURATION,
   CAR_ALARM_NOISE,
@@ -47,6 +48,7 @@ import {
   HIDE_PROP_PEEK_HEAD_Y,
   HIDE_PROP_SPOT_RANGE,
   HidePropInfo,
+  canAiSpotPlayerInHideProp,
   computeHidePropEnterPose,
   computeHidePropExitPos,
   computeHidePropExitPose,
@@ -698,6 +700,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       propLidYaw: number;
       propExitStartLidYaw: number;
       propExitTargetLidYaw: number;
+      binSpottedByAi: boolean;
       timer: number;
       enteredDoorIndex: number;
     }>({
@@ -719,6 +722,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       propLidYaw: 0,
       propExitStartLidYaw: 0,
       propExitTargetLidYaw: 0,
+      binSpottedByAi: false,
       timer: 0,
       enteredDoorIndex: 0,
     });
@@ -845,6 +849,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           propLidYaw: 0,
           propExitStartLidYaw: 0,
           propExitTargetLidYaw: 0,
+          binSpottedByAi: false,
           timer: 0,
           enteredDoorIndex: 0,
         };
@@ -2549,6 +2554,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
             pDoor.door = null;
             pDoor.chimney = chimneyMatch;
             pDoor.hideProp = null;
+            pDoor.binSpottedByAi = false;
             activeBinLidRef.current = null;
             pDoor.chimneyStartX = playerPos.current.x;
             pDoor.chimneyStartZ = playerPos.current.z;
@@ -2586,6 +2592,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
               pDoor.door = adjDoor;
               pDoor.chimney = null;
               pDoor.hideProp = null;
+              pDoor.binSpottedByAi = false;
               activeBinLidRef.current = null;
               pDoor.timer = 0;
               pDoor.enteredDoorIndex = adjDoor.doorIndex;
@@ -2620,6 +2627,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
                 pDoor.door = null;
                 pDoor.chimney = null;
                 pDoor.hideProp = hidePropMatch;
+                pDoor.binSpottedByAi = false;
                 pDoor.propStartX = playerPos.current.x;
                 pDoor.propStartY = playerPos.current.y;
                 pDoor.propStartZ = playerPos.current.z;
@@ -2843,6 +2851,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
             mapData.collisionGrid,
           );
           pDoor.phase = 'prop-exiting';
+          pDoor.binSpottedByAi = false;
           pDoor.propExitX = exitPos.x;
           pDoor.propExitZ = exitPos.z;
           pDoor.propExitDirX = exitPos.dirX;
@@ -2912,6 +2921,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           playerLastDir.current.set(pDoor.propExitDirX, pDoor.propExitDirZ);
           pDoor.phase = 'outside';
           pDoor.hideProp = null;
+          pDoor.binSpottedByAi = false;
           pDoor.timer = 0;
           playerJustFinishedPropExit = true;
           activeHidePropCrouch = 0;
@@ -3466,22 +3476,42 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       }
 
       const playerInHideProp = pDoor.phase === 'prop-hiding' && pDoor.hideProp !== null;
-      const aiSpotsPlayerInHideProp = Boolean(
-        playerInHideProp &&
-        pDoor.hideProp &&
-        Math.hypot(
-          aiPos.current.x - pDoor.hideProp.worldX,
-          aiPos.current.z - pDoor.hideProp.worldZ,
-        ) <= HIDE_PROP_SPOT_RANGE &&
-        mapData.collisionGrid.hasLineOfSight3D(
+      let aiSpotsPlayerInHideProp = false;
+      if (playerInHideProp && pDoor.hideProp) {
+        const hp = pDoor.hideProp;
+        const distToProp = Math.hypot(aiPos.current.x - hp.worldX, aiPos.current.z - hp.worldZ);
+        const freshSpot = canAiSpotPlayerInHideProp(
+          hp,
           aiPos.current.x,
-          aiPos.current.y + 1.4,
+          aiPos.current.y,
           aiPos.current.z,
-          pDoor.hideProp.worldX,
-          HIDE_PROP_PEEK_HEAD_Y,
-          pDoor.hideProp.worldZ,
-        ),
-      );
+          Boolean(aiVisualStateRef.current.isRunning),
+          aiSmoothedMoveSpeed.current,
+          aiIsRolling.current,
+          mapData.collisionGrid,
+        );
+        if (hp.kind === 'bin') {
+          if (freshSpot) {
+            pDoor.binSpottedByAi = true;
+          } else if (distToProp > HIDE_PROP_SPOT_RANGE) {
+            pDoor.binSpottedByAi = false;
+          }
+          aiSpotsPlayerInHideProp =
+            freshSpot ||
+            (pDoor.binSpottedByAi &&
+              distToProp <= HIDE_PROP_SPOT_RANGE &&
+              mapData.collisionGrid.hasLineOfSight3D(
+                aiPos.current.x,
+                aiPos.current.y + BIN_SPOT_EYE_HEIGHT,
+                aiPos.current.z,
+                hp.worldX,
+                HIDE_PROP_PEEK_HEAD_Y,
+                hp.worldZ,
+              ));
+        } else {
+          aiSpotsPlayerInHideProp = freshSpot;
+        }
+      }
 
       const decision = updateAIDecisionAndInput(aiContext, {
         dt,
@@ -3492,11 +3522,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         addDestinationMode,
         playerPos:
           aiSpotsPlayerInHideProp && pDoor.hideProp
-            ? aiPerceivedPosScratchRef.current.set(
-                pDoor.hideProp.worldX,
-                HIDE_PROP_PEEK_HEAD_Y - 1.4,
-                pDoor.hideProp.worldZ,
-              )
+            ? aiPerceivedPosScratchRef.current.set(pDoor.hideProp.worldX, 0, pDoor.hideProp.worldZ)
             : playerPos.current,
         playerVel: playerVel.current,
         playerNoiseLevel:
@@ -3510,24 +3536,29 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         navGraph,
         onEmojiChange: setAiEmoji,
         activeFlags: status === GameStatus.PLAYING ? flagsRef.current : undefined,
-        playerHiddenInWheat: playerInHideProp
-          ? !aiSpotsPlayerInHideProp
-          : playerPos.current.y < 0.6 &&
-            wheatCells.has(
+        playerHiddenInWheat:
+          !playerInHideProp &&
+          playerPos.current.y < 0.6 &&
+          wheatCells.has(
+            worldToIndex(
+              playerPos.current.x,
+              Math.floor(settings.worldSize / 2),
+              settings.worldSize,
+            ) *
+              settings.worldSize +
               worldToIndex(
-                playerPos.current.x,
+                playerPos.current.z,
                 Math.floor(settings.worldSize / 2),
                 settings.worldSize,
-              ) *
-                settings.worldSize +
-                worldToIndex(
-                  playerPos.current.z,
-                  Math.floor(settings.worldSize / 2),
-                  settings.worldSize,
-                ),
-            ) &&
-            !!visualStateRef.current.isHiding &&
-            !physicsOutput.pMoving,
+              ),
+          ) &&
+          !!visualStateRef.current.isHiding &&
+          !physicsOutput.pMoving,
+        playerHidePropVisibility: playerInHideProp
+          ? aiSpotsPlayerInHideProp
+            ? 'spotted'
+            : 'concealed'
+          : 'none',
         wheatCells,
         playerSpeed: smoothedMoveSpeed.current,
         playerIsRunning: physicsOutput.isRunning,
@@ -4393,13 +4424,22 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           aiDoor.phase === 'inside' &&
           aiDoor.buildingId === pDoor.buildingId;
         const dist = playerPos.current.distanceTo(aiPos.current);
+        const playerHiddenInUnspottedBin =
+          !isPlayerCatcher &&
+          pDoor.phase === 'prop-hiding' &&
+          pDoor.hideProp?.kind === 'bin' &&
+          !pDoor.binSpottedByAi;
         const catchThreshold =
           pDoor.phase === 'prop-hiding' ||
           pDoor.phase === 'prop-entering' ||
           pDoor.phase === 'prop-exiting'
             ? 2.75
             : 1.8;
-        const caughtOutside = !playerIndoors && aiDoor.phase === 'outside' && dist < catchThreshold;
+        const caughtOutside =
+          !playerIndoors &&
+          !playerHiddenInUnspottedBin &&
+          aiDoor.phase === 'outside' &&
+          dist < catchThreshold;
 
         if (caughtInSameBuilding || caughtOutside) {
           roundEndedRef.current = true;

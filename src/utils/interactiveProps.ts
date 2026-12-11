@@ -31,6 +31,9 @@ export function isCarAlarmHonkActive(elapsedSec: number): boolean {
 }
 
 export const HIDE_PROP_SPOT_RANGE = 13.5;
+export const BIN_SPOT_RANGE = 8.0;
+export const BIN_SPOT_MAX_SPEED = 9.2;
+export const BIN_SPOT_EYE_HEIGHT = 3.2;
 export const HIDE_PROP_PEEK_HEAD_Y = 3.45;
 export const HIDE_PROP_INSIDE_Y = 0.22;
 
@@ -430,4 +433,43 @@ export function computeHidePropExitPose(
   const crouch = 0.1 * (1 - l);
   const tiltX = l >= 1 ? 0 : Math.sin(l * Math.PI) * 0.32;
   return { x, y, z, crouch, tiltX, facingYaw };
+}
+
+/**
+ * Determines whether the AI can spot a player hiding inside a hide prop.
+ * - Round metal trash bins (`bin`): requires being close (<= BIN_SPOT_RANGE),
+ *   NOT running (`!aiIsRunning && !aiIsRolling && aiSpeed < BIN_SPOT_MAX_SPEED`),
+ *   and having unobstructed 3D eye-level line of sight to the peeking head.
+ * - Slatted wooden crates (`crate`): visible up to HIDE_PROP_SPOT_RANGE with 3D line of sight.
+ */
+export function canAiSpotPlayerInHideProp(
+  prop: HidePropInfo,
+  aiX: number,
+  aiY: number,
+  aiZ: number,
+  aiIsRunning: boolean,
+  aiSpeed: number,
+  aiIsRolling: boolean,
+  collisionGrid: SpatialHashGrid,
+): boolean {
+  const dist = Math.hypot(aiX - prop.worldX, aiZ - prop.worldZ);
+  if (prop.kind === 'bin') {
+    if (aiIsRunning || aiIsRolling || aiSpeed >= BIN_SPOT_MAX_SPEED) {
+      return false;
+    }
+    if (dist > BIN_SPOT_RANGE) {
+      return false;
+    }
+  } else if (dist > HIDE_PROP_SPOT_RANGE) {
+    return false;
+  }
+
+  return collisionGrid.hasLineOfSight3D(
+    aiX,
+    aiY + BIN_SPOT_EYE_HEIGHT,
+    aiZ,
+    prop.worldX,
+    HIDE_PROP_PEEK_HEAD_Y,
+    prop.worldZ,
+  );
 }
