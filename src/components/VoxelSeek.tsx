@@ -91,9 +91,14 @@ import {
 import {
   AISlot,
   MAX_AI_COUNT,
+  ParticipantId,
   clampAiCount,
+  computeHiderSurvivalPoints,
+  computeRoundDurationSeconds,
+  computeSeekerCatchPoints,
   createAISlot,
   createEmptyAIDoorState,
+  getSeekerForRound,
   selectDistinctAiQuadrants,
 } from '../utils/aiSquad';
 import {
@@ -106,6 +111,7 @@ import {
   consumeShield,
   createEmptyPowerupState,
   generatePowerupSpawns,
+  getPowerupSpotKey,
   getActivePowerupHudItems,
   getPowerupModifiers,
   hasPowerup,
@@ -197,7 +203,11 @@ interface VoxelSeekProps {
   mode: GameMode;
   match: MatchState;
   settings: GameSettings;
-  onRoundEnd: (playerWon: boolean, playerStats?: MatchPlayerStats) => void;
+  onRoundEnd: (
+    playerWon: boolean,
+    playerStats?: MatchPlayerStats,
+    roundScoreDeltas?: Record<string, number>,
+  ) => void;
   onPrepComplete: () => void;
   prepIntroRef?: React.MutableRefObject<boolean>;
   onFlagsChange?: (collected: number, required: number) => void;
@@ -892,6 +902,46 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
     // Powerups state & refs
     const playerPowerupsRef = useRef(createEmptyPowerupState());
     const powerupsRef = useRef<PowerupPickup[]>([]);
+    const usedPowerupSpotsRef = useRef<Set<string>>(new Set());
+    const roundScoringRef = useRef<{
+      elapsedSec: number;
+      roundDuration: number;
+      playerCaughtAt: number | null;
+      aiCaughtAt: (number | null)[];
+      seekerCatchPoints: number;
+      aiFlagSets: Set<string>[];
+      aiSavedCount: number;
+      pendingDeltas?: Record<string, number>;
+    }>({
+      elapsedSec: 0,
+      roundDuration: 30,
+      playerCaughtAt: null,
+      aiCaughtAt: [null, null, null, null],
+      seekerCatchPoints: 0,
+      aiFlagSets: [new Set(), new Set(), new Set(), new Set()],
+      aiSavedCount: 0,
+      pendingDeltas: undefined,
+    });
+    const aiTargetScratchRef = useRef(new THREE.Vector3());
+    const buildMultiAiRoundDeltas = (
+      seekerId: ParticipantId,
+      activeCount: number,
+    ): Record<string, number> => {
+      const rs = roundScoringRef.current;
+      const deltas: Record<string, number> = {};
+      deltas.player =
+        seekerId === 'player'
+          ? rs.seekerCatchPoints
+          : computeHiderSurvivalPoints(rs.playerCaughtAt ?? rs.elapsedSec);
+      for (let i = 0; i < activeCount; i++) {
+        const id: ParticipantId = `ai-${i}`;
+        deltas[id] =
+          seekerId === id
+            ? rs.seekerCatchPoints
+            : computeHiderSurvivalPoints(rs.aiCaughtAt[i] ?? rs.elapsedSec);
+      }
+      return deltas;
+    };
     const [powerupList, setPowerupList] = useState<PowerupPickup[]>([]);
     const powerupBurstEventRef = useRef<PowerupBurstEvent>({
       seq: 0,
@@ -1487,7 +1537,10 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           roundReplaysRef.current.set(props.match.currentRound, {
             frames: replayBufferRef.current.slice(),
             flags: flagsRef.current.map((f) => ({ ...f })),
-            isPlayerCatcher: props.match.currentRound % 2 === 0,
+            isPlayerCatcher:
+              activeAiCount > 1
+                ? getSeekerForRound(props.match.currentRound, activeAiCount) === 'player'
+                : props.match.currentRound % 2 === 0,
             playerWon: pWon,
           });
         }
@@ -1634,16 +1687,40 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
               sl.caught = true;
             }
           }
+          const roundSeekerIdInit: ParticipantId =
+            activeAiCount > 1
+              ? getSeekerForRound(props.match.currentRound, activeAiCount)
+              : props.match.currentRound % 2 === 0
+                ? 'player'
+                : 'ai-0';
+          roundScoringRef.current = {
+            elapsedSec: 0,
+            roundDuration: computeRoundDurationSeconds(
+              props.mode,
+              props.match.currentRound,
+              activeAiCount,
+            ),
+            playerCaughtAt: null,
+            aiCaughtAt: [null, null, null, null],
+            seekerCatchPoints: 0,
+            aiFlagSets: [new Set(), new Set(), new Set(), new Set()],
+            aiSavedCount: 0,
+            pendingDeltas: undefined,
+          };
           onAiCatchProgress?.(
-            props.match.currentRound % 2 === 0 && activeAiCount > 1
+            roundSeekerIdInit === 'player' && activeAiCount > 1
               ? { caught: 0, total: activeAiCount }
               : null,
           );
 
           if (navGraph) {
-            const isPlayerHider = props.match.currentRound % 2 !== 0;
+            const isPlayerHider = roundSeekerIdInit !== 'player';
+            const seekerIdxInit =
+              roundSeekerIdInit === 'player' ? -1 : Number(roundSeekerIdInit.slice(3));
             const hiderSpawn = isPlayerHider ? pSpawn : placedAiSpawns[0];
-            const seekerSpawn = isPlayerHider ? placedAiSpawns[0] : pSpawn;
+            const seekerSpawn = isPlayerHider
+              ? (placedAiSpawns[seekerIdxInit] ?? placedAiSpawns[0])
+              : pSpawn;
             const generatedFlags = generateDistributedFlags(
               navGraph,
               hiderSpawn,
@@ -1666,11 +1743,17 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
                 [pSpawn, ...placedAiSpawns],
                 enabledTypes,
                 count,
+                buildingDoorsIndex.allDoors,
               );
               powerupsRef.current = generatedPowerups;
+              usedPowerupSpotsRef.current.clear();
+              for (const gp of generatedPowerups) {
+                usedPowerupSpotsRef.current.add(getPowerupSpotKey(gp.x, gp.y, gp.z, gp.buildingId));
+              }
               setPowerupList(generatedPowerups);
             } else {
               powerupsRef.current = [];
+              usedPowerupSpotsRef.current.clear();
               setPowerupList([]);
             }
           }
@@ -1718,11 +1801,17 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
                 [mapData.spawnPos, aiSpawn],
                 enabledTypes,
                 count,
+                buildingDoorsIndex.allDoors,
               );
               powerupsRef.current = generatedPowerups;
+              usedPowerupSpotsRef.current.clear();
+              for (const gp of generatedPowerups) {
+                usedPowerupSpotsRef.current.add(getPowerupSpotKey(gp.x, gp.y, gp.z, gp.buildingId));
+              }
               setPowerupList(generatedPowerups);
             } else {
               powerupsRef.current = [];
+              usedPowerupSpotsRef.current.clear();
               setPowerupList([]);
             }
           }
@@ -2016,7 +2105,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
             } else {
               seq.active = false;
               onReplayActiveChange?.({ phase: 'none', playerWon: seq.playerWon });
-              props.onRoundEnd(seq.playerWon, { ...matchStatsRef.current });
+              props.onRoundEnd(seq.playerWon, { ...matchStatsRef.current }, roundScoringRef.current.pendingDeltas);
             }
           }
           return;
@@ -2421,7 +2510,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         if (seq.phase === 'replay' && seq.holdElapsed >= 1.1) {
           seq.active = false;
           onReplayActiveChange?.({ phase: 'none', playerWon: seq.playerWon });
-          props.onRoundEnd(seq.playerWon, { ...matchStatsRef.current });
+          props.onRoundEnd(seq.playerWon, { ...matchStatsRef.current }, roundScoringRef.current.pendingDeltas);
         }
         return;
       }
@@ -2435,7 +2524,10 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           selectedRound !== null ? roundReplaysRef.current.get(selectedRound) : undefined;
         const frames = archived?.frames ?? replayBufferRef.current;
         const replayIsPlayerCatcher =
-          archived?.isPlayerCatcher ?? props.match.currentRound % 2 === 0;
+          archived?.isPlayerCatcher ??
+          (activeAiCount > 1
+            ? getSeekerForRound(props.match.currentRound, activeAiCount) === 'player'
+            : props.match.currentRound % 2 === 0);
         const replayPlayerWon =
           archived?.playerWon ?? lastRoundPlayerWonRef.current ?? !replayIsPlayerCatcher;
 
@@ -2838,8 +2930,26 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         return;
       }
 
+      const roundSeekerId: ParticipantId =
+        activeAiCount > 1
+          ? getSeekerForRound(props.match.currentRound, activeAiCount)
+          : props.match.currentRound % 2 === 0
+            ? 'player'
+            : 'ai-0';
+      const seekerAiIdx = roundSeekerId === 'player' ? -1 : Number(roundSeekerId.slice(3));
       const isPlayerSeeker =
-        props.mode === GameMode.HIDE_AND_SEEK && props.match.currentRound % 2 === 0;
+        props.mode === GameMode.HIDE_AND_SEEK && roundSeekerId === 'player';
+      if (
+        status === GameStatus.PLAYING &&
+        props.mode === GameMode.HIDE_AND_SEEK &&
+        activeAiCount > 1 &&
+        !roundEndedRef.current
+      ) {
+        roundScoringRef.current.elapsedSec = Math.min(
+          roundScoringRef.current.roundDuration,
+          roundScoringRef.current.elapsedSec + dt,
+        );
+      }
       const isPrepIntro = status === GameStatus.PREP && Boolean(prepIntroRef?.current);
       const playerIsFrozen = status === GameStatus.PREP && (isPlayerSeeker || isPrepIntro);
       const finalPlayerCanMove =
@@ -3615,15 +3725,57 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           if (!sl.caught) stepPowerupState(sl.powerups, powerupDt);
         }
         const pList = powerupsRef.current;
+        let relocatedAny = false;
         for (let pi = 0; pi < pList.length; pi++) {
           const p = pList[pi];
           if (!p.active && p.respawnTimer > 0) {
             p.respawnTimer -= powerupDt;
             if (p.respawnTimer <= 0) {
               p.respawnTimer = 0;
-              p.active = true;
+              const enabledTypes =
+                settingsRef.current.enabledPowerups && settingsRef.current.enabledPowerups.length > 0
+                  ? settingsRef.current.enabledPowerups
+                  : [...ALL_POWERUP_TYPES];
+              const avoidPts: THREE.Vector3[] = [playerPos.current];
+              for (let si = 0; si < activeAiCount; si++) {
+                if (!aiSlots[si].caught) {
+                  avoidPts.push(aiSlots[si].context.pos.current);
+                }
+              }
+              for (let oi = 0; oi < pList.length; oi++) {
+                if (oi !== pi && pList[oi].active) {
+                  avoidPts.push(new THREE.Vector3(pList[oi].x, pList[oi].y, pList[oi].z));
+                }
+              }
+              const nextSpawns = navGraph
+                ? generatePowerupSpawns(
+                    navGraph,
+                    avoidPts,
+                    enabledTypes,
+                    1,
+                    buildingDoorsIndex.allDoors,
+                    usedPowerupSpotsRef.current,
+                  )
+                : [];
+              if (nextSpawns.length > 0) {
+                const next = nextSpawns[0];
+                p.id = next.id;
+                p.type = next.type;
+                p.x = next.x;
+                p.y = next.y;
+                p.z = next.z;
+                p.buildingId = next.buildingId;
+                p.active = true;
+                usedPowerupSpotsRef.current.add(
+                  getPowerupSpotKey(next.x, next.y, next.z, next.buildingId),
+                );
+                relocatedAny = true;
+              }
             }
           }
+        }
+        if (relocatedAny) {
+          setPowerupList(pList.slice());
         }
       }
       const playerPowerupMods = getPowerupModifiers(playerPowerupsRef.current);
@@ -3830,42 +3982,49 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           const p = powerupsRef.current[pi];
           if (!p.active) continue;
 
-          if (pDoor.phase === 'outside') {
-            const dxP = playerPos.current.x - p.x;
-            const dzP = playerPos.current.z - p.z;
-            const dyP = Math.abs(playerPos.current.y - p.y);
-            if (dxP * dxP + dzP * dzP <= pickRadSq && dyP <= 2.2) {
-              p.active = false;
-              p.respawnTimer = POWERUP_RESPAWN_DURATION;
-              applyPowerup(playerPowerupsRef.current, p.type);
-              const meta = POWERUP_META[p.type];
-              powerupBurstEventRef.current = {
-                seq: powerupBurstEventRef.current.seq + 1,
-                x: p.x,
-                y: p.y,
-                z: p.z,
-                color: meta.color,
-              };
-              soundEffects.playPowerupCollect(p.type);
-              if (status === GameStatus.PLAYING) {
-                matchStatsRef.current.powerupsCollected =
-                  (matchStatsRef.current.powerupsCollected ?? 0) + 1;
-              }
-              onPowerupToast?.(`${meta.emoji} ${meta.label}!`);
-              continue;
+          const isIndoorPickup = Boolean(p.buildingId);
+          const pTargetBuildingId = pDoor.buildingId ?? pDoor.door?.buildingId;
+          const playerCanCollect = isIndoorPickup
+            ? (pDoor.phase === 'entering' || pDoor.phase === 'inside') &&
+              pTargetBuildingId === p.buildingId
+            : pDoor.phase === 'outside' &&
+              (playerPos.current.x - p.x) ** 2 + (playerPos.current.z - p.z) ** 2 <= pickRadSq &&
+              Math.abs(playerPos.current.y - p.y) <= 2.2;
+          if (playerCanCollect) {
+            p.active = false;
+            p.respawnTimer = POWERUP_RESPAWN_DURATION;
+            applyPowerup(playerPowerupsRef.current, p.type);
+            const meta = POWERUP_META[p.type];
+            powerupBurstEventRef.current = {
+              seq: powerupBurstEventRef.current.seq + 1,
+              x: p.x,
+              y: p.y,
+              z: p.z,
+              color: meta.color,
+            };
+            soundEffects.playPowerupCollect(p.type);
+            if (status === GameStatus.PLAYING) {
+              matchStatsRef.current.powerupsCollected =
+                (matchStatsRef.current.powerupsCollected ?? 0) + 1;
             }
+            onPowerupToast?.(`${meta.emoji} ${meta.label}!`);
+            continue;
           }
 
           let aiCollected = false;
           if (status === GameStatus.PLAYING && props.mode === GameMode.HIDE_AND_SEEK) {
             for (let si = 0; si < activeAiCount; si++) {
               const sl = aiSlots[si];
-              if (sl.caught || sl.doorState.phase !== 'outside') continue;
+              if (sl.caught) continue;
               const aPos = sl.context.pos.current;
-              const dxA = aPos.x - p.x;
-              const dzA = aPos.z - p.z;
-              const dyA = Math.abs(aPos.y - p.y);
-              if (dxA * dxA + dzA * dzA <= pickRadSq && dyA <= 2.2) {
+              const aTargetBuildingId = sl.doorState.buildingId ?? sl.doorState.door?.buildingId;
+              const aiCanCollect = isIndoorPickup
+                ? (sl.doorState.phase === 'entering' || sl.doorState.phase === 'inside') &&
+                  aTargetBuildingId === p.buildingId
+                : sl.doorState.phase === 'outside' &&
+                  (aPos.x - p.x) ** 2 + (aPos.z - p.z) ** 2 <= pickRadSq &&
+                  Math.abs(aPos.y - p.y) <= 2.2;
+              if (aiCanCollect) {
                 p.active = false;
                 p.respawnTimer = POWERUP_RESPAWN_DURATION;
                 applyPowerup(sl.powerups, p.type);
@@ -4033,10 +4192,31 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         currentRound: props.match.currentRound,
         worldSize: settings.worldSize,
         addDestinationMode,
-        playerPos:
-          aiSpotsPlayerInHideProp && pDoor.hideProp
+        playerPos: (() => {
+          if (activeAiCount > 1 && props.mode === GameMode.HIDE_AND_SEEK && seekerAiIdx >= 0) {
+            if (seekerAiIdx === 0) {
+              let bestDistSq = playerPos.current.distanceToSquared(aiPos.current);
+              let target: THREE.Vector3 =
+                aiSpotsPlayerInHideProp && pDoor.hideProp
+                  ? aiPerceivedPosScratchRef.current.set(pDoor.hideProp.worldX, 0, pDoor.hideProp.worldZ)
+                  : playerPos.current;
+              for (let oi = 1; oi < activeAiCount; oi++) {
+                const other = aiSlots[oi];
+                if (other.caught || other.doorState.phase !== 'outside') continue;
+                const dSq = other.context.pos.current.distanceToSquared(aiPos.current);
+                if (dSq < bestDistSq) {
+                  bestDistSq = dSq;
+                  target = other.context.pos.current;
+                }
+              }
+              return aiTargetScratchRef.current.copy(target);
+            }
+            return aiTargetScratchRef.current.copy(aiSlots[seekerAiIdx].context.pos.current);
+          }
+          return aiSpotsPlayerInHideProp && pDoor.hideProp
             ? aiPerceivedPosScratchRef.current.set(pDoor.hideProp.worldX, 0, pDoor.hideProp.worldZ)
-            : playerPos.current,
+            : playerPos.current;
+        })(),
         playerVel: playerVel.current,
         playerNoiseLevel:
           !canPerceiveOpponent && !isPlayerSeeker
@@ -4048,7 +4228,12 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         ladderZones: mapData.ladderZones ?? [],
         navGraph,
         onEmojiChange: setAiEmoji,
-        activeFlags: status === GameStatus.PLAYING ? flagsRef.current : undefined,
+        activeFlags:
+          status === GameStatus.PLAYING
+            ? activeAiCount > 1
+              ? flagsRef.current.filter((f) => !roundScoringRef.current.aiFlagSets[0].has(f.id))
+              : flagsRef.current
+            : undefined,
         playerHiddenInWheat:
           !playerInHideProp &&
           playerPos.current.y < 0.6 &&
@@ -4077,7 +4262,9 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         playerIsRunning: physicsOutput.isRunning,
         playerIsRolling: physicsOutput.isRolling,
         assist: aiAssistRef.current,
-        isSeekerOverride: !isPlayerSeeker && props.mode === GameMode.HIDE_AND_SEEK,
+        isSeekerOverride:
+          props.mode === GameMode.HIDE_AND_SEEK &&
+          (activeAiCount > 1 ? seekerAiIdx === 0 : !isPlayerSeeker),
         playerInvisible: playerInvisibleNow,
         radarRevealPlayer: hasPowerup(slot0.powerups, 'radar'),
         aiIndex: 0,
@@ -4608,10 +4795,32 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           currentRound: props.match.currentRound,
           worldSize: settings.worldSize,
           addDestinationMode: false,
-          playerPos:
-            slSpotsProp && pDoor.hideProp
+          playerPos: (() => {
+            if (activeAiCount > 1 && props.mode === GameMode.HIDE_AND_SEEK && seekerAiIdx >= 0) {
+              if (seekerAiIdx === si) {
+                let bestDistSq = playerPos.current.distanceToSquared(slCtx.pos.current);
+                let target: THREE.Vector3 =
+                  slSpotsProp && pDoor.hideProp
+                    ? aiPerceivedPosScratchRef.current.set(pDoor.hideProp.worldX, 0, pDoor.hideProp.worldZ)
+                    : playerPos.current;
+                for (let oi = 0; oi < activeAiCount; oi++) {
+                  if (oi === si) continue;
+                  const other = aiSlots[oi];
+                  if (other.caught || other.doorState.phase !== 'outside') continue;
+                  const dSq = other.context.pos.current.distanceToSquared(slCtx.pos.current);
+                  if (dSq < bestDistSq) {
+                    bestDistSq = dSq;
+                    target = other.context.pos.current;
+                  }
+                }
+                return aiTargetScratchRef.current.copy(target);
+              }
+              return aiTargetScratchRef.current.copy(aiSlots[seekerAiIdx].context.pos.current);
+            }
+            return slSpotsProp && pDoor.hideProp
               ? aiPerceivedPosScratchRef.current.set(pDoor.hideProp.worldX, 0, pDoor.hideProp.worldZ)
-              : playerPos.current,
+              : playerPos.current;
+          })(),
           playerVel: playerVel.current,
           playerNoiseLevel:
             !canPerceiveOpponent && !isPlayerSeeker
@@ -4628,7 +4837,12 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
               emojisChanged = true;
             }
           },
-          activeFlags: status === GameStatus.PLAYING ? flagsRef.current : undefined,
+          activeFlags:
+            status === GameStatus.PLAYING
+              ? activeAiCount > 1
+                ? flagsRef.current.filter((f) => !roundScoringRef.current.aiFlagSets[si].has(f.id))
+                : flagsRef.current
+              : undefined,
           playerHiddenInWheat:
             !playerInHideProp &&
             playerPos.current.y < 0.6 &&
@@ -4649,7 +4863,9 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           playerIsRunning: physicsOutput.isRunning,
           playerIsRolling: physicsOutput.isRolling,
           assist: aiAssistRef.current,
-          isSeekerOverride: !isPlayerSeeker && props.mode === GameMode.HIDE_AND_SEEK,
+          isSeekerOverride:
+            props.mode === GameMode.HIDE_AND_SEEK &&
+            (activeAiCount > 1 ? seekerAiIdx === si : !isPlayerSeeker),
           playerInvisible: playerInvisibleNow,
           radarRevealPlayer: slRadar,
           aiIndex: si,
@@ -5242,67 +5458,167 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         }
       }
 
-      // Flag Collection Check (Hider wins immediately upon collecting 3 of 5 flags)
+      // Flag Collection Check
+      // - 1-AI mode: shared flags, hider wins immediately upon collecting 3 of 5.
+      // - Multi-AI mode: each runner collects its own flags independently; any AI
+      //   reaching 3 flags is saved with full survival points and leaves the round.
       if (
         !roundEndedRef.current &&
         status === GameStatus.PLAYING &&
         props.mode === GameMode.HIDE_AND_SEEK &&
         flagsRef.current.length > 0
       ) {
-        const isPlayerHider = props.match.currentRound % 2 !== 0;
-        let collectedCount = 0;
-        let newlyCollected = false;
+        const isPlayerHider =
+          activeAiCount > 1
+            ? getSeekerForRound(props.match.currentRound, activeAiCount) !== 'player'
+            : props.match.currentRound % 2 !== 0;
 
-        for (let i = 0; i < flagsRef.current.length; i++) {
-          const flag = flagsRef.current[i];
-          if (flag.collected) {
-            collectedCount++;
-            continue;
-          }
-          let touched = false;
+        if (activeAiCount > 1) {
+          // 1. Player as hider collects global flags for themselves
           if (isPlayerHider) {
-            const dx = playerPos.current.x - flag.x;
-            const dz = playerPos.current.z - flag.z;
-            const dy = Math.abs(playerPos.current.y - flag.y);
-            touched = dx * dx + dz * dz < 2.56 && dy < 2.2;
-          } else {
-            for (let si = 0; si < activeAiCount; si++) {
-              const sl = aiSlots[si];
-              if (sl.caught) continue;
-              const hp = sl.context.pos.current;
-              const dx = hp.x - flag.x;
-              const dz = hp.z - flag.z;
-              const dy = Math.abs(hp.y - flag.y);
+            let playerCollectedCount = 0;
+            let playerNewlyCollected = false;
+            for (let i = 0; i < flagsRef.current.length; i++) {
+              const flag = flagsRef.current[i];
+              if (flag.collected) {
+                playerCollectedCount++;
+                continue;
+              }
+              const dx = playerPos.current.x - flag.x;
+              const dz = playerPos.current.z - flag.z;
+              const dy = Math.abs(playerPos.current.y - flag.y);
               if (dx * dx + dz * dz < 2.56 && dy < 2.2) {
-                touched = true;
-                break;
+                flag.collected = true;
+                playerCollectedCount++;
+                playerNewlyCollected = true;
+                matchStatsRef.current.flagsCollected += 1;
+              }
+            }
+            if (playerNewlyCollected) {
+              const updated = flagsRef.current.map((f) => ({ ...f }));
+              flagsRef.current = updated;
+              setFlags(updated);
+              onFlagsChange?.(playerCollectedCount, REQUIRED_FLAGS);
+              soundEffects.playFlagCollect({
+                collectedCount: playerCollectedCount,
+                totalRequired: REQUIRED_FLAGS,
+              });
+              if (playerCollectedCount >= REQUIRED_FLAGS) {
+                roundScoringRef.current.playerCaughtAt = roundScoringRef.current.roundDuration;
+                roundEndedRef.current = true;
+                lastRoundPlayerWonRef.current = true;
+                const flagDeltas = buildMultiAiRoundDeltas(roundSeekerId, activeAiCount);
+                roundScoringRef.current.pendingDeltas = flagDeltas;
+                props.onRoundEnd(true, { ...matchStatsRef.current }, flagDeltas);
               }
             }
           }
-          if (touched) {
-            flag.collected = true;
-            collectedCount++;
-            newlyCollected = true;
-            if (isPlayerHider) {
-              matchStatsRef.current.flagsCollected += 1;
+
+          // 2. Each runner AI collects its own independent set of flags
+          if (!roundEndedRef.current) {
+            for (let si = 0; si < activeAiCount; si++) {
+              if (si === seekerAiIdx) continue;
+              const sl = aiSlots[si];
+              if (sl.caught || sl.doorState.phase !== 'outside') continue;
+              const hp = sl.context.pos.current;
+              const aiSet = roundScoringRef.current.aiFlagSets[si];
+              for (let i = 0; i < flagsRef.current.length; i++) {
+                const flag = flagsRef.current[i];
+                if (aiSet.has(flag.id)) continue;
+                const dx = hp.x - flag.x;
+                const dz = hp.z - flag.z;
+                const dy = Math.abs(hp.y - flag.y);
+                if (dx * dx + dz * dz < 2.56 && dy < 2.2) {
+                  aiSet.add(flag.id);
+                  if (aiSet.size >= REQUIRED_FLAGS) {
+                    sl.caught = true;
+                    sl.caughtAnimTimer = 0.45;
+                    roundScoringRef.current.aiCaughtAt[si] = roundScoringRef.current.roundDuration;
+                    roundScoringRef.current.aiSavedCount += 1;
+                    soundEffects.playFlagCollect({
+                      collectedCount: REQUIRED_FLAGS,
+                      totalRequired: REQUIRED_FLAGS,
+                    });
+                    onPowerupToast?.(
+                      `🚩 ${sl.label} pegou ${REQUIRED_FLAGS} bandeiras e se salvou!`,
+                    );
+                    if (isPlayerSeeker) {
+                      let outCount = 0;
+                      for (let ci = 0; ci < activeAiCount; ci++) {
+                        if (aiSlots[ci].caught) outCount++;
+                      }
+                      onAiCatchProgress?.({ caught: outCount, total: activeAiCount });
+                      if (outCount >= activeAiCount) {
+                        roundEndedRef.current = true;
+                        const playerWon = roundScoringRef.current.aiSavedCount === 0;
+                        lastRoundPlayerWonRef.current = playerWon;
+                        const flagDeltas = buildMultiAiRoundDeltas(roundSeekerId, activeAiCount);
+                        roundScoringRef.current.pendingDeltas = flagDeltas;
+                        props.onRoundEnd(playerWon, { ...matchStatsRef.current }, flagDeltas);
+                      }
+                    }
+                    break;
+                  }
+                }
+              }
+              if (roundEndedRef.current) break;
             }
           }
-        }
+        } else {
+          let collectedCount = 0;
+          let newlyCollected = false;
 
-        if (newlyCollected) {
-          const updated = flagsRef.current.map((f) => ({ ...f }));
-          flagsRef.current = updated;
-          setFlags(updated);
-          onFlagsChange?.(collectedCount, REQUIRED_FLAGS);
-          soundEffects.playFlagCollect({
-            collectedCount,
-            totalRequired: REQUIRED_FLAGS,
-          });
+          for (let i = 0; i < flagsRef.current.length; i++) {
+            const flag = flagsRef.current[i];
+            if (flag.collected) {
+              collectedCount++;
+              continue;
+            }
+            let touched = false;
+            if (isPlayerHider) {
+              const dx = playerPos.current.x - flag.x;
+              const dz = playerPos.current.z - flag.z;
+              const dy = Math.abs(playerPos.current.y - flag.y);
+              touched = dx * dx + dz * dz < 2.56 && dy < 2.2;
+            } else {
+              for (let si = 0; si < activeAiCount; si++) {
+                const sl = aiSlots[si];
+                if (sl.caught) continue;
+                const hp = sl.context.pos.current;
+                const dx = hp.x - flag.x;
+                const dz = hp.z - flag.z;
+                const dy = Math.abs(hp.y - flag.y);
+                if (dx * dx + dz * dz < 2.56 && dy < 2.2) {
+                  touched = true;
+                  break;
+                }
+              }
+            }
+            if (touched) {
+              flag.collected = true;
+              collectedCount++;
+              newlyCollected = true;
+              if (isPlayerHider) {
+                matchStatsRef.current.flagsCollected += 1;
+              }
+            }
+          }
 
-          if (collectedCount >= REQUIRED_FLAGS) {
-            roundEndedRef.current = true;
-            lastRoundPlayerWonRef.current = isPlayerHider;
-            props.onRoundEnd(isPlayerHider, { ...matchStatsRef.current });
+          if (newlyCollected) {
+            const updated = flagsRef.current.map((f) => ({ ...f }));
+            flagsRef.current = updated;
+            setFlags(updated);
+            onFlagsChange?.(collectedCount, REQUIRED_FLAGS);
+            soundEffects.playFlagCollect({
+              collectedCount,
+              totalRequired: REQUIRED_FLAGS,
+            });
+
+            if (collectedCount >= REQUIRED_FLAGS) {
+              roundEndedRef.current = true;
+              lastRoundPlayerWonRef.current = isPlayerHider;
+              props.onRoundEnd(isPlayerHider, { ...matchStatsRef.current });
+            }
           }
         }
       }
@@ -5384,7 +5700,69 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         !props.godMode &&
         !props.debugMode
       ) {
-        const isPlayerCatcher = props.match.currentRound % 2 === 0;
+        const isPlayerCatcher =
+          activeAiCount > 1
+            ? roundSeekerId === 'player'
+            : props.match.currentRound % 2 === 0;
+        const remainingSecNow = Math.max(
+          0,
+          roundScoringRef.current.roundDuration - roundScoringRef.current.elapsedSec,
+        );
+
+        // Multi-AI timer expiration inside VoxelSeek so exact survival/catch deltas are submitted
+        if (
+          activeAiCount > 1 &&
+          !roundEndedRef.current &&
+          roundScoringRef.current.elapsedSec >= roundScoringRef.current.roundDuration
+        ) {
+          roundEndedRef.current = true;
+          const deltas = buildMultiAiRoundDeltas(roundSeekerId, activeAiCount);
+          roundScoringRef.current.pendingDeltas = deltas;
+          const playerWonByTime = !isPlayerCatcher;
+          lastRoundPlayerWonRef.current = playerWonByTime;
+          props.onRoundEnd(playerWonByTime, { ...matchStatsRef.current }, deltas);
+          return;
+        }
+
+        // Multi-AI seeker-AI vs runner-AI catches
+        if (activeAiCount > 1 && seekerAiIdx >= 0 && !roundEndedRef.current) {
+          const sSlot = aiSlots[seekerAiIdx];
+          if (!sSlot.caught && sSlot.doorState.phase === 'outside') {
+            const sPos = sSlot.context.pos.current;
+            for (let hi = 0; hi < activeAiCount; hi++) {
+              if (hi === seekerAiIdx) continue;
+              const hSlot = aiSlots[hi];
+              if (hSlot.caught || hSlot.doorState.phase !== 'outside') continue;
+              const hPos = hSlot.context.pos.current;
+              const dxH = sPos.x - hPos.x;
+              const dzH = sPos.z - hPos.z;
+              const dyH = Math.abs(sPos.y - hPos.y);
+              if (dxH * dxH + dzH * dzH <= 1.75 * 1.75 && dyH <= 2.0) {
+                if (hSlot.powerups.shieldInvulnTimer > 0) continue;
+                if (consumeShield(hSlot.powerups)) {
+                  soundEffects.playShieldBreak({ distance: sPos.distanceTo(playerPos.current) });
+                  onPowerupToast?.(`🛡️ Escudo de ${hSlot.label} quebrou!`);
+                  continue;
+                }
+                hSlot.caught = true;
+                hSlot.caughtAnimTimer = 0.45;
+                roundScoringRef.current.aiCaughtAt[hi] = roundScoringRef.current.elapsedSec;
+                roundScoringRef.current.seekerCatchPoints +=
+                  computeSeekerCatchPoints(remainingSecNow);
+                triggerImpactPoolBurst(
+                  catchImpactPoolRef.current,
+                  hPos.x,
+                  hPos.y,
+                  hPos.z,
+                  false,
+                  hSlot.color,
+                );
+                soundEffects.playPartialCatch();
+                onPowerupToast?.(`🎯 ${sSlot.label} pegou ${hSlot.label}!`);
+              }
+            }
+          }
+        }
         const playerIndoors = pDoor.phase === 'inside' && pDoor.buildingId !== null;
         const aiDoor = aiDoorStateRef.current;
 
@@ -5465,6 +5843,17 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
 
         const triggerFinalCatch = (catchingSlot: AISlot) => {
           roundEndedRef.current = true;
+          if (activeAiCount > 1) {
+            if (!isPlayerCatcher) {
+              roundScoringRef.current.playerCaughtAt = roundScoringRef.current.elapsedSec;
+            }
+            roundScoringRef.current.seekerCatchPoints +=
+              computeSeekerCatchPoints(remainingSecNow);
+            roundScoringRef.current.pendingDeltas = buildMultiAiRoundDeltas(
+              roundSeekerId,
+              activeAiCount,
+            );
+          }
           const midX = (playerPos.current.x + catchingSlot.context.pos.current.x) * 0.5;
           const midY = (playerPos.current.y + catchingSlot.context.pos.current.y) * 0.5;
           const midZ = (playerPos.current.z + catchingSlot.context.pos.current.z) * 0.5;
@@ -5564,6 +5953,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         for (let si = 0; si < activeAiCount; si++) {
           const sl = aiSlots[si];
           if (sl.caught || roundEndedRef.current) continue;
+          if (activeAiCount > 1 && seekerAiIdx >= 0 && si !== seekerAiIdx) continue;
           const slDoor = sl.doorState;
           const caughtInSameBuilding =
             playerIndoors &&
@@ -5635,6 +6025,11 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
             // Player Seeker catches this AI Hider
             sl.caught = true;
             sl.caughtAnimTimer = 0.45;
+            if (activeAiCount > 1) {
+              roundScoringRef.current.aiCaughtAt[si] = roundScoringRef.current.elapsedSec;
+              roundScoringRef.current.seekerCatchPoints +=
+                computeSeekerCatchPoints(remainingSecNow);
+            }
             matchStatsRef.current.aiCatches = (matchStatsRef.current.aiCatches ?? 0) + 1;
             let caughtCount = 0;
             for (let ci = 0; ci < activeAiCount; ci++) {
@@ -5681,7 +6076,10 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       }
 
       const isPlayerHider =
-        props.mode === GameMode.HIDE_AND_SEEK && props.match.currentRound % 2 !== 0;
+        props.mode === GameMode.HIDE_AND_SEEK &&
+        (activeAiCount > 1
+          ? getSeekerForRound(props.match.currentRound, activeAiCount) !== 'player'
+          : props.match.currentRound % 2 !== 0);
       const isPlayerMoving = physicsOutput.pMoving || rawMoveSpeed > 0.15;
       const isPlayerStandingStill =
         !isPlayerMoving &&
@@ -6371,6 +6769,8 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
             occludedBuildingIdsRef={occludedBuildingIdsRef}
             standingBuildingIdsRef={standingBuildingIdsRef}
             burstEventRef={powerupBurstEventRef}
+            characterOcclusionGrid={characterOcclusionGrid}
+            activeDoorAnimsRef={activeDoorAnimsRef}
           />
         )}
         <CatchImpactEffect impactRef={catchImpactRef} impactPoolRef={catchImpactPoolRef} />

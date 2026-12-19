@@ -78,6 +78,8 @@ export interface PowerupPickup {
   z: number;
   active: boolean;
   respawnTimer: number;
+  /** When set, the powerup is inside this building and collected by entering its door. */
+  buildingId?: string;
 }
 
 export interface ActivePowerupHudItem {
@@ -246,6 +248,12 @@ export interface MatchState {
   roundWinners?: ('player' | 'ai')[];
   timer: number;
   playerStats?: MatchPlayerStats;
+  /** Independent cumulative scores in multi-AI free-for-all mode. */
+  participantScores?: Record<string, number>;
+  /** Points earned by each participant in the most recently completed round. */
+  roundScoreDeltas?: Record<string, number>;
+  /** Active seeker participant ID for the current round ('player' | 'ai-0' | ...). */
+  seekerId?: string;
 }
 
 export interface GameState {

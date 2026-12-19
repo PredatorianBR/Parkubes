@@ -10,7 +10,78 @@ export const MIN_AI_COUNT = 1;
 export const MAX_AI_COUNT = 4;
 
 export const AI_PALETTE: readonly string[] = ['#ef4444', '#f97316', '#a855f7', '#ec4899'];
-export const AI_LABELS: readonly string[] = ['IA 1', 'IA 2', 'IA 3', 'IA 4'];
+export const AI_LABELS: readonly string[] = ['Bento', 'Lina', 'Kadu', 'Mila'];
+
+export type ParticipantId = 'player' | `ai-${number}`;
+
+export function getParticipantIds(aiCount: number): ParticipantId[] {
+  const count = clampAiCount(aiCount);
+  const ids: ParticipantId[] = ['player'];
+  for (let i = 0; i < count; i++) {
+    ids.push(`ai-${i}`);
+  }
+  return ids;
+}
+
+export function getParticipantLabel(id: ParticipantId): string {
+  if (id === 'player') return 'Você';
+  const idx = Number(id.slice(3));
+  return AI_LABELS[idx] ?? `IA ${idx + 1}`;
+}
+
+/**
+ * Total scheduled rounds in multi-AI free-for-all mode so that every participant
+ * (player + all AIs) gets to be the seeker at least once.
+ */
+export function computeMultiAiMaxRounds(aiCount: number): number {
+  return 1 + clampAiCount(aiCount);
+}
+
+/**
+ * Returns the single seeker for the given 1-based round, rotating through
+ * player and every active AI slot.
+ */
+export function getSeekerForRound(currentRound: number, aiCount: number): ParticipantId {
+  const ids = getParticipantIds(aiCount);
+  const safeRound = Math.max(1, Math.round(currentRound));
+  return ids[(safeRound - 1) % ids.length];
+}
+
+/**
+ * Survival points awarded to a runner based on how many seconds they escaped.
+ */
+export function computeHiderSurvivalPoints(secondsSurvived: number): number {
+  return Math.max(0, Math.round(Number.isFinite(secondsSurvived) ? secondsSurvived : 0));
+}
+
+/**
+ * Catch points awarded to the seeker proportional to how many seconds remained
+ * when catching a runner (faster catch = more points).
+ */
+export function computeSeekerCatchPoints(secondsRemaining: number): number {
+  return Math.max(0, Math.round(Number.isFinite(secondsRemaining) ? secondsRemaining : 0));
+}
+
+export function createInitialParticipantScores(aiCount: number): Record<string, number> {
+  const scores: Record<string, number> = {};
+  for (const id of getParticipantIds(aiCount)) {
+    scores[id] = 0;
+  }
+  return scores;
+}
+
+export function rankParticipantsByScore(
+  scores: Record<string, number>,
+  aiCount: number,
+): { id: ParticipantId; label: string; score: number }[] {
+  return getParticipantIds(aiCount)
+    .map((id) => ({
+      id,
+      label: getParticipantLabel(id),
+      score: scores[id] ?? 0,
+    }))
+    .sort((a, b) => b.score - a.score);
+}
 
 export function clampAiCount(n?: number): number {
   if (typeof n !== 'number' || !Number.isFinite(n)) return MIN_AI_COUNT;
@@ -22,8 +93,9 @@ export function computeRoundDurationSeconds(
   currentRound: number,
   aiCount: number,
 ): number {
-  if (mode === GameMode.HIDE_AND_SEEK && currentRound % 2 === 0) {
-    return 30 + (clampAiCount(aiCount) - 1) * 10;
+  const count = clampAiCount(aiCount);
+  if (mode === GameMode.HIDE_AND_SEEK && (count > 1 || currentRound % 2 === 0)) {
+    return 30 + (count - 1) * 10;
   }
   return 30;
 }

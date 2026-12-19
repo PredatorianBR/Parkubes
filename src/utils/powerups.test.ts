@@ -7,6 +7,7 @@ import {
   consumeShield,
   createEmptyPowerupState,
   generatePowerupSpawns,
+  getPowerupSpotKey,
   getActivePowerupHudItems,
   getPowerupModifiers,
   hasPowerup,
@@ -146,6 +147,85 @@ describe('generatePowerupSpawns', () => {
     // Returns empty when count is 0 or no types enabled
     expect(generatePowerupSpawns(navGraph, [], enabled, 0)).toEqual([]);
     expect(generatePowerupSpawns(navGraph, [], [], 5)).toEqual([]);
+  });
+
+  it('includes random reachable indoor building spawns when buildingDoors are provided', () => {
+    const worldSize = 40;
+    const collisionGrid = new SpatialHashGrid(worldSize);
+    const navGraph = new NavigationGraph({
+      objects: [],
+      collisionGrid,
+      bGrid: makeFlatGrid(worldSize, 0),
+      wGrid: makeFlatGrid(worldSize, 0),
+      sGrid: makeFlatGrid(worldSize, 0),
+      tGrid: makeFlatGrid(worldSize, 0),
+      ladderZones: [],
+      worldSize,
+    });
+
+    const buildingDoors = [
+      {
+        id: 'b1:door:0',
+        buildingId: 'b1',
+        doorIndex: 0,
+        buildingCenterX: 5,
+        buildingCenterZ: 5,
+        worldX: 5,
+        worldY: 1.5,
+        worldZ: 7,
+        rotY: 0,
+        normalX: 0,
+        normalZ: 1,
+        outsideX: 5,
+        outsideZ: 8.15,
+        insideX: 5,
+        insideZ: 5.95,
+        type: 'standard' as const,
+      },
+      {
+        id: 'b2:door:0',
+        buildingId: 'b2',
+        doorIndex: 0,
+        buildingCenterX: -8,
+        buildingCenterZ: -8,
+        worldX: -8,
+        worldY: 1.5,
+        worldZ: -6,
+        rotY: 0,
+        normalX: 0,
+        normalZ: 1,
+        outsideX: -8,
+        outsideZ: -4.85,
+        insideX: -8,
+        insideZ: -7.05,
+        type: 'standard' as const,
+      },
+    ];
+
+    const spawns = generatePowerupSpawns(navGraph, [], ALL_POWERUP_TYPES, 5, buildingDoors);
+    expect(spawns.length).toBe(5);
+    const indoorSpawns = spawns.filter((s) => Boolean(s.buildingId));
+    expect(indoorSpawns.length).toBeGreaterThanOrEqual(1);
+    for (const sp of indoorSpawns) {
+      expect(['b1', 'b2']).toContain(sp.buildingId);
+      expect(sp.active).toBe(true);
+    }
+
+    // Excluding all previously used spots ensures subsequent spawns never reuse them
+    const usedKeys = new Set(
+      spawns.map((s) => getPowerupSpotKey(s.x, s.y, s.z, s.buildingId)),
+    );
+    const respawned = generatePowerupSpawns(
+      navGraph,
+      [],
+      ALL_POWERUP_TYPES,
+      3,
+      buildingDoors,
+      usedKeys,
+    );
+    for (const r of respawned) {
+      expect(usedKeys.has(getPowerupSpotKey(r.x, r.y, r.z, r.buildingId))).toBe(false);
+    }
   });
 });
 

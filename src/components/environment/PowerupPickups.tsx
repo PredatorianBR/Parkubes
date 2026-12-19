@@ -5,9 +5,13 @@ import { PowerupPickup, PowerupType, VoxelObject } from '../../types';
 import { POWERUP_META } from '../../utils/powerups';
 import {
   BuildingOcclusionEntry,
+  CharacterOcclusionGrid,
+  CHARACTER_XRAY_OCCLUSION_THRESHOLD,
+  computeCharacterOcclusionFraction,
   findSupportingBuildingId,
   isFlagHostBuildingOccluded,
 } from '../../utils/occlusion';
+import { ActiveDoorAnimation } from '../buildings/DoorInteractionVisuals';
 
 const BURST_POOL_SIZE = 4;
 const BURST_SPARK_COUNT = 10;
@@ -46,6 +50,8 @@ interface PowerupPickupsProps {
   occludedBuildingIdsRef?: React.MutableRefObject<Set<string>>;
   standingBuildingIdsRef?: React.MutableRefObject<Set<string>>;
   burstEventRef?: React.MutableRefObject<PowerupBurstEvent>;
+  characterOcclusionGrid?: CharacterOcclusionGrid | null;
+  activeDoorAnimsRef?: React.MutableRefObject<ActiveDoorAnimation[]>;
 }
 
 const PowerupGlyph: React.FC<{ type: PowerupType; mainMat: THREE.MeshStandardMaterial }> = React.memo(
@@ -142,6 +148,8 @@ export const PowerupPickups: React.FC<PowerupPickupsProps> = React.memo(
     occludedBuildingIdsRef,
     standingBuildingIdsRef,
     burstEventRef,
+    characterOcclusionGrid,
+    activeDoorAnimsRef,
   }) => {
     const rootRefs = useRef<(THREE.Group | null)[]>([]);
     const iconRefs = useRef<(THREE.Group | null)[]>([]);
@@ -182,6 +190,8 @@ export const PowerupPickups: React.FC<PowerupPickupsProps> = React.memo(
       const spark = new THREE.OctahedronGeometry(0.17, 0);
       return { ringGeom: ring, beamGeom: beam, moteGeom: mote, sparkGeom: spark };
     }, []);
+    const camForwardRef = useRef(new THREE.Vector3());
+    const targetPosRef = useRef({ x: 0, y: 0, z: 0 });
 
     const burstMaterials = useMemo(
       () =>
@@ -273,6 +283,12 @@ export const PowerupPickups: React.FC<PowerupPickupsProps> = React.memo(
     useFrame((state, delta) => {
       const dt = Math.min(delta, 0.05);
       const t = state.clock.elapsedTime;
+      const camPos = state.camera.position;
+      const camForward = camForwardRef.current;
+      state.camera.getWorldDirection(camForward);
+      const isOrtho = (state.camera as THREE.OrthographicCamera).isOrthographicCamera === true;
+      const targetPos = targetPosRef.current;
+      const openAnims = activeDoorAnimsRef?.current;
 
       // Update active pickups
       for (let i = 0; i < pickups.length; i++) {
@@ -286,6 +302,55 @@ export const PowerupPickups: React.FC<PowerupPickupsProps> = React.memo(
           continue;
         }
 
+        // Indoor powerups appear as soon as a door of their building opens.
+        if (p.buildingId) {
+          let doorOpen = false;
+          if (openAnims) {
+            for (let d = 0; d < openAnims.length; d++) {
+              const anim = openAnims[d];
+              if (anim.door.buildingId === p.buildingId && anim.openAmount > 0.01) {
+                doorOpen = true;
+                break;
+              }
+            }
+          }
+          const targetFade = doorOpen ? 1.0 : 0.0;
+          fadeValuesRef.current[i] = targetFade;
+          if (targetFade <= 0.01) {
+            if (root.visible) root.visible = false;
+            continue;
+          }
+          if (!root.visible) root.visible = true;
+          mats.mainMat.opacity = mats.baseOpacity;
+          mats.ringMat.opacity = 0.55 + Math.sin(t * 4.0 + i) * 0.2;
+          mats.beamMat.opacity = 0.1 + Math.sin(t * 2.8 + i) * 0.04;
+          mats.moteMat.opacity = 0.9;
+
+          const icon = iconRefs.current[i];
+          if (icon) {
+            icon.position.y = 1.35 + Math.sin(t * 3.1 + i * 1.4) * 0.2;
+            icon.rotation.y = t * 2.1 + i * 0.8;
+          }
+          const ring = ringRefs.current[i];
+          if (ring) {
+            const rs = 0.95 + Math.sin(t * 3.6 + i) * 0.14;
+            ring.scale.set(rs, 1, rs);
+          }
+          const moteA = moteARefs.current[i];
+          if (moteA) {
+            const a = t * 3.4 + i;
+            moteA.position.set(Math.cos(a) * 0.78, 1.35 + Math.sin(a * 1.5) * 0.28, Math.sin(a) * 0.78);
+            moteA.rotation.y = -a * 2;
+          }
+          const moteB = moteBRefs.current[i];
+          if (moteB) {
+            const b = t * 3.4 + i + Math.PI;
+            moteB.position.set(Math.cos(b) * 0.78, 1.35 - Math.sin(b * 1.5) * 0.28, Math.sin(b) * 0.78);
+            moteB.rotation.x = b * 2;
+          }
+          continue;
+        }
+
         const hostId = hostBuildingIds[i] ?? null;
         const isPlayerOnTop = Boolean(hostId && standingBuildingIdsRef?.current.has(hostId));
         const rawOccluded = isFlagHostBuildingOccluded(
@@ -293,6 +358,21 @@ export const PowerupPickups: React.FC<PowerupPickupsProps> = React.memo(
           occludedBuildingIdsRef?.current,
           standingBuildingIdsRef?.current,
         );
+        let losOccluded = false;
+        if (characterOcclusionGrid) {
+          targetPos.x = p.x;
+          targetPos.y = p.y;
+          targetPos.z = p.z;
+          losOccluded =
+            computeCharacterOcclusionFraction(
+              targetPos,
+              camPos,
+              camForward,
+              isOrtho,
+              characterOcclusionGrid,
+              occludedBuildingIdsRef?.current,
+            ) >= CHARACTER_XRAY_OCCLUSION_THRESHOLD;
+        }
         let hold = unoccludeHoldRef.current[i] ?? 0;
         if (isPlayerOnTop) {
           hold = 0;
@@ -303,7 +383,8 @@ export const PowerupPickups: React.FC<PowerupPickupsProps> = React.memo(
         }
         unoccludeHoldRef.current[i] = hold;
 
-        const isOccluded = Boolean(hostId && !isPlayerOnTop && (rawOccluded || hold > 0));
+        const isOccluded =
+          losOccluded || Boolean(hostId && !isPlayerOnTop && (rawOccluded || hold > 0));
         const targetFade = isOccluded ? 0.0 : 1.0;
         const alpha = Math.min(1, dt * (isOccluded ? 20.0 : 14.0));
         let fade = THREE.MathUtils.lerp(fadeValuesRef.current[i] ?? 1.0, targetFade, alpha);

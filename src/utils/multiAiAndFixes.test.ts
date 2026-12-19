@@ -5,8 +5,13 @@ import {
   MAX_AI_COUNT,
   MIN_AI_COUNT,
   clampAiCount,
+  computeHiderSurvivalPoints,
+  computeMultiAiMaxRounds,
   computeRoundDurationSeconds,
+  computeSeekerCatchPoints,
   createAIContext,
+  getSeekerForRound,
+  rankParticipantsByScore,
   selectDistinctAiQuadrants,
 } from './aiSquad';
 import { computeHidePropExitPos, HidePropInfo } from './interactiveProps';
@@ -28,12 +33,39 @@ describe('aiSquad helpers', () => {
     expect(clampAiCount(99)).toBe(MAX_AI_COUNT);
   });
 
-  it('adds 10 seconds per extra AI when player is Seeker in Hide & Seek', () => {
-    expect(computeRoundDurationSeconds(GameMode.HIDE_AND_SEEK, 1, 4)).toBe(30);
+  it('adds 10 seconds per extra AI for all rounds in multi-AI Hide & Seek', () => {
+    expect(computeRoundDurationSeconds(GameMode.HIDE_AND_SEEK, 1, 1)).toBe(30);
+    expect(computeRoundDurationSeconds(GameMode.HIDE_AND_SEEK, 1, 4)).toBe(60);
     expect(computeRoundDurationSeconds(GameMode.HIDE_AND_SEEK, 2, 1)).toBe(30);
     expect(computeRoundDurationSeconds(GameMode.HIDE_AND_SEEK, 2, 2)).toBe(40);
     expect(computeRoundDurationSeconds(GameMode.HIDE_AND_SEEK, 2, 4)).toBe(60);
     expect(computeRoundDurationSeconds(GameMode.FREE, 2, 4)).toBe(30);
+  });
+
+  it('rotates seeker across all participants with 1 round per participant as seeker', () => {
+    expect(computeMultiAiMaxRounds(2)).toBe(3);
+    expect(computeMultiAiMaxRounds(3)).toBe(4);
+    expect(computeMultiAiMaxRounds(4)).toBe(5);
+
+    expect(getSeekerForRound(1, 3)).toBe('player');
+    expect(getSeekerForRound(2, 3)).toBe('ai-0');
+    expect(getSeekerForRound(3, 3)).toBe('ai-1');
+    expect(getSeekerForRound(4, 3)).toBe('ai-2');
+    expect(getSeekerForRound(5, 3)).toBe('player');
+  });
+
+  it('scores hiders by survival time and seekers by remaining seconds, and ranks descending', () => {
+    expect(computeHiderSurvivalPoints(27.4)).toBe(27);
+    expect(computeHiderSurvivalPoints(0)).toBe(0);
+    expect(computeSeekerCatchPoints(42.6)).toBe(43);
+    expect(computeSeekerCatchPoints(-3)).toBe(0);
+
+    const ranking = rankParticipantsByScore(
+      { player: 55, 'ai-0': 80, 'ai-1': 30 },
+      2,
+    );
+    expect(ranking.map((r) => r.id)).toEqual(['ai-0', 'player', 'ai-1']);
+    expect(ranking.map((r) => r.score)).toEqual([80, 55, 30]);
   });
 
   it('selects distinct spawn quadrants away from player quadrant first', () => {

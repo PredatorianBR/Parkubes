@@ -10,7 +10,13 @@ import { MapSettingsPanel } from './MapSettingsPanel';
 import { FinalScoreboard } from './FinalScoreboard';
 import { TutorialModal } from './TutorialModal';
 import { soundEffects } from '../../utils/soundEffects';
-import { AI_PALETTE, MAX_AI_COUNT, MIN_AI_COUNT, clampAiCount } from '../../utils/aiSquad';
+import {
+  AI_PALETTE,
+  MAX_AI_COUNT,
+  MIN_AI_COUNT,
+  clampAiCount,
+  rankParticipantsByScore,
+} from '../../utils/aiSquad';
 import { useViewport } from '../../hooks/useViewport';
 import { useGameStore } from '../../store/gameStore';
 
@@ -260,6 +266,52 @@ export const MainMenu: React.FC<MainMenuProps> = React.memo(
     const aiCount = clampAiCount(gameState.settings.aiCount ?? 1);
     const powerupsEnabled = gameState.settings.powerupsEnabled ?? true;
     const aiLabel = aiCount > 1 ? `IAs (×${aiCount})` : 'IA';
+    const multiAiRanking =
+      gameState.mode === GameMode.HIDE_AND_SEEK && gameState.match.participantScores
+        ? rankParticipantsByScore(gameState.match.participantScores, aiCount)
+        : null;
+    const renderMultiAiRoundOverScores = (compact: boolean) =>
+      multiAiRanking ? (
+        <div className={`game-subpanel w-full max-w-xs ${compact ? 'px-2.5 py-1.5 space-y-1' : 'px-3.5 py-2 space-y-1.5'}`}>
+          {multiAiRanking.map((entry, idx) => {
+            const isPlayer = entry.id === 'player';
+            const aiIdx = isPlayer ? -1 : Number(entry.id.slice(3));
+            const swatch = isPlayer ? '#3b82f6' : (AI_PALETTE[aiIdx] ?? '#ef4444');
+            const delta = gameState.match.roundScoreDeltas?.[entry.id];
+            return (
+              <div
+                key={entry.id}
+                className={`flex items-center justify-between gap-2 px-1.5 py-0.5 rounded ${
+                  isPlayer ? 'bg-[#0284c7]/25 text-white font-bold' : 'text-[#dbe7fa]'
+                }`}
+              >
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="pixel-font text-[10px] text-[#ffd84d] w-5 text-left">
+                    #{idx + 1}
+                  </span>
+                  <span
+                    className="w-2.5 h-2.5 rounded-sm border border-[#0a1222] shrink-0"
+                    style={{ backgroundColor: swatch }}
+                  />
+                  <span
+                    className={`pixel-font ${compact ? 'text-[10px]' : 'text-[11px] sm:text-xs'} truncate ${
+                      isPlayer ? 'text-[#56ccf2]' : 'text-[#dbe7fa]'
+                    }`}
+                  >
+                    {entry.label.toUpperCase()}
+                  </span>
+                </div>
+                <span className={`pixel-font ${compact ? 'text-xs' : 'text-sm'} text-white shrink-0`}>
+                  {entry.score}
+                  {typeof delta === 'number' && delta > 0 ? (
+                    <span className="text-[#4ade80] text-[10px] ml-1">+{delta}</span>
+                  ) : null}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      ) : null;
 
     if (gameState.status === GameStatus.GAME_OVER) {
       return (
@@ -708,23 +760,26 @@ export const MainMenu: React.FC<MainMenuProps> = React.memo(
                       : gameState.match.maxRounds}
                   </div>
 
-                  {gameState.mode === GameMode.HIDE_AND_SEEK && (
-                    <div className="game-subpanel w-full max-w-xs px-3 py-2 flex items-center justify-between gap-3">
-                      <div className="flex-1 flex flex-col items-center">
-                        <span className="pixel-font text-[11px] text-[#56ccf2]">VOCÊ</span>
-                        <span className="pixel-font text-2xl text-white leading-none">
-                          {gameState.match.scorePlayer}
-                        </span>
+                  {gameState.mode === GameMode.HIDE_AND_SEEK &&
+                    (multiAiRanking ? (
+                      renderMultiAiRoundOverScores(true)
+                    ) : (
+                      <div className="game-subpanel w-full max-w-xs px-3 py-2 flex items-center justify-between gap-3">
+                        <div className="flex-1 flex flex-col items-center">
+                          <span className="pixel-font text-[11px] text-[#56ccf2]">VOCÊ</span>
+                          <span className="pixel-font text-2xl text-white leading-none">
+                            {gameState.match.scorePlayer}
+                          </span>
+                        </div>
+                        <span className="pixel-font text-base text-[#ffd84d]">×</span>
+                        <div className="flex-1 flex flex-col items-center">
+                          <span className="pixel-font text-[11px] text-[#fb7185]">{aiLabel}</span>
+                          <span className="pixel-font text-2xl text-white leading-none">
+                            {gameState.match.scoreAI}
+                          </span>
+                        </div>
                       </div>
-                      <span className="pixel-font text-base text-[#ffd84d]">×</span>
-                      <div className="flex-1 flex flex-col items-center">
-                        <span className="pixel-font text-[11px] text-[#fb7185]">{aiLabel}</span>
-                        <span className="pixel-font text-2xl text-white leading-none">
-                          {gameState.match.scoreAI}
-                        </span>
-                      </div>
-                    </div>
-                  )}
+                    ))}
                 </div>
 
                 <div className="flex flex-col gap-2 w-full">
@@ -807,25 +862,28 @@ export const MainMenu: React.FC<MainMenuProps> = React.memo(
                   {overtimeJustTriggered ? gameState.match.currentRound : gameState.match.maxRounds}
                 </div>
 
-                {gameState.mode === GameMode.HIDE_AND_SEEK && (
-                  <div className="game-subpanel w-full max-w-xs px-4 py-2.5 flex items-center justify-between gap-3">
-                    <div className="flex-1 flex flex-col items-center">
-                      <span className="pixel-font text-[11px] sm:text-xs text-[#56ccf2]">VOCÊ</span>
-                      <span className="pixel-font text-2xl sm:text-3xl text-white leading-none">
-                        {gameState.match.scorePlayer}
-                      </span>
+                {gameState.mode === GameMode.HIDE_AND_SEEK &&
+                  (multiAiRanking ? (
+                    renderMultiAiRoundOverScores(false)
+                  ) : (
+                    <div className="game-subpanel w-full max-w-xs px-4 py-2.5 flex items-center justify-between gap-3">
+                      <div className="flex-1 flex flex-col items-center">
+                        <span className="pixel-font text-[11px] sm:text-xs text-[#56ccf2]">VOCÊ</span>
+                        <span className="pixel-font text-2xl sm:text-3xl text-white leading-none">
+                          {gameState.match.scorePlayer}
+                        </span>
+                      </div>
+                      <span className="pixel-font text-lg text-[#ffd84d]">×</span>
+                      <div className="flex-1 flex flex-col items-center">
+                        <span className="pixel-font text-[11px] sm:text-xs text-[#fb7185]">
+                          {aiLabel}
+                        </span>
+                        <span className="pixel-font text-2xl sm:text-3xl text-white leading-none">
+                          {gameState.match.scoreAI}
+                        </span>
+                      </div>
                     </div>
-                    <span className="pixel-font text-lg text-[#ffd84d]">×</span>
-                    <div className="flex-1 flex flex-col items-center">
-                      <span className="pixel-font text-[11px] sm:text-xs text-[#fb7185]">
-                        {aiLabel}
-                      </span>
-                      <span className="pixel-font text-2xl sm:text-3xl text-white leading-none">
-                        {gameState.match.scoreAI}
-                      </span>
-                    </div>
-                  </div>
-                )}
+                  ))}
 
                 {overtimeJustTriggered && (
                   <div className="game-subpanel w-full px-3 py-2 border-[#f59e0b]">

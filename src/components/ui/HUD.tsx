@@ -2,7 +2,13 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ActivePowerupHudItem, GameStatus, GameMode, MatchState } from '../../types';
 import { BASE_MAX_ROUNDS } from '../../utils/matchResult';
 import { POWERUP_META } from '../../utils/powerups';
-import { AI_PALETTE, clampAiCount } from '../../utils/aiSquad';
+import {
+  AI_PALETTE,
+  clampAiCount,
+  getParticipantLabel,
+  getSeekerForRound,
+  rankParticipantsByScore,
+} from '../../utils/aiSquad';
 import { soundEffects, SoundVolumes } from '../../utils/soundEffects';
 import { useViewport } from '../../hooks/useViewport';
 import { DEFAULT_CAMERA_ZOOM, MIN_CAMERA_ZOOM, MAX_PAUSE_CAMERA_ZOOM } from '../../store/gameStore';
@@ -66,8 +72,23 @@ export const HUD: React.FC<HUDProps> = React.memo(
 
     const safeAiCount = clampAiCount(aiCount);
     const isPrepIntro = prepPhase === 'intro';
-    const isOvertimeRound = mode === GameMode.HIDE_AND_SEEK && match.currentRound > BASE_MAX_ROUNDS;
-    const isPlayerSeeker = mode === GameMode.HIDE_AND_SEEK && match.currentRound % 2 === 0;
+    const isOvertimeRound =
+      mode === GameMode.HIDE_AND_SEEK &&
+      !match.participantScores &&
+      match.currentRound > BASE_MAX_ROUNDS;
+    const roundSeekerId =
+      mode === GameMode.HIDE_AND_SEEK && safeAiCount > 1
+        ? (match.seekerId ?? getSeekerForRound(match.currentRound, safeAiCount))
+        : match.currentRound % 2 === 0
+          ? 'player'
+          : 'ai-0';
+    const isPlayerSeeker = mode === GameMode.HIDE_AND_SEEK && roundSeekerId === 'player';
+    const seekerLabel =
+      roundSeekerId === 'player' ? 'Você' : getParticipantLabel(roundSeekerId as `ai-${number}`);
+    const multiAiRanking =
+      mode === GameMode.HIDE_AND_SEEK && match.participantScores
+        ? rankParticipantsByScore(match.participantScores, safeAiCount)
+        : null;
     const flagsRemaining = Math.max(0, flagsRequired - flagsCollected);
     const isLastFlagUrgent =
       mode === GameMode.HIDE_AND_SEEK && flagsCollected > 0 && flagsRemaining === 1;
@@ -128,30 +149,61 @@ export const HUD: React.FC<HUDProps> = React.memo(
             <span className="text-[#b7c8e6] font-semibold">Papel</span>
             <span
               className={`pixel-font text-xs px-2 py-0.5 rounded-md border border-[#0a1222] ${
-                match.currentRound % 2 === 0
+                isPlayerSeeker
                   ? 'bg-[#e11d48]/30 text-[#fb7185]'
                   : 'bg-[#0284c7]/30 text-[#56ccf2]'
               }`}
             >
-              {match.currentRound % 2 === 0 ? 'PEGADOR' : 'FUGITIVO'}
+              {isPlayerSeeker ? 'PEGADOR' : 'FUGITIVO'}
             </span>
           </div>
         )}
 
-        <div className="flex justify-between items-center">
-          <span className="text-[#b7c8e6] font-semibold">
-            {mode === GameMode.HIDE_AND_SEEK ? 'Placar' : 'Pontos'}
-          </span>
-          {mode === GameMode.HIDE_AND_SEEK ? (
-            <span className="font-bold text-sm">
-              <span className="text-[#56ccf2]">{match.scorePlayer}</span>
-              <span className="text-[#ffd84d] mx-1.5">×</span>
-              <span className="text-[#fb7185]">{match.scoreAI}</span>
+        {multiAiRanking ? (
+          <div className="border-t border-white/10 pt-1 space-y-0.5">
+            <div className="text-[10px] text-[#b7c8e6] font-semibold uppercase tracking-wide">
+              Ranking (pts)
+            </div>
+            {multiAiRanking.map((entry, idx) => {
+              const delta = match.roundScoreDeltas?.[entry.id];
+              const isSeeker = entry.id === roundSeekerId;
+              return (
+                <div
+                  key={entry.id}
+                  className={`flex justify-between items-center text-[11px] px-1.5 py-0.5 rounded ${
+                    entry.id === 'player' ? 'bg-[#0284c7]/25 text-white font-bold' : 'text-[#dbe7fa]'
+                  }`}
+                >
+                  <span className="truncate">
+                    #{idx + 1} {entry.label}
+                    {isSeeker ? ' 🎯' : ''}
+                  </span>
+                  <span className="font-bold text-[#ffd84d] shrink-0">
+                    {entry.score}
+                    {typeof delta === 'number' && delta > 0 ? (
+                      <span className="text-[#4ade80] text-[10px] ml-1">+{delta}</span>
+                    ) : null}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="flex justify-between items-center">
+            <span className="text-[#b7c8e6] font-semibold">
+              {mode === GameMode.HIDE_AND_SEEK ? 'Placar' : 'Pontos'}
             </span>
-          ) : (
-            <span className="text-[#ffd84d] font-bold text-sm">{match.scorePlayer}</span>
-          )}
-        </div>
+            {mode === GameMode.HIDE_AND_SEEK ? (
+              <span className="font-bold text-sm">
+                <span className="text-[#56ccf2]">{match.scorePlayer}</span>
+                <span className="text-[#ffd84d] mx-1.5">×</span>
+                <span className="text-[#fb7185]">{match.scoreAI}</span>
+              </span>
+            ) : (
+              <span className="text-[#ffd84d] font-bold text-sm">{match.scorePlayer}</span>
+            )}
+          </div>
+        )}
 
         {mode === GameMode.HIDE_AND_SEEK && (
           <div className="flex justify-between items-center border-t border-white/10 pt-1">
@@ -499,12 +551,54 @@ export const HUD: React.FC<HUDProps> = React.memo(
               )}
             </div>
 
+            {/* LIVE SEPARATE SCORES STRIP (MULTI-AI MODE) */}
+            {multiAiRanking && (
+              <div
+                data-no-tap-jump="true"
+                className="fixed z-20 flex flex-wrap items-center gap-1 pointer-events-none select-none"
+                style={{
+                  top: `calc(var(--safe-top, 0px) + ${isCompact ? 38 : 50}px)`,
+                  left: `calc(var(--safe-left, 0px) + ${isCompact ? 8 : 14}px)`,
+                  maxWidth: `calc(100vw - ${isCompact ? 16 : 28}px - ${topRightReservedPx}px)`,
+                }}
+              >
+                {multiAiRanking.map((entry) => {
+                  const isPlayer = entry.id === 'player';
+                  const aiIdx = isPlayer ? -1 : Number(entry.id.slice(3));
+                  const swatch = isPlayer ? '#3b82f6' : (AI_PALETTE[aiIdx] ?? '#ef4444');
+                  const isSeeker = entry.id === roundSeekerId;
+                  return (
+                    <div
+                      key={entry.id}
+                      className={`game-hud-pill flex items-center gap-1 ${
+                        isCompact ? 'px-1.5 py-0.5 text-[10px]' : 'px-2 py-0.5 text-[11px] sm:text-xs'
+                      } ${isPlayer ? 'border-[#56ccf2]' : isSeeker ? 'border-[#fb7185]' : ''}`}
+                    >
+                      <span
+                        className="w-2 h-2 rounded-sm border border-[#0a1222] shrink-0"
+                        style={{ backgroundColor: swatch }}
+                      />
+                      <span className="pixel-font text-white leading-none">
+                        {entry.label}
+                        {isSeeker ? '🎯' : ''}
+                      </span>
+                      <span className="game-ui font-bold text-[#ffd84d] leading-none">
+                        {entry.score}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
             {/* ACTIVE POWERUPS STRIP (TOP-LEFT BELOW TIMER/PAUSE) */}
             {activePowerups.length > 0 && (
               <div
                 className="fixed z-20 flex flex-col gap-1 pointer-events-none select-none"
                 style={{
-                  top: `calc(var(--safe-top, 0px) + ${isCompact ? 42 : 56}px)`,
+                  top: `calc(var(--safe-top, 0px) + ${
+                    multiAiRanking ? (isCompact ? 66 : 82) : isCompact ? 42 : 56
+                  }px)`,
                   left: `calc(var(--safe-left, 0px) + ${isCompact ? 8 : 14}px)`,
                 }}
               >
@@ -729,10 +823,10 @@ export const HUD: React.FC<HUDProps> = React.memo(
                           ? 'text-5xl sm:text-6xl mb-2'
                           : 'text-5xl sm:text-7xl md:text-8xl mb-2.5'
                     } pixel-font tracking-wide game-title-stroke uppercase ${
-                      match.currentRound % 2 === 0 ? 'text-[#fb7185]' : 'text-[#56ccf2]'
+                      isPlayerSeeker ? 'text-[#fb7185]' : 'text-[#56ccf2]'
                     }`}
                   >
-                    {match.currentRound % 2 === 0 ? 'PEGAR!' : 'ESCONDA-SE!'}
+                    {isPlayerSeeker ? 'PEGAR!' : 'ESCONDA-SE!'}
                   </div>
 
                   <div
@@ -740,12 +834,12 @@ export const HUD: React.FC<HUDProps> = React.memo(
                       isCompact ? 'px-3 py-1.5 text-xs' : 'px-4 py-2 text-sm sm:text-base'
                     } text-[#fffdf5] game-ui font-semibold`}
                   >
-                    {match.currentRound % 2 === 0
+                    {isPlayerSeeker
                       ? safeAiCount > 1
-                        ? `🚫 Pegue todas as ${safeAiCount} IAs antes que peguem ${flagsRequired} bandeiras!`
+                        ? `🚫 Pegue todas as ${safeAiCount} IAs o mais rápido possível!`
                         : `🚫 Impeça o fugitivo de pegar ${flagsRequired} bandeiras!`
                       : safeAiCount > 1
-                        ? `🚩 Pegue ${flagsRequired} bandeiras ou fuja das ${safeAiCount} IAs!`
+                        ? `🏃 Fuja de ${seekerLabel}! Quanto mais tempo fugir, mais pontos!`
                         : `🚩 Pegue ${flagsRequired} bandeiras ou fuja até o fim do tempo!`}
                   </div>
                 </>
@@ -785,18 +879,18 @@ export const HUD: React.FC<HUDProps> = React.memo(
                     <div className="flex flex-col text-left leading-tight min-w-0">
                       <span
                         className={`pixel-font text-[10px] sm:text-xs tracking-wide ${
-                          match.currentRound % 2 === 0 ? 'text-[#fb7185]' : 'text-[#56ccf2]'
+                          isPlayerSeeker ? 'text-[#fb7185]' : 'text-[#56ccf2]'
                         }`}
                       >
-                        {match.currentRound % 2 === 0 ? 'PEGAR!' : 'ESCONDA-SE!'}
+                        {isPlayerSeeker ? 'PEGAR!' : 'ESCONDA-SE!'}
                       </span>
                       <span className="game-ui text-[10px] sm:text-xs font-semibold text-[#dbe7fa] truncate">
-                        {match.currentRound % 2 === 0
+                        {isPlayerSeeker
                           ? safeAiCount > 1
-                            ? `Pegue as ${safeAiCount} IAs`
+                            ? `Pegue as ${safeAiCount} IAs rápido!`
                             : `Impeça ${flagsRequired} bandeiras`
                           : safeAiCount > 1
-                            ? `🚩 ${flagsRequired} bandeiras ou fuja (${safeAiCount} IAs)`
+                            ? `Fuja de ${seekerLabel}!`
                             : `🚩 Pegue ${flagsRequired} bandeiras ou fuja até o fim do tempo`}
                       </span>
                     </div>

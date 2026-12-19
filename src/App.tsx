@@ -35,7 +35,24 @@ import { clampDevToolsWidth, computeTopRightReservedWidth } from './utils/viewpo
 import { useViewport } from './hooks/useViewport';
 import { BASE_MAX_ROUNDS, advanceToNextRound, resolveRoundOutcome } from './utils/matchResult';
 import { ALL_POWERUP_TYPES } from './utils/powerups';
-import { clampAiCount, computeRoundDurationSeconds } from './utils/aiSquad';
+import {
+  clampAiCount,
+  computeHiderSurvivalPoints,
+  computeMultiAiMaxRounds,
+  computeRoundDurationSeconds,
+  createInitialParticipantScores,
+  getParticipantIds,
+  getParticipantLabel,
+  getSeekerForRound,
+} from './utils/aiSquad';
+
+function isPlayerSeekerForRound(currentRound: number, aiCount: number, mode: GameMode): boolean {
+  if (mode !== GameMode.HIDE_AND_SEEK) return false;
+  if (clampAiCount(aiCount) > 1) {
+    return getSeekerForRound(currentRound, aiCount) === 'player';
+  }
+  return currentRound % 2 === 0;
+}
 import { createEmptyMatchPlayerStats } from './utils/medals';
 
 const getRandomSettings = generateBalancedRandomMapConfig;
@@ -168,7 +185,7 @@ const MatchTimerLayer: React.FC<{
           if (matchTimerRef.current <= 1) {
             matchTimerRef.current = 0;
             setMatchTimer(0);
-            const isPlayerHider = currentRound % 2 !== 0;
+            const isPlayerHider = !isPlayerSeekerForRound(currentRound, aiCount, mode);
             handleRoundEndRef.current(isPlayerHider);
           } else {
             matchTimerRef.current -= 1;
@@ -211,7 +228,11 @@ const GameLayout: React.FC<{
   isEditing: boolean;
   mapId: number;
   roundSessionId: number;
-  handleRoundEnd: (playerWon: boolean, playerStats?: MatchPlayerStats) => void;
+  handleRoundEnd: (
+    playerWon: boolean,
+    playerStats?: MatchPlayerStats,
+    roundScoreDeltas?: Record<string, number>,
+  ) => void;
   handlePrepComplete: () => void;
   onFlagsChange: (collected: number, required: number) => void;
   restartRound: () => void;
@@ -1207,22 +1228,29 @@ const App: React.FC = () => {
     matchStatsRef.current = createEmptyMatchPlayerStats();
     clearTransientHudState();
     setRoundSessionId((id) => id + 1);
-    setGameState((prev) => ({
-      ...prev,
-      status: GameStatus.PREP,
-      lastRoundResult: '',
-      lastRoundPlayerWon: undefined,
-      match: {
-        ...prev.match,
-        currentRound: 1,
-        maxRounds: BASE_MAX_ROUNDS,
-        scorePlayer: 0,
-        scoreAI: 0,
-        roundWinners: [],
-        playerStats: undefined,
-        timer: 5,
-      },
-    }));
+    setGameState((prev) => {
+      const aiCount = clampAiCount(prev.settings.aiCount ?? 1);
+      const isMultiAi = prev.mode === GameMode.HIDE_AND_SEEK && aiCount > 1;
+      return {
+        ...prev,
+        status: GameStatus.PREP,
+        lastRoundResult: '',
+        lastRoundPlayerWon: undefined,
+        match: {
+          ...prev.match,
+          currentRound: 1,
+          maxRounds: isMultiAi ? computeMultiAiMaxRounds(aiCount) : BASE_MAX_ROUNDS,
+          scorePlayer: 0,
+          scoreAI: 0,
+          roundWinners: [],
+          playerStats: undefined,
+          participantScores: isMultiAi ? createInitialParticipantScores(aiCount) : undefined,
+          roundScoreDeltas: undefined,
+          seekerId: isMultiAi ? getSeekerForRound(1, aiCount) : undefined,
+          timer: 5,
+        },
+      };
+    });
   }, [clearTransientHudState]);
 
   const playAgain = useCallback(() => {
@@ -1232,23 +1260,30 @@ const App: React.FC = () => {
     matchStatsRef.current = createEmptyMatchPlayerStats();
     clearTransientHudState();
     setRoundSessionId((id) => id + 1);
-    setGameState((prev) => ({
-      ...prev,
-      status: GameStatus.PREP,
-      lastRoundResult: '',
-      lastRoundPlayerWon: undefined,
-      match: {
-        ...prev.match,
-        currentRound: 1,
-        maxRounds: BASE_MAX_ROUNDS,
-        scorePlayer: 0,
-        scoreAI: 0,
-        roundWinners: [],
-        playerStats: undefined,
-        timer: 5,
-      },
-      mapId: prev.mapId + 1,
-    }));
+    setGameState((prev) => {
+      const aiCount = clampAiCount(prev.settings.aiCount ?? 1);
+      const isMultiAi = prev.mode === GameMode.HIDE_AND_SEEK && aiCount > 1;
+      return {
+        ...prev,
+        status: GameStatus.PREP,
+        lastRoundResult: '',
+        lastRoundPlayerWon: undefined,
+        match: {
+          ...prev.match,
+          currentRound: 1,
+          maxRounds: isMultiAi ? computeMultiAiMaxRounds(aiCount) : BASE_MAX_ROUNDS,
+          scorePlayer: 0,
+          scoreAI: 0,
+          roundWinners: [],
+          playerStats: undefined,
+          participantScores: isMultiAi ? createInitialParticipantScores(aiCount) : undefined,
+          roundScoreDeltas: undefined,
+          seekerId: isMultiAi ? getSeekerForRound(1, aiCount) : undefined,
+          timer: 5,
+        },
+        mapId: prev.mapId + 1,
+      };
+    });
   }, [clearTransientHudState]);
 
   const togglePause = useCallback(() => {
@@ -1295,6 +1330,9 @@ const App: React.FC = () => {
         scoreAI: 0,
         roundWinners: [],
         playerStats: undefined,
+        participantScores: undefined,
+        roundScoreDeltas: undefined,
+        seekerId: undefined,
       },
     }));
   }, [clearTransientHudState]);
@@ -1353,6 +1391,26 @@ const App: React.FC = () => {
     setRoundSessionId((id) => id + 1);
     setGameState((prev) => {
       if (prev.status === GameStatus.GAME_OVER) return prev;
+      const aiCount = clampAiCount(prev.settings.aiCount ?? 1);
+      if (prev.mode === GameMode.HIDE_AND_SEEK && aiCount > 1) {
+        const nextRoundNum = prev.match.currentRound + 1;
+        if (nextRoundNum > prev.match.maxRounds) {
+          return { ...prev, status: GameStatus.GAME_OVER };
+        }
+        return {
+          ...prev,
+          status: GameStatus.PREP,
+          lastRoundResult: '',
+          lastRoundPlayerWon: undefined,
+          match: {
+            ...prev.match,
+            currentRound: nextRoundNum,
+            seekerId: getSeekerForRound(nextRoundNum, aiCount),
+            roundScoreDeltas: undefined,
+            timer: 5,
+          },
+        };
+      }
       const transition = advanceToNextRound(prev.match, prev.mode);
       if (transition.nextStatus === GameStatus.GAME_OVER) {
         return { ...prev, status: GameStatus.GAME_OVER };
@@ -1373,7 +1431,11 @@ const App: React.FC = () => {
   }, [clearTransientHudState]);
 
   const handleRoundEnd = useCallback(
-    (playerWon: boolean, playerStats?: MatchPlayerStats) => {
+    (
+      playerWon: boolean,
+      playerStats?: MatchPlayerStats,
+      roundScoreDeltas?: Record<string, number>,
+    ) => {
       clearTransientHudState();
       setGameState((prev) => {
         if (
@@ -1387,12 +1449,83 @@ const App: React.FC = () => {
         const resolvedStats: MatchPlayerStats = playerStats
           ? { ...playerStats }
           : { ...matchStatsRef.current };
+        const aiCount = clampAiCount(prev.settings.aiCount ?? 1);
+
+        if (prev.mode === GameMode.HIDE_AND_SEEK && aiCount > 1) {
+          const seekerId = getSeekerForRound(prev.match.currentRound, aiCount);
+          const participantIds = getParticipantIds(aiCount);
+          const baseScores = {
+            ...createInitialParticipantScores(aiCount),
+            ...prev.match.participantScores,
+          };
+          const fallbackDuration = computeRoundDurationSeconds(
+            prev.mode,
+            prev.match.currentRound,
+            aiCount,
+          );
+          const resolvedDeltas: Record<string, number> = {};
+          for (const id of participantIds) {
+            if (roundScoreDeltas && typeof roundScoreDeltas[id] === 'number') {
+              resolvedDeltas[id] = Math.max(0, Math.round(roundScoreDeltas[id]));
+            } else if (id === seekerId) {
+              resolvedDeltas[id] = 0;
+            } else if (id === 'player' && !playerWon && seekerId !== 'player') {
+              resolvedDeltas[id] = 0;
+            } else {
+              resolvedDeltas[id] = computeHiderSurvivalPoints(fallbackDuration);
+            }
+          }
+          const nextScores: Record<string, number> = {};
+          let maxAiScore = 0;
+          for (const id of participantIds) {
+            const total = (baseScores[id] ?? 0) + (resolvedDeltas[id] ?? 0);
+            nextScores[id] = total;
+            if (id !== 'player' && total > maxAiScore) {
+              maxAiScore = total;
+            }
+          }
+          const scorePlayer = nextScores.player ?? 0;
+          const nextStatus =
+            prev.match.currentRound >= prev.match.maxRounds
+              ? GameStatus.GAME_OVER
+              : GameStatus.ROUND_OVER;
+          if (nextStatus === GameStatus.ROUND_OVER) {
+            soundEffects.playRoundOutcome({ playerWon });
+          }
+
+          let lastRoundResult = '';
+          if (seekerId === 'player') {
+            lastRoundResult = playerWon ? 'Você pegou todos!' : 'Fim da rodada!';
+          } else {
+            const seekerLabel = getParticipantLabel(seekerId);
+            lastRoundResult = playerWon
+              ? `Você escapou de ${seekerLabel}!`
+              : `${seekerLabel} pegou você!`;
+          }
+
+          return {
+            ...prev,
+            status: nextStatus,
+            lastRoundResult,
+            lastRoundPlayerWon: playerWon,
+            match: {
+              ...prev.match,
+              scorePlayer,
+              scoreAI: maxAiScore,
+              roundWinners: [...(prev.match.roundWinners ?? []), playerWon ? 'player' : 'ai'],
+              participantScores: nextScores,
+              roundScoreDeltas: resolvedDeltas,
+              seekerId,
+              playerStats: resolvedStats,
+            },
+          };
+        }
+
         const resolution = resolveRoundOutcome(prev.match, prev.mode, playerWon);
         if (resolution.nextStatus === GameStatus.ROUND_OVER) {
           soundEffects.playRoundOutcome({ playerWon });
         }
 
-        const aiCount = clampAiCount(prev.settings.aiCount ?? 1);
         let lastRoundResult = '';
         if (prev.mode === GameMode.HIDE_AND_SEEK) {
           const wasPlayerHider = prev.match.currentRound % 2 !== 0;

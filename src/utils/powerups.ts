@@ -7,6 +7,7 @@ import {
 } from '../types';
 import { NavigationGraph, NavNode } from './navigation';
 import { PlayerPowerupModifiers } from './player';
+import { BuildingDoorInfo } from './doors';
 
 export const ALL_POWERUP_TYPES: readonly PowerupType[] = [
   'speed',
@@ -183,19 +184,40 @@ export function writeActivePowerupsToVisual(
   target.shield = state.timers.shield;
 }
 
+export function getPowerupSpotKey(
+  x: number,
+  y: number,
+  z: number,
+  buildingId?: string,
+): string {
+  if (buildingId) return `indoor:${buildingId}`;
+  return `outdoor:${Math.round(x)},${Math.round(z)},${Math.round(y)}`;
+}
+
+interface PowerupSpawnCandidate {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  buildingId?: string;
+}
+
 /**
  * Generates well-distributed, reachable powerup spawn points across the map using
- * farthest-point sampling over dry, non-ladder NavNodes.
+ * farthest-point sampling over dry, non-ladder NavNodes, and optionally includes
+ * random reachable building interiors (buildings with at least one door).
+ * Any location whose key is in `excludedSpotKeys` is skipped.
  */
 export function generatePowerupSpawns(
   navGraph: NavigationGraph,
   avoidPoints: readonly THREE.Vector3[],
   enabledTypes: readonly PowerupType[],
   count: number,
+  buildingDoors?: readonly BuildingDoorInfo[],
+  excludedSpotKeys?: ReadonlySet<string>,
 ): PowerupPickup[] {
   if (count <= 0 || enabledTypes.length === 0) return [];
   const allNodes = navGraph.nodesArray;
-  if (!allNodes || allNodes.length === 0) return [];
 
   const halfSize = Math.floor(navGraph.worldSize / 2);
   const borderMargin = Math.max(3.0, Math.min(5.0, navGraph.worldSize * 0.1));
@@ -204,22 +226,54 @@ export function generatePowerupSpawns(
   const reachable: NavNode[] = [];
   const interior: NavNode[] = [];
 
-  for (let i = 0; i < allNodes.length; i++) {
-    const n = allNodes[i];
-    if (n.isWater) continue;
-    if (n.id.includes('ladder')) continue;
-    const edges = navGraph.edges.get(n.id);
-    if (!edges || edges.length === 0) continue;
-    if (n.y > 7.0 && !navGraph.findLadderForBuilding(n, 16.0)) continue;
+  if (allNodes && allNodes.length > 0) {
+    for (let i = 0; i < allNodes.length; i++) {
+      const n = allNodes[i];
+      if (n.isWater) continue;
+      if (n.id.includes('ladder')) continue;
+      const edges = navGraph.edges.get(n.id);
+      if (!edges || edges.length === 0) continue;
+      if (n.y > 7.0 && !navGraph.findLadderForBuilding(n, 16.0)) continue;
+      if (excludedSpotKeys?.has(getPowerupSpotKey(n.x, n.y, n.z))) continue;
 
-    reachable.push(n);
-    if (Math.abs(n.x) <= maxInterior && Math.abs(n.z) <= maxInterior) {
-      interior.push(n);
+      reachable.push(n);
+      if (Math.abs(n.x) <= maxInterior && Math.abs(n.z) <= maxInterior) {
+        interior.push(n);
+      }
+    }
+  }
+
+  // Build unique indoor candidates (one per building that has at least one door)
+  const indoorCandidates: PowerupSpawnCandidate[] = [];
+  if (buildingDoors && buildingDoors.length > 0) {
+    const seenBuildings = new Set<string>();
+    for (let i = 0; i < buildingDoors.length; i++) {
+      const door = buildingDoors[i];
+      if (seenBuildings.has(door.buildingId)) continue;
+      seenBuildings.add(door.buildingId);
+      const indoorY = Math.max(0, door.worldY - 1.0);
+      if (excludedSpotKeys?.has(getPowerupSpotKey(door.insideX, indoorY, door.insideZ, door.buildingId))) {
+        continue;
+      }
+      indoorCandidates.push({
+        id: `indoor_${door.buildingId}`,
+        x: door.insideX,
+        y: indoorY,
+        z: door.insideZ,
+        buildingId: door.buildingId,
+      });
+    }
+    // Shuffle indoor candidates so different buildings are chosen each match
+    for (let i = indoorCandidates.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = indoorCandidates[i];
+      indoorCandidates[i] = indoorCandidates[j];
+      indoorCandidates[j] = tmp;
     }
   }
 
   const baseCandidates = interior.length >= count ? interior : reachable;
-  if (baseCandidates.length === 0) return [];
+  if (baseCandidates.length === 0 && indoorCandidates.length === 0) return [];
 
   const minAvoidSq = 6.0 * 6.0;
   const filtered = baseCandidates.filter((n) => {
@@ -233,12 +287,25 @@ export function generatePowerupSpawns(
   });
   const pool = filtered.length >= count ? filtered : baseCandidates;
 
-  const selected: NavNode[] = [];
+  const selected: PowerupSpawnCandidate[] = [];
   const minSepSq = Math.max(8.0, navGraph.worldSize * 0.2) ** 2;
 
-  selected.push(pool[Math.floor(Math.random() * pool.length)]);
+  // Reserve a portion of spawns inside random reachable buildings (at least 1 when available)
+  if (indoorCandidates.length > 0) {
+    const indoorTarget = Math.min(
+      indoorCandidates.length,
+      Math.max(1, Math.floor(count * 0.35)),
+    );
+    for (let i = 0; i < indoorTarget && selected.length < count; i++) {
+      selected.push(indoorCandidates[i]);
+    }
+  }
 
-  while (selected.length < count && selected.length < pool.length) {
+  if (selected.length === 0 && pool.length > 0) {
+    selected.push(pool[Math.floor(Math.random() * pool.length)]);
+  }
+
+  while (selected.length < count && pool.length > 0) {
     let bestStrict: NavNode | null = null;
     let bestStrictScore = -1;
     let bestFallback: NavNode | null = null;
@@ -298,5 +365,6 @@ export function generatePowerupSpawns(
     z: node.z,
     active: true,
     respawnTimer: 0,
+    ...(node.buildingId ? { buildingId: node.buildingId } : {}),
   }));
 }
