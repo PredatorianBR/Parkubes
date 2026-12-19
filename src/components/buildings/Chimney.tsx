@@ -1,4 +1,4 @@
-import React, { useRef, useMemo } from 'react';
+import React, { useRef, useMemo, useLayoutEffect } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { GridMaterial } from '../GridMaterial';
@@ -37,6 +37,17 @@ export const Chimney: React.FC<{
 
     // Intensity of smoke (0 to 1) for transition
     const intensity = useRef(smoke ? 1.0 : 0.0);
+
+    useLayoutEffect(() => {
+      if (!particlesRef.current) return;
+      dummy.position.set(0, -100, 0);
+      dummy.scale.set(0, 0, 0);
+      dummy.updateMatrix();
+      for (let i = 0; i < count; i++) {
+        particlesRef.current.setMatrixAt(i, dummy.matrix);
+      }
+      particlesRef.current.instanceMatrix.needsUpdate = true;
+    }, [dummy]);
 
     useFrame((state, delta) => {
       if (!particlesRef.current) return;

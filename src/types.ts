@@ -67,6 +67,25 @@ export interface PhysicsState {
   landedOnCushion?: boolean;
 }
 
+export type PowerupType = 'speed' | 'jump' | 'invisibility' | 'radar' | 'shield';
+export type PowerupDensity = 'low' | 'normal' | 'high';
+
+export interface PowerupPickup {
+  id: string;
+  type: PowerupType;
+  x: number;
+  y: number;
+  z: number;
+  active: boolean;
+  respawnTimer: number;
+}
+
+export interface ActivePowerupHudItem {
+  type: PowerupType;
+  remaining: number;
+  duration: number;
+}
+
 export interface GameSettings {
   worldSize: number;
   playerSpeed: number;
@@ -86,6 +105,10 @@ export interface GameSettings {
   riverFlow: number;
   cameraZoom: number;
   cameraFollow: boolean;
+  aiCount?: number;
+  powerupsEnabled?: boolean;
+  powerupDensity?: PowerupDensity;
+  enabledPowerups?: PowerupType[];
 }
 
 export interface VoxelObject {
@@ -211,6 +234,8 @@ export interface MatchPlayerStats {
   flagsCollected: number;
   quietTime: number;
   totalPlayTime: number;
+  powerupsCollected?: number;
+  aiCatches?: number;
 }
 
 export interface MatchState {
@@ -232,6 +257,7 @@ export interface GameState {
   settings: GameSettings;
   mapId: number; // Force map regeneration
   lastRoundResult?: string;
+  lastRoundPlayerWon?: boolean;
 }
 
 export interface VisualState {
@@ -262,4 +288,9 @@ export interface VisualState {
   isInWheat?: boolean;
   isEnteringChimney?: boolean;
   roundOutcome?: 'celebrate' | 'cry' | null;
+  activePowerups?: Partial<Record<PowerupType, number>>;
+  velY?: number;
+  isCushionBouncing?: boolean;
+  isCaught?: boolean;
+  ghostAlpha?: number;
 }

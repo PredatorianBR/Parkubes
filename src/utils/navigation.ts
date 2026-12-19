@@ -878,6 +878,7 @@ export class NavigationGraph {
               if (heightDiff > 3.0 && ladderZones.length > 0) {
                 for (let lz = 0; lz < ladderZones.length; lz++) {
                   const zone = ladderZones[lz];
+                  if (zone.isPole) continue;
                   if (Math.abs(other.y - zone.maxY) > 1.5) continue;
                   const ldx = other.x - zone.railX;
                   const ldz = other.z - zone.railZ;
@@ -1063,7 +1064,20 @@ export class NavigationGraph {
                 const midX = (other.x + roofNode.x) * 0.5;
                 const midZ = (other.z + roofNode.z) * 0.5;
                 const midY = (other.y + roofNode.y) * 0.5;
-                if (!isPositionBlocked(midX, midY, midZ, collisionGrid, 0.25)) {
+                const midGroundH = getTerrainHeight(
+                  midX,
+                  midZ,
+                  midY,
+                  collisionGrid,
+                  this.bGrid,
+                  this.wGrid,
+                  this.worldSize,
+                  CLIMB_THRESHOLD,
+                );
+                if (
+                  Math.abs(midGroundH - midY) <= 1.6 &&
+                  !isPositionBlocked(midX, midY, midZ, collisionGrid, 0.25)
+                ) {
                   this.edges
                     .get(other.id)
                     ?.push({ target: roofNode, type: 'walk', cost: distRoof });
@@ -1286,6 +1300,7 @@ export class NavigationGraph {
 
     for (let i = 0; i < this.ladderZones.length; i++) {
       const zone = this.ladderZones[i];
+      if (zone.isPole) continue;
       // Check height compatibility (the ladder reaches near the target height or covers its ascent)
       const heightMatch =
         Math.abs(pos.y - zone.maxY) <= 2.0 || (pos.y >= zone.minY && pos.y <= zone.maxY + 1.5);
@@ -2012,8 +2027,11 @@ export class NavigationGraph {
 
     if (lastKnownPos) {
       const top: ScoredCandidate[] = [];
+      const indexedEdges = this.indexedEdges;
       for (let i = 0; i < arr.length; i++) {
+        if (indexedEdges[i].length === 0) continue;
         const node = arr[i];
+        if (node.isWater) continue;
         const dx = node.x - lastKnownPos.x;
         const dz = node.z - lastKnownPos.z;
         const distSq = dx * dx + dz * dz;
@@ -2050,10 +2068,10 @@ export class NavigationGraph {
 
     let bestPatrolNode: NavNode | null = null;
     let highestPatrolScore = -Infinity;
-    const indexedEdges = this.indexedEdges;
+    const patrolIndexedEdges = this.indexedEdges;
 
     for (let i = 0; i < arr.length; i++) {
-      if (indexedEdges[i].length === 0) continue;
+      if (patrolIndexedEdges[i].length === 0) continue;
       const node = arr[i];
 
       const dx = node.x - currentPos.x;

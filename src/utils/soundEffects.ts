@@ -1,4 +1,5 @@
 import { getCarAlarmHonkSchedule } from './interactiveProps';
+import { PowerupType } from '../types';
 
 export type SurfaceKind = 'grass' | 'water' | 'asphalt' | 'concrete';
 
@@ -110,7 +111,7 @@ export function advanceMovementAudioTracker(
   }
 
   // Ladder rung cadence synchronized with vertical climb/slide speed
-  if (isClimbing && !isWallClimbing && Math.abs(velY) > 0.6) {
+  if ((isClimbing || isLadderSliding) && !isWallClimbing && Math.abs(velY) > 0.6) {
     tracker.ladderPhase += dt * Math.abs(velY) * (isLadderSliding ? 1.8 : 2.6);
     const slot = Math.floor(tracker.ladderPhase);
     if (slot > tracker.lastLadderSlot) {
@@ -269,10 +270,24 @@ class SoundEffectsEngine {
   private bindUnlockListeners(): void {
     if (this.unlockBound || typeof window === 'undefined') return;
     this.unlockBound = true;
+    const cleanup = () => {
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('touchstart', unlock);
+      window.removeEventListener('keydown', unlock);
+    };
     const unlock = () => {
       this.ensureContext();
       if (this.ctx && this.ctx.state === 'suspended') {
-        void this.ctx.resume().catch(() => {});
+        void this.ctx
+          .resume()
+          .then(() => {
+            if (this.ctx && this.ctx.state === 'running') {
+              cleanup();
+            }
+          })
+          .catch(() => {});
+      } else if (this.ctx && this.ctx.state === 'running') {
+        cleanup();
       }
     };
     window.addEventListener('pointerdown', unlock, { passive: true });
@@ -407,7 +422,7 @@ class SoundEffectsEngine {
     }
 
     const ctx = this.ensureContext();
-    if (!ctx) return;
+    if (!ctx || ctx.state !== 'running') return;
 
     const out = this.createDestination(ctx, 0, this.volumes.ui);
     const now = ctx.currentTime;
@@ -1803,8 +1818,157 @@ class SoundEffectsEngine {
       pGain.gain.exponentialRampToValueAtTime(0.001, now + delay + 0.09);
       pop.connect(hp);
       hp.connect(pGain);
-      pGain.connect(this.createDestination(ctx, idx === 0 ? -0.55 : 0.55));
+      pGain.connect(this.createDestination(ctx, idx === 0 ? -0.55 : 0.55, this.volumes.effects));
       pop.start(now + delay, Math.random() * 0.4, 0.11);
+    });
+  }
+
+  /**
+   * Plays a crisp synthesized pickup chime tailored to each powerup type.
+   */
+  public playPowerupCollect(
+    type: PowerupType,
+    opts?: { distance?: number; pan?: number; isOpponent?: boolean },
+  ): void {
+    const channelVol = opts?.isOpponent ? this.volumes.opponent : this.volumes.effects;
+    if (this.muted || channelVol < 0.01) return;
+    const ctx = this.ensureContext();
+    if (!ctx || ctx.state !== 'running') return;
+
+    const distance = opts?.distance ?? 0;
+    const maxDist = opts?.isOpponent ? 26 : 36;
+    if (distance >= maxDist) return;
+    const atten = opts?.isOpponent ? Math.pow(Math.max(0, 1 - distance / maxDist), 1.3) * 0.55 : 1;
+    const now = ctx.currentTime;
+    const dest = this.createDestination(ctx, opts?.pan ?? 0, channelVol * atten);
+
+    const patterns: Record<PowerupType, { notes: number[]; wave: OscillatorType; step: number }> = {
+      speed: { notes: [523.25, 659.25, 783.99, 1046.5], wave: 'sawtooth', step: 0.045 },
+      jump: { notes: [392.0, 523.25, 783.99, 1174.66], wave: 'triangle', step: 0.055 },
+      invisibility: { notes: [659.25, 783.99, 987.77, 1318.51], wave: 'sine', step: 0.065 },
+      radar: { notes: [880.0, 1174.66, 1567.98], wave: 'sine', step: 0.06 },
+      shield: { notes: [329.63, 493.88, 659.25, 987.77], wave: 'triangle', step: 0.05 },
+    };
+
+    const pat = patterns[type];
+    pat.notes.forEach((freq, idx) => {
+      const start = now + idx * pat.step;
+      const osc = ctx.createOscillator();
+      osc.type = pat.wave;
+      osc.frequency.setValueAtTime(freq, start);
+      if (type === 'speed') {
+        osc.frequency.exponentialRampToValueAtTime(freq * 1.15, start + 0.11);
+      } else if (type === 'jump') {
+        osc.frequency.exponentialRampToValueAtTime(freq * 1.25, start + 0.13);
+      }
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.001, start);
+      g.gain.linearRampToValueAtTime(pat.wave === 'sawtooth' ? 0.11 : 0.2, start + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.001, start + 0.24);
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = pat.wave === 'sawtooth' ? 1900 : 4200;
+      osc.connect(filter);
+      filter.connect(g);
+      g.connect(dest);
+      osc.start(start);
+      osc.stop(start + 0.26);
+    });
+  }
+
+  /**
+   * Plays a crystalline shield shatter + soft thump when a shield blocks a catch.
+   */
+  public playShieldBreak(opts?: { distance?: number; pan?: number }): void {
+    if (this.muted || this.volumes.effects < 0.01) return;
+    const ctx = this.ensureContext();
+    if (!ctx || ctx.state !== 'running') return;
+
+    const distance = opts?.distance ?? 0;
+    if (distance >= 32) return;
+    const atten = Math.pow(Math.max(0, 1 - distance / 32), 1.15);
+    const now = ctx.currentTime;
+    const dest = this.createDestination(ctx, opts?.pan ?? 0, this.volumes.effects * atten);
+
+    // Impact bass punch
+    const bass = ctx.createOscillator();
+    bass.type = 'sine';
+    bass.frequency.setValueAtTime(220, now);
+    bass.frequency.exponentialRampToValueAtTime(58, now + 0.22);
+    const bGain = ctx.createGain();
+    bGain.gain.setValueAtTime(0.001, now);
+    bGain.gain.linearRampToValueAtTime(0.32, now + 0.01);
+    bGain.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+    bass.connect(bGain);
+    bGain.connect(dest);
+    bass.start(now);
+    bass.stop(now + 0.28);
+
+    // Shimmering glass-like shatter pings
+    [1480, 1975, 2489, 1760].forEach((freq, idx) => {
+      const start = now + idx * 0.028;
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, start);
+      osc.frequency.exponentialRampToValueAtTime(freq * 0.65, start + 0.16);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.001, start);
+      g.gain.linearRampToValueAtTime(0.14, start + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.001, start + 0.18);
+      osc.connect(g);
+      g.connect(dest);
+      osc.start(start);
+      osc.stop(start + 0.2);
+    });
+  }
+
+  /**
+   * Soft radar sonar ping emitted while the Radar powerup is active.
+   */
+  public playSonarPulse(): void {
+    if (this.muted || this.volumes.effects < 0.01) return;
+    const ctx = this.ensureContext();
+    if (!ctx || ctx.state !== 'running') return;
+
+    const now = ctx.currentTime;
+    const dest = this.createDestination(ctx, 0, this.volumes.effects * 0.35);
+    const osc = ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(1046.5, now);
+    osc.frequency.exponentialRampToValueAtTime(1030, now + 0.45);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.22, now + 0.015);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.48);
+    osc.connect(g);
+    g.connect(dest);
+    osc.start(now);
+    osc.stop(now + 0.5);
+  }
+
+  /**
+   * Punchy tag chime when catching a non-final AI Hider in multi-AI mode.
+   */
+  public playPartialCatch(): void {
+    if (this.muted || this.volumes.effects < 0.01) return;
+    const ctx = this.ensureContext();
+    if (!ctx || ctx.state !== 'running') return;
+
+    const now = ctx.currentTime;
+    const dest = this.createDestination(ctx, 0, this.volumes.effects);
+    [523.25, 659.25, 1046.5].forEach((freq, idx) => {
+      const start = now + idx * 0.05;
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, start);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.001, start);
+      g.gain.linearRampToValueAtTime(0.24, start + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.001, start + 0.24);
+      osc.connect(g);
+      g.connect(dest);
+      osc.start(start);
+      osc.stop(start + 0.26);
     });
   }
 

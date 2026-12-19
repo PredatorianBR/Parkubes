@@ -10,6 +10,7 @@ import { MapSettingsPanel } from './MapSettingsPanel';
 import { FinalScoreboard } from './FinalScoreboard';
 import { TutorialModal } from './TutorialModal';
 import { soundEffects } from '../../utils/soundEffects';
+import { AI_PALETTE, MAX_AI_COUNT, MIN_AI_COUNT, clampAiCount } from '../../utils/aiSquad';
 import { useViewport } from '../../hooks/useViewport';
 import { useGameStore } from '../../store/gameStore';
 
@@ -168,7 +169,33 @@ export const MainMenu: React.FC<MainMenuProps> = React.memo(
         setShowSettingsModal(false);
         setShowTutorialModal(false);
       }
-    }, [gameState.status]);
+      if (
+        gameState.status !== GameStatus.IDLE &&
+        gameState.status !== GameStatus.ROUND_OVER &&
+        gameState.status !== GameStatus.GAME_OVER
+      ) {
+        setIsEditing(false);
+      }
+    }, [gameState.status, setIsEditing]);
+
+    useEffect(() => {
+      return () => {
+        setIsEditing(false);
+      };
+    }, [setIsEditing]);
+
+    useEffect(() => {
+      if (!showSettingsModal) return;
+      const onKeyDown = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') {
+          e.stopPropagation();
+          soundEffects.playUi('back');
+          setShowSettingsModal(false);
+        }
+      };
+      window.addEventListener('keydown', onKeyDown, true);
+      return () => window.removeEventListener('keydown', onKeyDown, true);
+    }, [showSettingsModal]);
 
     useLayoutEffect(() => {
       if (gameState.status !== GameStatus.IDLE || isFullReplayOpen) {
@@ -230,13 +257,18 @@ export const MainMenu: React.FC<MainMenuProps> = React.memo(
       return null;
     }
 
+    const aiCount = clampAiCount(gameState.settings.aiCount ?? 1);
+    const powerupsEnabled = gameState.settings.powerupsEnabled ?? true;
+    const aiLabel = aiCount > 1 ? `IAs (×${aiCount})` : 'IA';
+
     if (gameState.status === GameStatus.GAME_OVER) {
       return (
         <div onMouseEnter={() => setIsEditing(true)} onMouseLeave={() => setIsEditing(false)}>
           <FinalScoreboard
             mode={gameState.mode}
             match={gameState.match}
-            lastRoundResult={gameState.lastRoundResult}
+            aiCount={aiCount}
+            aiColors={AI_PALETTE.slice(0, aiCount)}
             playAgain={playAgain}
             resetToMenu={resetToMenu}
             onOpenFullReplay={onOpenFullReplay}
@@ -262,7 +294,11 @@ export const MainMenu: React.FC<MainMenuProps> = React.memo(
       gameState.mode === GameMode.HIDE_AND_SEEK && gameState.match.currentRound > BASE_MAX_ROUNDS;
 
     const didPlayerWinRound =
-      gameState.lastRoundResult === 'Você pegou!' || gameState.lastRoundResult === 'Você escapou!';
+      gameState.lastRoundPlayerWon ??
+      (gameState.lastRoundResult === 'Você pegou!' ||
+        gameState.lastRoundResult === 'Você escapou!' ||
+        gameState.lastRoundResult === 'Você pegou todos!' ||
+        gameState.lastRoundResult === 'Você escapou das IAs!');
 
     const heroCrest = (
       <div
@@ -350,6 +386,68 @@ export const MainMenu: React.FC<MainMenuProps> = React.memo(
             >
               Parkour livre pelo mapa
             </span>
+          </button>
+        </div>
+
+        {/* Compact Match Setup Row: AI Count (Hide & Seek) + Powerups Toggle */}
+        <div
+          className={`game-subpanel ${isCompactUi ? 'px-2 py-1.5' : 'px-2.5 py-2'} flex items-center justify-between gap-2`}
+        >
+          {gameState.mode === GameMode.HIDE_AND_SEEK ? (
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="pixel-font text-[10px] text-[#fb7185] tracking-wider shrink-0">
+                🤖 IAS
+              </span>
+              <div className="flex items-center gap-1">
+                {Array.from(
+                  { length: MAX_AI_COUNT - MIN_AI_COUNT + 1 },
+                  (_, idx) => MIN_AI_COUNT + idx,
+                ).map((n) => {
+                  const selected = aiCount === n;
+                  return (
+                    <button
+                      key={n}
+                      type="button"
+                      onClick={() => {
+                        soundEffects.playUi('select');
+                        updateSetting('aiCount', n);
+                      }}
+                      title={`${n} ${n === 1 ? 'IA adversária' : 'IAs adversárias'}`}
+                      aria-pressed={selected}
+                      className={`game-btn px-2 py-0.5 rounded-lg flex items-center gap-1 ${
+                        selected ? 'game-btn-gold' : 'game-btn-slate'
+                      }`}
+                    >
+                      <span className="pixel-font text-[11px] leading-none">{n}</span>
+                      <span
+                        className="w-1.5 h-1.5 rounded-full border border-[#0a1222]"
+                        style={{ backgroundColor: AI_PALETTE[Math.min(n - 1, AI_PALETTE.length - 1)] }}
+                      />
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : (
+            <span className="pixel-font text-[10px] text-[#56ccf2] tracking-wider truncate">
+              🏃 TREINO LIVRE
+            </span>
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              soundEffects.playUi('toggle');
+              updateSetting('powerupsEnabled', !powerupsEnabled);
+            }}
+            aria-pressed={powerupsEnabled}
+            title="Ativar ou desativar powerups no mapa"
+            className={`game-btn px-2.5 py-0.5 rounded-lg pixel-font text-[10px] flex items-center gap-1 shrink-0 ${
+              powerupsEnabled ? 'game-btn-green' : 'game-btn-slate'
+            }`}
+          >
+            <span>⚡</span>
+            <span>{powerupsEnabled ? 'POWERUPS ON' : 'POWERUPS OFF'}</span>
           </button>
         </div>
 
@@ -620,7 +718,7 @@ export const MainMenu: React.FC<MainMenuProps> = React.memo(
                       </div>
                       <span className="pixel-font text-base text-[#ffd84d]">×</span>
                       <div className="flex-1 flex flex-col items-center">
-                        <span className="pixel-font text-[11px] text-[#fb7185]">IA</span>
+                        <span className="pixel-font text-[11px] text-[#fb7185]">{aiLabel}</span>
                         <span className="pixel-font text-2xl text-white leading-none">
                           {gameState.match.scoreAI}
                         </span>
@@ -719,7 +817,9 @@ export const MainMenu: React.FC<MainMenuProps> = React.memo(
                     </div>
                     <span className="pixel-font text-lg text-[#ffd84d]">×</span>
                     <div className="flex-1 flex flex-col items-center">
-                      <span className="pixel-font text-[11px] sm:text-xs text-[#fb7185]">IA</span>
+                      <span className="pixel-font text-[11px] sm:text-xs text-[#fb7185]">
+                        {aiLabel}
+                      </span>
                       <span className="pixel-font text-2xl sm:text-3xl text-white leading-none">
                         {gameState.match.scoreAI}
                       </span>

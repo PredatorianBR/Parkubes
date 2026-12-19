@@ -1,7 +1,8 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useLayoutEffect, useMemo, useRef, useEffect } from 'react';
 import * as THREE from 'three';
 import { VoxelObject } from '../../types';
 import { FLOOR_HEIGHT } from '../../utils/physics';
+import { sharedWindowTimeUniform } from '../../utils/geometryBatch';
 import { GridMaterial } from '../GridMaterial';
 
 export const VoxelRuins: React.FC<{ ruins: VoxelObject[]; showGrid?: boolean }> = React.memo(
@@ -9,18 +10,22 @@ export const VoxelRuins: React.FC<{ ruins: VoxelObject[]; showGrid?: boolean }> 
     const meshRef = useRef<THREE.InstancedMesh>(null!);
     const meshTopsRef = useRef<THREE.InstancedMesh>(null!);
 
-    useEffect(() => {
+    useLayoutEffect(() => {
       if (!meshRef.current || !meshTopsRef.current || ruins.length === 0) return;
 
       const dummy = new THREE.Object3D();
+      const color = new THREE.Color();
       let topIdx = 0;
       for (let i = 0; i < ruins.length; i++) {
         const obj = ruins[i];
         const [sx, sy, sz] = obj.scale;
+        color.set(obj.color || '#4b5563');
+
         dummy.position.set(obj.position[0], obj.position[1], obj.position[2]);
         dummy.scale.set(sx, sy, sz);
         dummy.updateMatrix();
         meshRef.current.setMatrixAt(i, dummy.matrix);
+        meshRef.current.setColorAt(i, color);
 
         dummy.scale.set(sx * 0.4, sy * 0.4, sz * 0.4);
         dummy.position.set(
@@ -29,7 +34,8 @@ export const VoxelRuins: React.FC<{ ruins: VoxelObject[]; showGrid?: boolean }> 
           obj.position[2] + sz * 0.25,
         );
         dummy.updateMatrix();
-        meshTopsRef.current.setMatrixAt(topIdx++, dummy.matrix);
+        meshTopsRef.current.setMatrixAt(topIdx, dummy.matrix);
+        meshTopsRef.current.setColorAt(topIdx++, color);
 
         dummy.scale.set(sx * 0.3, sy * 0.3, sz * 0.3);
         dummy.position.set(
@@ -38,11 +44,14 @@ export const VoxelRuins: React.FC<{ ruins: VoxelObject[]; showGrid?: boolean }> 
           obj.position[2] - sz * 0.2,
         );
         dummy.updateMatrix();
-        meshTopsRef.current.setMatrixAt(topIdx++, dummy.matrix);
+        meshTopsRef.current.setMatrixAt(topIdx, dummy.matrix);
+        meshTopsRef.current.setColorAt(topIdx++, color);
       }
 
       meshRef.current.instanceMatrix.needsUpdate = true;
       meshTopsRef.current.instanceMatrix.needsUpdate = true;
+      if (meshRef.current.instanceColor) meshRef.current.instanceColor.needsUpdate = true;
+      if (meshTopsRef.current.instanceColor) meshTopsRef.current.instanceColor.needsUpdate = true;
     }, [ruins]);
 
     if (ruins.length === 0) return null;
@@ -58,7 +67,7 @@ export const VoxelRuins: React.FC<{ ruins: VoxelObject[]; showGrid?: boolean }> 
         >
           <boxGeometry args={[1, 1, 1]} />
           <GridMaterial
-            color={ruins[0]?.color || '#4b5563'}
+            color="#ffffff"
             showGrid={showGrid}
             floorHeight={FLOOR_HEIGHT}
             transparent={false}
@@ -73,11 +82,7 @@ export const VoxelRuins: React.FC<{ ruins: VoxelObject[]; showGrid?: boolean }> 
           frustumCulled={false}
         >
           <boxGeometry args={[1, 1, 1]} />
-          <meshStandardMaterial
-            color={ruins[0]?.color || '#4b5563'}
-            transparent={false}
-            opacity={1.0}
-          />
+          <meshStandardMaterial color="#ffffff" transparent={false} opacity={1.0} />
         </instancedMesh>
       </group>
     );
@@ -92,7 +97,28 @@ export const VoxelBushes: React.FC<{ bushes: VoxelObject[] }> = React.memo(({ bu
   const crownRef = useRef<THREE.InstancedMesh>(null!);
   const accentRef = useRef<THREE.InstancedMesh>(null!);
 
-  useEffect(() => {
+  const bushMat = useMemo(() => {
+    const mat = new THREE.MeshStandardMaterial({ transparent: false, opacity: 1.0 });
+    mat.customProgramCacheKey = () => 'parkubes-bush-sway-v1';
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uWindTime = sharedWindowTimeUniform;
+      shader.vertexShader = `uniform float uWindTime;\n${shader.vertexShader}`;
+      shader.vertexShader = shader.vertexShader.replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vec3 bInstPos = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
+        float bH = max(0.0, transformed.y + 0.5);
+        float bPhase = bInstPos.x * 0.37 + bInstPos.z * 0.43;
+        transformed.x += sin(uWindTime * 1.9 + bPhase) * 0.045 * bH;
+        transformed.z += cos(uWindTime * 1.5 + bPhase * 0.8) * 0.03 * bH;`,
+      );
+    };
+    return mat;
+  }, []);
+
+  useEffect(() => () => bushMat.dispose(), [bushMat]);
+
+  useLayoutEffect(() => {
     if (!baseRef.current || !crownRef.current || !accentRef.current || bushes.length === 0) return;
 
     const dummy = new THREE.Object3D();
@@ -215,9 +241,9 @@ export const VoxelBushes: React.FC<{ bushes: VoxelObject[] }> = React.memo(({ bu
         castShadow
         receiveShadow
         frustumCulled={false}
+        material={bushMat}
       >
         <boxGeometry args={[1, 1, 1]} />
-        <meshStandardMaterial transparent={false} opacity={1.0} />
       </instancedMesh>
       <instancedMesh
         ref={accentRef}
@@ -237,15 +263,17 @@ export const VoxelFences: React.FC<{ fences: VoxelObject[] }> = React.memo(({ fe
   const postRef = useRef<THREE.InstancedMesh>(null!);
   const railsRef = useRef<THREE.InstancedMesh>(null!);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!postRef.current || !railsRef.current || fences.length === 0) return;
 
     const dummy = new THREE.Object3D();
+    const color = new THREE.Color();
     let postIdx = 0;
     let railIdx = 0;
 
     for (let i = 0; i < fences.length; i++) {
       const f = fences[i];
+      color.set(f.color || '#d4a373');
       const isPost = f.isPost;
       const railLength = isPost ? 0.25 : 0.5;
       const nPosZ = isPost ? -0.375 : -0.25;
@@ -265,37 +293,45 @@ export const VoxelFences: React.FC<{ fences: VoxelObject[] }> = React.memo(({ fe
         dummy.scale.set(0.15, 0.15, railLength);
         dummy.position.set(f.position[0], f.position[1] + 1.0, f.position[2] + nPosZ);
         dummy.updateMatrix();
-        railsRef.current.setMatrixAt(railIdx++, dummy.matrix);
+        railsRef.current.setMatrixAt(railIdx, dummy.matrix);
+        railsRef.current.setColorAt(railIdx++, color);
         dummy.position.set(f.position[0], f.position[1] + 0.5, f.position[2] + nPosZ);
         dummy.updateMatrix();
-        railsRef.current.setMatrixAt(railIdx++, dummy.matrix);
+        railsRef.current.setMatrixAt(railIdx, dummy.matrix);
+        railsRef.current.setColorAt(railIdx++, color);
       }
       if (neighbors?.s) {
         dummy.scale.set(0.15, 0.15, railLength);
         dummy.position.set(f.position[0], f.position[1] + 1.0, f.position[2] + sPosZ);
         dummy.updateMatrix();
-        railsRef.current.setMatrixAt(railIdx++, dummy.matrix);
+        railsRef.current.setMatrixAt(railIdx, dummy.matrix);
+        railsRef.current.setColorAt(railIdx++, color);
         dummy.position.set(f.position[0], f.position[1] + 0.5, f.position[2] + sPosZ);
         dummy.updateMatrix();
-        railsRef.current.setMatrixAt(railIdx++, dummy.matrix);
+        railsRef.current.setMatrixAt(railIdx, dummy.matrix);
+        railsRef.current.setColorAt(railIdx++, color);
       }
       if (neighbors?.e) {
         dummy.scale.set(railLength, 0.15, 0.15);
         dummy.position.set(f.position[0] + ePosX, f.position[1] + 1.0, f.position[2]);
         dummy.updateMatrix();
-        railsRef.current.setMatrixAt(railIdx++, dummy.matrix);
+        railsRef.current.setMatrixAt(railIdx, dummy.matrix);
+        railsRef.current.setColorAt(railIdx++, color);
         dummy.position.set(f.position[0] + ePosX, f.position[1] + 0.5, f.position[2]);
         dummy.updateMatrix();
-        railsRef.current.setMatrixAt(railIdx++, dummy.matrix);
+        railsRef.current.setMatrixAt(railIdx, dummy.matrix);
+        railsRef.current.setColorAt(railIdx++, color);
       }
       if (neighbors?.w) {
         dummy.scale.set(railLength, 0.15, 0.15);
         dummy.position.set(f.position[0] + wPosX, f.position[1] + 1.0, f.position[2]);
         dummy.updateMatrix();
-        railsRef.current.setMatrixAt(railIdx++, dummy.matrix);
+        railsRef.current.setMatrixAt(railIdx, dummy.matrix);
+        railsRef.current.setColorAt(railIdx++, color);
         dummy.position.set(f.position[0] + wPosX, f.position[1] + 0.5, f.position[2]);
         dummy.updateMatrix();
-        railsRef.current.setMatrixAt(railIdx++, dummy.matrix);
+        railsRef.current.setMatrixAt(railIdx, dummy.matrix);
+        railsRef.current.setColorAt(railIdx++, color);
       }
     }
 
@@ -303,12 +339,12 @@ export const VoxelFences: React.FC<{ fences: VoxelObject[] }> = React.memo(({ fe
     railsRef.current.count = railIdx;
     postRef.current.instanceMatrix.needsUpdate = true;
     railsRef.current.instanceMatrix.needsUpdate = true;
+    if (railsRef.current.instanceColor) railsRef.current.instanceColor.needsUpdate = true;
   }, [fences]);
 
   if (fences.length === 0) return null;
 
   const postColor = '#a16207';
-  const railColor = fences[0]?.color || '#d4a373';
 
   return (
     <group>
@@ -330,7 +366,7 @@ export const VoxelFences: React.FC<{ fences: VoxelObject[] }> = React.memo(({ fe
         frustumCulled={false}
       >
         <boxGeometry args={[1, 1, 1]} />
-        <meshStandardMaterial color={railColor} />
+        <meshStandardMaterial color="#ffffff" />
       </instancedMesh>
     </group>
   );
@@ -339,6 +375,31 @@ export const VoxelFences: React.FC<{ fences: VoxelObject[] }> = React.memo(({ fe
 export const VoxelFoliage: React.FC<{ objects: VoxelObject[] }> = React.memo(({ objects }) => {
   const grassRef = useRef<THREE.InstancedMesh>(null!);
   const flowersRef = useRef<THREE.InstancedMesh>(null!);
+
+  const grassMat = useMemo(() => {
+    const mat = new THREE.MeshStandardMaterial({
+      color: '#3f6212',
+      transparent: false,
+      opacity: 1.0,
+    });
+    mat.customProgramCacheKey = () => 'parkubes-grass-sway-v1';
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uWindTime = sharedWindowTimeUniform;
+      shader.vertexShader = `uniform float uWindTime;\n${shader.vertexShader}`;
+      shader.vertexShader = shader.vertexShader.replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vec3 gInstPos = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
+        float gTip = max(0.0, transformed.y + 0.5);
+        float gPhase = gInstPos.x * 0.65 + gInstPos.z * 0.55;
+        transformed.x += sin(uWindTime * 2.4 + gPhase) * 0.09 * gTip;
+        transformed.z += cos(uWindTime * 2.0 + gPhase * 0.9) * 0.06 * gTip;`,
+      );
+    };
+    return mat;
+  }, []);
+
+  useEffect(() => () => grassMat.dispose(), [grassMat]);
 
   const { maxGrass, maxFlowers } = useMemo(() => {
     let g = 0;
@@ -354,7 +415,7 @@ export const VoxelFoliage: React.FC<{ objects: VoxelObject[] }> = React.memo(({ 
     return { maxGrass: Math.max(1, g), maxFlowers: Math.max(1, fl) };
   }, [objects]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!grassRef.current || !flowersRef.current || objects.length === 0) return;
 
     const dummy = new THREE.Object3D();
@@ -431,9 +492,9 @@ export const VoxelFoliage: React.FC<{ objects: VoxelObject[] }> = React.memo(({ 
         castShadow
         receiveShadow
         frustumCulled={false}
+        material={grassMat}
       >
         <boxGeometry args={[1, 1, 1]} />
-        <meshStandardMaterial color="#3f6212" transparent={false} opacity={1.0} />
       </instancedMesh>
       <instancedMesh
         ref={flowersRef}

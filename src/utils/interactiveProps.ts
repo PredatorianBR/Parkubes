@@ -300,7 +300,17 @@ export function computeHidePropExitPos(
   if (inLen > 0.2) {
     candidates.push([inputDirX / inLen, inputDirZ / inLen]);
   }
-  candidates.push([0, 1], [1, 0], [0, -1], [-1, 0]);
+  const diag = 0.70710678;
+  candidates.push(
+    [0, 1],
+    [1, 0],
+    [0, -1],
+    [-1, 0],
+    [diag, diag],
+    [-diag, diag],
+    [diag, -diag],
+    [-diag, -diag],
+  );
 
   for (let i = 0; i < candidates.length; i++) {
     const [dx, dz] = candidates[i];

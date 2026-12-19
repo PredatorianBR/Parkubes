@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { FullReplayController } from '../../types';
 import { soundEffects } from '../../utils/soundEffects';
 import { useViewport } from '../../hooks/useViewport';
@@ -19,11 +19,25 @@ export const ReplayPlayerBar: React.FC<ReplayPlayerBarProps> = ({ ctrlRef, onClo
   const [playing, setPlaying] = useState(true);
   const [speed, setSpeed] = useState(1);
   const [hidden, setHidden] = useState(false);
+  const isScrubbingRef = useRef(false);
+
+  const handleTogglePlay = useCallback(() => {
+    soundEffects.playUi('click');
+    const c = ctrlRef.current;
+    if (!c.playing && c.duration > 0 && c.time >= c.duration - 0.05) {
+      c.seekTo = 0;
+      c.time = 0;
+    }
+    c.playing = !c.playing;
+    setPlaying(c.playing);
+  }, [ctrlRef]);
 
   useEffect(() => {
     const sync = () => {
       const c = ctrlRef.current;
-      setTime(c.time);
+      if (!isScrubbingRef.current) {
+        setTime(c.time);
+      }
       setDuration(c.duration);
       setPlaying(c.playing);
       setSpeed(c.speed);
@@ -33,16 +47,22 @@ export const ReplayPlayerBar: React.FC<ReplayPlayerBarProps> = ({ ctrlRef, onClo
     return () => clearInterval(id);
   }, [ctrlRef]);
 
-  const handleTogglePlay = () => {
-    soundEffects.playUi('click');
-    const c = ctrlRef.current;
-    if (!c.playing && c.duration > 0 && c.time >= c.duration - 0.05) {
-      c.seekTo = 0;
-      c.time = 0;
-    }
-    c.playing = !c.playing;
-    setPlaying(c.playing);
-  };
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        soundEffects.playUi('back');
+        onClose();
+      } else if (e.key === ' ' || e.code === 'Space') {
+        const target = e.target as HTMLElement | null;
+        if (target && (target.tagName === 'INPUT' || target.tagName === 'BUTTON')) return;
+        e.preventDefault();
+        handleTogglePlay();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [onClose, handleTogglePlay]);
 
   const handleSkip = (delta: number) => {
     soundEffects.playUi('click');
@@ -130,6 +150,18 @@ export const ReplayPlayerBar: React.FC<ReplayPlayerBarProps> = ({ ctrlRef, onClo
           max={Math.max(0.1, duration)}
           step={0.05}
           value={Math.min(time, Math.max(0.1, duration))}
+          onPointerDown={() => {
+            isScrubbingRef.current = true;
+          }}
+          onPointerUp={() => {
+            isScrubbingRef.current = false;
+          }}
+          onPointerCancel={() => {
+            isScrubbingRef.current = false;
+          }}
+          onBlur={() => {
+            isScrubbingRef.current = false;
+          }}
           onChange={handleScrub}
           className="game-slider flex-1"
           style={

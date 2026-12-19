@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { GameStatus, GameMode, MatchState } from '../../types';
+import { ActivePowerupHudItem, GameStatus, GameMode, MatchState } from '../../types';
 import { BASE_MAX_ROUNDS } from '../../utils/matchResult';
+import { POWERUP_META } from '../../utils/powerups';
+import { AI_PALETTE, clampAiCount } from '../../utils/aiSquad';
 import { soundEffects, SoundVolumes } from '../../utils/soundEffects';
 import { useViewport } from '../../hooks/useViewport';
 import { DEFAULT_CAMERA_ZOOM, MIN_CAMERA_ZOOM, MAX_PAUSE_CAMERA_ZOOM } from '../../store/gameStore';
@@ -13,6 +15,11 @@ interface HUDProps {
   prepPhase?: 'intro' | 'countdown';
   flagsCollected?: number;
   flagsRequired?: number;
+  activePowerups?: ActivePowerupHudItem[];
+  powerupToast?: string | null;
+  aiCatchProgress?: { caught: number; total: number } | null;
+  dangerPulse?: number;
+  aiCount?: number;
   topRightReservedPx?: number;
   showMission: boolean;
   freezeTimer?: boolean;
@@ -32,6 +39,11 @@ export const HUD: React.FC<HUDProps> = React.memo(
     prepPhase = 'countdown',
     flagsCollected = 0,
     flagsRequired = 3,
+    activePowerups = [],
+    powerupToast = null,
+    aiCatchProgress = null,
+    dangerPulse = 0,
+    aiCount = 1,
     topRightReservedPx = 136,
     showMission,
     freezeTimer,
@@ -47,8 +59,12 @@ export const HUD: React.FC<HUDProps> = React.memo(
     const isShortPause = viewport.height < 640 && !isCompactLandscape;
     const canCenterFlags = viewport.width >= 680;
     const showDesktopHints =
-      !viewport.isCoarsePointer && viewport.width >= 768 && viewport.height >= 460;
+      !viewport.isCoarsePointer &&
+      viewport.width >= 768 &&
+      viewport.height >= 460 &&
+      (status === GameStatus.PLAYING || status === GameStatus.PREP);
 
+    const safeAiCount = clampAiCount(aiCount);
     const isPrepIntro = prepPhase === 'intro';
     const isOvertimeRound = mode === GameMode.HIDE_AND_SEEK && match.currentRound > BASE_MAX_ROUNDS;
     const isPlayerSeeker = mode === GameMode.HIDE_AND_SEEK && match.currentRound % 2 === 0;
@@ -266,7 +282,7 @@ export const HUD: React.FC<HUDProps> = React.memo(
                   max="100"
                   step="5"
                   value={pct}
-                  onChange={(e) => handleVolumeChange(item.key, parseInt(e.target.value))}
+                  onChange={(e) => handleVolumeChange(item.key, parseInt(e.target.value, 10))}
                   className="game-slider"
                   style={
                     {
@@ -328,6 +344,18 @@ export const HUD: React.FC<HUDProps> = React.memo(
         {/* HUD ARCADIZADO DURANTE A PARTIDA (PLAYING) */}
         {status === GameStatus.PLAYING && (
           <>
+            {/* Red edge danger vignette when Seeker IA is close */}
+            {dangerPulse > 0.05 && (
+              <div
+                aria-hidden="true"
+                className="fixed inset-0 pointer-events-none z-10 game-danger-pulse transition-opacity duration-150"
+                style={{
+                  opacity: Math.min(0.85, dangerPulse),
+                  boxShadow: 'inset 0 0 85px 18px rgba(225, 29, 72, 0.58)',
+                }}
+              />
+            )}
+
             <div
               className="absolute flex items-center gap-1.5 sm:gap-2 pointer-events-none z-20"
               style={{
@@ -383,6 +411,41 @@ export const HUD: React.FC<HUDProps> = React.memo(
                     )}
                   </div>
                 )}
+
+                {/* Multi-AI Squad Pips (when Player is Seeker against >1 AI) */}
+                {mode === GameMode.HIDE_AND_SEEK &&
+                  aiCatchProgress &&
+                  aiCatchProgress.total > 1 && (
+                    <div
+                      data-no-tap-jump="true"
+                      aria-label={`IAs capturadas: ${aiCatchProgress.caught} de ${aiCatchProgress.total}`}
+                      className={`game-hud-pill ${
+                        isCompact ? 'px-2 py-1 gap-1' : 'px-2.5 py-1 gap-1.5'
+                      } flex items-center shrink-0`}
+                    >
+                      {Array.from({ length: aiCatchProgress.total }, (_, idx) => {
+                        const isCaught = idx < aiCatchProgress.caught;
+                        const dotColor = AI_PALETTE[idx] ?? '#ef4444';
+                        return (
+                          <span
+                            key={idx}
+                            className={`${
+                              isCompact ? 'w-3 h-3 text-[8px]' : 'w-3.5 h-3.5 text-[9px]'
+                            } rounded-sm border border-[#0a1222] inline-flex items-center justify-center font-bold transition-all duration-200 ${
+                              isCaught ? 'opacity-35 grayscale scale-90' : 'shadow-sm'
+                            }`}
+                            style={{ backgroundColor: dotColor }}
+                            title={isCaught ? 'Capturada' : 'Em fuga'}
+                          >
+                            {isCaught ? '✓' : ''}
+                          </span>
+                        );
+                      })}
+                      <span className="pixel-font text-[10px] text-white leading-none ml-0.5">
+                        {aiCatchProgress.caught}/{aiCatchProgress.total}
+                      </span>
+                    </div>
+                  )}
               </div>
 
               {/* TOP FLAG TRACKER (ONLY FLAG ICONS, ZERO OVERLAP WITH TIMER) */}
@@ -436,8 +499,58 @@ export const HUD: React.FC<HUDProps> = React.memo(
               )}
             </div>
 
-            {/* FLAG WARNINGS & PICKUP TOASTS BELOW TOP HUD */}
-            {mode === GameMode.HIDE_AND_SEEK && (isLastFlagUrgent || flagToast) && (
+            {/* ACTIVE POWERUPS STRIP (TOP-LEFT BELOW TIMER/PAUSE) */}
+            {activePowerups.length > 0 && (
+              <div
+                className="fixed z-20 flex flex-col gap-1 pointer-events-none select-none"
+                style={{
+                  top: `calc(var(--safe-top, 0px) + ${isCompact ? 42 : 56}px)`,
+                  left: `calc(var(--safe-left, 0px) + ${isCompact ? 8 : 14}px)`,
+                }}
+              >
+                {activePowerups.map((item) => {
+                  const meta = POWERUP_META[item.type];
+                  const pct =
+                    item.duration > 0
+                      ? Math.max(0, Math.min(100, (item.remaining / item.duration) * 100))
+                      : 100;
+                  return (
+                    <div
+                      key={item.type}
+                      className={`game-hud-pill game-powerup-glow flex items-center gap-1.5 ${
+                        isCompact ? 'px-2 py-0.5' : 'px-2.5 py-1'
+                      }`}
+                      style={{ borderColor: meta.color }}
+                    >
+                      <span className="text-xs leading-none">{meta.emoji}</span>
+                      <div className="flex flex-col gap-0.5 min-w-[54px]">
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span
+                            className="pixel-font text-[9px] leading-none"
+                            style={{ color: meta.color }}
+                          >
+                            {meta.label}
+                          </span>
+                          <span className="game-ui text-[9px] font-bold text-white leading-none">
+                            {Math.ceil(item.remaining)}s
+                          </span>
+                        </div>
+                        <div className="w-full h-1 rounded-full bg-[#0a1222] overflow-hidden">
+                          <div
+                            className="h-full transition-all duration-100"
+                            style={{ width: `${pct}%`, backgroundColor: meta.color }}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* FLAG WARNINGS & PICKUP / POWERUP TOASTS BELOW TOP HUD */}
+            {((mode === GameMode.HIDE_AND_SEEK && (isLastFlagUrgent || flagToast)) ||
+              powerupToast) && (
               <div
                 className="absolute left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1 pointer-events-none select-none"
                 style={{
@@ -445,7 +558,7 @@ export const HUD: React.FC<HUDProps> = React.memo(
                   maxWidth: 'calc(100% - 24px)',
                 }}
               >
-                {isLastFlagUrgent && (
+                {mode === GameMode.HIDE_AND_SEEK && isLastFlagUrgent && (
                   <div
                     className={`game-ribbon px-3 py-0.5 pixel-font text-[10px] sm:text-xs tracking-wider truncate max-w-full animate-pulse ${
                       isPlayerSeeker ? 'bg-[#e11d48] text-white' : 'bg-[#ffd84d] text-[#1f1404]'
@@ -455,7 +568,7 @@ export const HUD: React.FC<HUDProps> = React.memo(
                   </div>
                 )}
 
-                {flagToast && (
+                {mode === GameMode.HIDE_AND_SEEK && flagToast && (
                   <div
                     key={flagToast.id}
                     className={`game-ribbon game-pop-in px-3.5 py-1 pixel-font text-[10px] sm:text-xs truncate max-w-full ${
@@ -473,6 +586,15 @@ export const HUD: React.FC<HUDProps> = React.memo(
                       : flagToast.remaining === 1
                         ? `🚩 BANDEIRA PEGA! (${flagToast.collected}/${flagsRequired}) FALTA SÓ 1!`
                         : `🚩 BANDEIRA PEGA! (${flagToast.collected}/${flagsRequired})`}
+                  </div>
+                )}
+
+                {powerupToast && (
+                  <div
+                    key={powerupToast}
+                    className="game-ribbon game-pop-in px-3.5 py-1 pixel-font text-[10px] sm:text-xs truncate max-w-full bg-[#ffd84d] text-[#1f1404]"
+                  >
+                    {powerupToast}
                   </div>
                 )}
               </div>
@@ -619,8 +741,12 @@ export const HUD: React.FC<HUDProps> = React.memo(
                     } text-[#fffdf5] game-ui font-semibold`}
                   >
                     {match.currentRound % 2 === 0
-                      ? `🚫 Impeça o fugitivo de pegar ${flagsRequired} bandeiras!`
-                      : `🚩 Pegue ${flagsRequired} bandeiras ou fuja até o fim do tempo!`}
+                      ? safeAiCount > 1
+                        ? `🚫 Pegue todas as ${safeAiCount} IAs antes que peguem ${flagsRequired} bandeiras!`
+                        : `🚫 Impeça o fugitivo de pegar ${flagsRequired} bandeiras!`
+                      : safeAiCount > 1
+                        ? `🚩 Pegue ${flagsRequired} bandeiras ou fuja das ${safeAiCount} IAs!`
+                        : `🚩 Pegue ${flagsRequired} bandeiras ou fuja até o fim do tempo!`}
                   </div>
                 </>
               ) : (
@@ -650,7 +776,7 @@ export const HUD: React.FC<HUDProps> = React.memo(
                   >
                     <span
                       key={timer}
-                      className={`game-pop-in px-2 py-0.5 rounded-lg bg-[#0a1222] border border-white/10 text-[#ffd84d] pixel-font ${
+                      className={`game-countdown-slam px-2 py-0.5 rounded-lg bg-[#0a1222] border border-white/10 text-[#ffd84d] pixel-font ${
                         isCompact ? 'text-base' : 'text-lg sm:text-xl'
                       } leading-none shrink-0`}
                     >
@@ -666,8 +792,12 @@ export const HUD: React.FC<HUDProps> = React.memo(
                       </span>
                       <span className="game-ui text-[10px] sm:text-xs font-semibold text-[#dbe7fa] truncate">
                         {match.currentRound % 2 === 0
-                          ? `Impeça ${flagsRequired} bandeiras`
-                          : `🚩 Pegue ${flagsRequired} bandeiras ou fuja até o fim do tempo`}
+                          ? safeAiCount > 1
+                            ? `Pegue as ${safeAiCount} IAs`
+                            : `Impeça ${flagsRequired} bandeiras`
+                          : safeAiCount > 1
+                            ? `🚩 ${flagsRequired} bandeiras ou fuja (${safeAiCount} IAs)`
+                            : `🚩 Pegue ${flagsRequired} bandeiras ou fuja até o fim do tempo`}
                       </span>
                     </div>
                   </div>
@@ -681,10 +811,7 @@ export const HUD: React.FC<HUDProps> = React.memo(
         {(status === GameStatus.PREP || status === GameStatus.PLAYING) &&
           showMission &&
           mode !== GameMode.HIDE_AND_SEEK && (
-            <div
-              className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none z-45 animate-out fade-out duration-1000 fill-mode-forwards px-4 text-center"
-              style={{ animationDelay: '2.5s' }}
-            >
+            <div className="fixed top-1/2 left-1/2 -translate-y-1/2 w-[90vw] max-w-md flex flex-col items-center justify-center pointer-events-none z-[45] game-mission-fade px-4 text-center">
               <div className="game-ribbon mb-2.5 sm:mb-4 bg-[#0284c7] text-white pixel-font text-xs sm:text-base px-4 py-1">
                 MODO LIVRE
               </div>

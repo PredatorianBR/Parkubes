@@ -159,6 +159,7 @@ export interface BuildingProps {
   variant?: number;
   isLit?: boolean;
   litBuildingIdRef?: React.MutableRefObject<string | null>;
+  litBuildingIdsRef?: React.MutableRefObject<Set<string>>;
   isCooking?: boolean;
   showWireframe?: boolean;
   showGrid?: boolean;
@@ -187,6 +188,7 @@ export const Building: React.FC<BuildingProps> = React.memo(
     ladders = [],
     isLit = false,
     litBuildingIdRef,
+    litBuildingIdsRef,
     isCooking = false,
     showWireframe = true,
     showGrid = false,
@@ -607,6 +609,8 @@ export const Building: React.FC<BuildingProps> = React.memo(
       awnings,
       storefronts,
       chimney,
+      roofColor,
+      type,
     ]);
 
     const currentOpacity = useRef(1.0);
@@ -664,12 +668,14 @@ export const Building: React.FC<BuildingProps> = React.memo(
         unoccludeHoldRef.current = Math.max(0, unoccludeHoldRef.current - dt);
       }
       const isOccluded = !isPlayerOnTop && (rawOccluded || unoccludeHoldRef.current > 0);
-      const currentlyLit = litBuildingIdRef ? litBuildingIdRef.current === id : isLit;
+      const currentlyLit =
+        (litBuildingIdsRef?.current.has(id) ?? false) ||
+        (litBuildingIdRef ? litBuildingIdRef.current === id : isLit);
       let isClimbingThisLadder = false;
       const activeLP = activeLadderPosRef?.current;
       if (activeLP && ladders.length > 0) {
-        const bx = position[0];
-        const bz = position[2];
+        const bx = posArr[0];
+        const bz = posArr[2];
         for (let li = 0; li < ladders.length; li++) {
           const lx = bx + ladders[li].pos[0];
           const lz = bz + ladders[li].pos[2];

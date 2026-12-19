@@ -1,7 +1,14 @@
 import React from 'react';
-import { GameStatus, GameState, GameSettings, GameMode } from '../../types';
+import {
+  ActivePowerupHudItem,
+  GameStatus,
+  GameState,
+  GameSettings,
+  GameMode,
+} from '../../types';
 import { MapPreset } from '../../utils/mapPresets';
 import { useViewport } from '../../hooks/useViewport';
+import { clampAiCount } from '../../utils/aiSquad';
 import { MainMenu } from './MainMenu';
 import { HUD } from './HUD';
 
@@ -11,6 +18,10 @@ export interface GameInterfaceProps {
   prepPhase?: 'intro' | 'countdown';
   flagsCollected?: number;
   flagsRequired?: number;
+  activePowerups?: ActivePowerupHudItem[];
+  powerupToast?: string | null;
+  aiCatchProgress?: { caught: number; total: number } | null;
+  dangerPulse?: number;
   topRightReservedPx?: number;
   godMode?: boolean;
   freezeTimer?: boolean;
@@ -30,7 +41,6 @@ export interface GameInterfaceProps {
   showMission: boolean;
   setIsEditing: (val: boolean) => void;
   setGameMode: (mode: GameMode) => void;
-  handleRoundEnd?: (playerWon: boolean) => void;
   onOpenFullReplay?: (roundNumber?: number) => void;
   isFullReplayOpen?: boolean;
 }
@@ -42,6 +52,10 @@ export const GameInterface: React.FC<GameInterfaceProps> = React.memo(
     prepPhase,
     flagsCollected,
     flagsRequired,
+    activePowerups,
+    powerupToast,
+    aiCatchProgress,
+    dangerPulse,
     topRightReservedPx,
     godMode,
     freezeTimer,
@@ -65,6 +79,7 @@ export const GameInterface: React.FC<GameInterfaceProps> = React.memo(
   }) => {
     const viewport = useViewport();
     const isCompact = viewport.isCompactHeight || viewport.isNarrow;
+    const aiCount = clampAiCount(gameState.settings.aiCount ?? 1);
 
     return (
       <>
@@ -72,8 +87,8 @@ export const GameInterface: React.FC<GameInterfaceProps> = React.memo(
           <div
             className="absolute pointer-events-none z-20"
             style={{
-              top: `calc(var(--safe-top, 0px) + ${isCompact ? 40 : 52}px)`,
-              right: `calc(var(--safe-right, 0px) + 10px)`,
+              top: `calc(var(--safe-top, 0px) + ${isCompact ? 42 : 52}px)`,
+              right: `calc(var(--safe-right, 0px) + ${Math.max(10, Math.min(200, (topRightReservedPx ?? 0) > 160 ? 12 : 10))}px)`,
             }}
           >
             <div className="game-ribbon bg-[#e11d48] text-white text-[10px] sm:text-xs pixel-font px-2.5 py-0.5 animate-pulse">
@@ -90,6 +105,11 @@ export const GameInterface: React.FC<GameInterfaceProps> = React.memo(
           prepPhase={prepPhase}
           flagsCollected={flagsCollected}
           flagsRequired={flagsRequired}
+          activePowerups={activePowerups}
+          powerupToast={powerupToast}
+          aiCatchProgress={aiCatchProgress}
+          dangerPulse={dangerPulse}
+          aiCount={aiCount}
           topRightReservedPx={topRightReservedPx}
           showMission={showMission}
           freezeTimer={freezeTimer}

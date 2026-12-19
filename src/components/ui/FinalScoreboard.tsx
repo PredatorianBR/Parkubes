@@ -1,9 +1,10 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { GameMode, MatchState } from '../../types';
 import { BASE_MAX_ROUNDS, MatchWinner, determineMatchWinner } from '../../utils/matchResult';
 import { computeMatchMedals, createEmptyMatchPlayerStats } from '../../utils/medals';
+import { AI_PALETTE, clampAiCount } from '../../utils/aiSquad';
 import { soundEffects } from '../../utils/soundEffects';
 import { readWindowViewport } from '../../utils/viewport';
 import { useViewport } from '../../hooks/useViewport';
@@ -11,7 +12,8 @@ import { useViewport } from '../../hooks/useViewport';
 interface FinalScoreboardProps {
   mode: GameMode;
   match: MatchState;
-  lastRoundResult?: string;
+  aiCount?: number;
+  aiColors?: string[];
   playAgain: () => void;
   resetToMenu: () => void;
   onOpenFullReplay?: (roundNumber?: number) => void;
@@ -35,16 +37,18 @@ const AI_COLOR = '#ef4444';
  * Responsive perspective camera framing the celebrating voxel character(s)
  * big and centered across portrait mobile, compact landscape split, and widescreen desktop.
  */
-const ResponsiveVictoryCamera: React.FC<{ isTie: boolean }> = ({ isTie }) => {
+const ResponsiveVictoryCamera: React.FC<{ characterCount: number }> = ({ characterCount }) => {
   const { camera, size } = useThree();
 
   useFrame((state) => {
     const aspect = size.width / Math.max(1, size.height);
     const t = state.clock.elapsedTime;
 
-    // Fit character height (0 -> ~6.3 with jump & crown) and width cleanly in any viewport
-    const baseDist = isTie ? 11.4 : 9.2;
-    const portraitBoost = aspect < 0.85 ? (0.85 - aspect) * (isTie ? 9.5 : 5.2) : 0;
+    const isWideGroup = characterCount >= 3;
+    const isPair = characterCount === 2;
+    const baseDist = isWideGroup ? 10.6 + (characterCount - 2) * 1.45 : isPair ? 11.4 : 9.2;
+    const portraitBoost =
+      aspect < 0.85 ? (0.85 - aspect) * (isWideGroup ? 11.5 : isPair ? 9.5 : 5.2) : 0;
     const wideAdjust =
       aspect > 1.65 ? Math.min(2.4, (aspect - 1.65) * 1.2) : aspect > 1.4 ? -0.45 : 0;
     const targetZ = baseDist + portraitBoost + wideAdjust;
@@ -363,10 +367,13 @@ const CelebratingVoxelCharacter: React.FC<{
 /**
  * Festive voxel podium with glowing accent ring beneath the celebrating character(s).
  */
-const CelebrationPedestal: React.FC<{ winner: MatchWinner }> = ({ winner }) => {
+const CelebrationPedestal: React.FC<{ winner: MatchWinner; squadCount: number }> = ({
+  winner,
+  squadCount,
+}) => {
   const glowRingRef = useRef<THREE.Mesh>(null!);
-  const isTie = winner === 'tie';
-  const radius = isTie ? 3.5 : 2.35;
+  const radius =
+    squadCount >= 4 ? 4.35 : squadCount === 3 ? 3.85 : squadCount === 2 ? 3.5 : 2.35;
   const accentColor = winner === 'player' ? '#38bdf8' : winner === 'ai' ? '#fb7185' : '#fbbf24';
 
   useFrame((state) => {
@@ -458,7 +465,7 @@ const Confetti3D: React.FC = () => {
     return { px, py, pz, vx, vy, vz, rx, ry, rz, vrx, vry, vrz, flutterPhase, scale };
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const mesh = meshRef.current;
     if (!mesh) return;
     const c = new THREE.Color();
@@ -740,11 +747,18 @@ const ForegroundConfettiCanvas: React.FC = () => {
 };
 
 export const FinalScoreboard: React.FC<FinalScoreboardProps> = React.memo(
-  ({ mode, match, playAgain, resetToMenu, onOpenFullReplay }) => {
+  ({ mode, match, aiCount = 1, aiColors, playAgain, resetToMenu, onOpenFullReplay }) => {
     const viewport = useViewport();
     const isCompactLandscape = viewport.isCompactLandscape;
     const isShortPortrait = !isCompactLandscape && viewport.height < 640;
     const isCompactUi = isCompactLandscape || isShortPortrait || viewport.isNarrow;
+
+    const safeAiCount = clampAiCount(aiCount);
+    const resolvedAiColors = useMemo(() => {
+      const src = aiColors && aiColors.length > 0 ? aiColors : AI_PALETTE;
+      return Array.from({ length: safeAiCount }, (_, i) => src[i] ?? AI_PALETTE[i] ?? AI_COLOR);
+    }, [aiColors, safeAiCount]);
+    const aiLabel = safeAiCount > 1 ? `IAs (×${safeAiCount})` : 'IA';
 
     const winner = determineMatchWinner(match.scorePlayer, match.scoreAI, mode);
     const isHideAndSeek = mode === GameMode.HIDE_AND_SEEK;
@@ -754,6 +768,30 @@ export const FinalScoreboard: React.FC<FinalScoreboardProps> = React.memo(
       [match.playerStats, winner, mode],
     );
 
+    const podiumCharacters = useMemo(() => {
+      if (winner === 'player') {
+        return [{ color: PLAYER_COLOR, x: 0, phase: 0, facing: 0, showCrown: true }];
+      }
+      if (winner === 'ai') {
+        if (safeAiCount === 1) {
+          return [{ color: resolvedAiColors[0] ?? AI_COLOR, x: 0, phase: 0, facing: 0, showCrown: true }];
+        }
+        const spacing = safeAiCount >= 4 ? 1.9 : safeAiCount === 3 ? 2.15 : 2.6;
+        const startX = -((safeAiCount - 1) * spacing) / 2;
+        return resolvedAiColors.map((color, idx) => ({
+          color,
+          x: startX + idx * spacing,
+          phase: idx * 0.28,
+          facing: -(startX + idx * spacing) * 0.08,
+          showCrown: idx === Math.floor((safeAiCount - 1) / 2) || safeAiCount === 2,
+        }));
+      }
+      return [
+        { color: PLAYER_COLOR, x: -1.65, phase: 0, facing: 0.22, showCrown: true },
+        { color: resolvedAiColors[0] ?? AI_COLOR, x: 1.65, phase: 0.48, facing: -0.22, showCrown: true },
+      ];
+    }, [winner, safeAiCount, resolvedAiColors]);
+
     const medalsStrip = (
       <div
         className={`${
@@ -762,12 +800,13 @@ export const FinalScoreboard: React.FC<FinalScoreboardProps> = React.memo(
       >
         <div className="pixel-font text-[10px] text-[#ffd84d]/90 tracking-wider">🏅 MEDALHAS</div>
         <div className="flex flex-wrap items-center justify-center gap-1.5">
-          {medals.map((medal) =>
+          {medals.map((medal, idx) =>
             isCompactUi ? (
               <div
                 key={medal.id}
                 title={medal.subtitle}
-                className={`bg-gradient-to-br ${medal.accent} border rounded-lg px-2 py-0.5 flex items-center gap-1 shadow-sm`}
+                style={{ animationDelay: `${idx * 90}ms` }}
+                className={`game-stagger-in bg-gradient-to-br ${medal.accent} border rounded-lg px-2 py-0.5 flex items-center gap-1 shadow-sm`}
               >
                 <span className="text-xs leading-none">{medal.emoji}</span>
                 <span className="pixel-font text-[10px] leading-tight">{medal.title}</span>
@@ -775,7 +814,8 @@ export const FinalScoreboard: React.FC<FinalScoreboardProps> = React.memo(
             ) : (
               <div
                 key={medal.id}
-                className={`bg-gradient-to-br ${medal.accent} border rounded-lg px-2.5 py-1 flex items-center gap-1.5 shadow-sm text-left`}
+                style={{ animationDelay: `${idx * 90}ms` }}
+                className={`game-stagger-in bg-gradient-to-br ${medal.accent} border rounded-lg px-2.5 py-1 flex items-center gap-1.5 shadow-sm text-left`}
               >
                 <span className="text-base leading-none">{medal.emoji}</span>
                 <div className="flex flex-col leading-tight">
@@ -808,9 +848,9 @@ export const FinalScoreboard: React.FC<FinalScoreboardProps> = React.memo(
       }
       if (winner === 'ai') {
         return {
-          badge: '🤖 VITÓRIA DA IA',
+          badge: safeAiCount > 1 ? '🤖 VITÓRIA DAS IAS' : '🤖 VITÓRIA DA IA',
           badgeClass: 'bg-red-500/25 border-red-400/60 text-red-200',
-          title: 'A IA VENCEU!',
+          title: safeAiCount > 1 ? 'AS IAS VENCERAM!' : 'A IA VENCEU!',
           titleClass: 'text-red-400',
           bgStyle:
             'radial-gradient(circle at 50% 48%, rgba(239, 68, 68, 0.34) 0%, rgba(24, 10, 16, 0.92) 55%, rgba(9, 4, 8, 0.97) 100%)',
@@ -828,7 +868,7 @@ export const FinalScoreboard: React.FC<FinalScoreboardProps> = React.memo(
         haloColor: 'rgba(251, 191, 36, 0.24)',
         rimLight: '#fbbf24',
       };
-    }, [winner, isHideAndSeek]);
+    }, [winner, isHideAndSeek, safeAiCount]);
 
     const scoreboardPanel = isHideAndSeek ? (
       <div
@@ -865,10 +905,18 @@ export const FinalScoreboard: React.FC<FinalScoreboardProps> = React.memo(
               isCompactUi ? 'py-1 px-1.5' : 'py-1.5 px-2'
             } transition-all ${winner === 'ai' ? 'border-[#ffd84d] bg-[#e11d48]/35' : ''}`}
           >
-            <div className="flex items-center gap-1.5 mb-0.5">
+            <div className="flex items-center gap-1 mb-0.5">
               {winner === 'ai' && <span className="text-xs">👑</span>}
-              <span className="pixel-font text-xs sm:text-sm text-[#fb7185]">IA</span>
-              <span className="w-2.5 h-2.5 rounded-sm bg-[#ef4444] border border-[#0a1222] inline-block" />
+              <span className="pixel-font text-xs sm:text-sm text-[#fb7185]">{aiLabel}</span>
+              <span className="flex items-center gap-0.5">
+                {resolvedAiColors.map((c, idx) => (
+                  <span
+                    key={idx}
+                    className="w-2.5 h-2.5 rounded-sm border border-[#0a1222] inline-block"
+                    style={{ backgroundColor: c }}
+                  />
+                ))}
+              </span>
             </div>
             <span
               className={`pixel-font ${
@@ -957,7 +1005,7 @@ export const FinalScoreboard: React.FC<FinalScoreboardProps> = React.memo(
         gl={{ alpha: true, antialias: true, powerPreference: 'high-performance' }}
         style={{ width: '100%', height: '100%', pointerEvents: 'none' }}
       >
-        <ResponsiveVictoryCamera isTie={winner === 'tie'} />
+        <ResponsiveVictoryCamera characterCount={podiumCharacters.length} />
 
         {/* Festive Studio Lighting */}
         <ambientLight intensity={0.78} />
@@ -967,29 +1015,19 @@ export const FinalScoreboard: React.FC<FinalScoreboardProps> = React.memo(
         <pointLight position={[0, 1.8, 3.8]} intensity={0.75} color="#fde047" />
 
         {/* Pedestal */}
-        <CelebrationPedestal winner={winner} />
+        <CelebrationPedestal winner={winner} squadCount={podiumCharacters.length} />
 
         {/* Big Celebrating Character(s) */}
-        {winner === 'player' && <CelebratingVoxelCharacter color={PLAYER_COLOR} showCrown />}
-        {winner === 'ai' && <CelebratingVoxelCharacter color={AI_COLOR} showCrown />}
-        {winner === 'tie' && (
-          <>
-            <CelebratingVoxelCharacter
-              color={PLAYER_COLOR}
-              positionX={-1.65}
-              phaseOffset={0}
-              facingAngle={0.22}
-              showCrown
-            />
-            <CelebratingVoxelCharacter
-              color={AI_COLOR}
-              positionX={1.65}
-              phaseOffset={0.48}
-              facingAngle={-0.22}
-              showCrown
-            />
-          </>
-        )}
+        {podiumCharacters.map((char, idx) => (
+          <CelebratingVoxelCharacter
+            key={idx}
+            color={char.color}
+            positionX={char.x}
+            phaseOffset={char.phase}
+            facingAngle={char.facing}
+            showCrown={char.showCrown}
+          />
+        ))}
 
         {/* 3D Tumbling Voxel Confetti */}
         <Confetti3D />

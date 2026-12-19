@@ -1,4 +1,4 @@
-import React, { useRef, useEffect, useMemo } from 'react';
+import React, { useRef, useEffect, useLayoutEffect, useMemo } from 'react';
 import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
 import { GRID_SCALE, GROUND_DEPTH, WATER_SURFACE_Y } from '../../utils/physics';
@@ -189,21 +189,47 @@ export const VoxelWater: React.FC<{
     };
   }, [surfaceGeom, bedGeom, wallGeom]);
 
-  const waterMaterial = useMemo(
-    () =>
-      new THREE.MeshStandardMaterial({
-        color: '#60a5fa',
-        transparent: true,
-        opacity: 0.88,
-        roughness: 0.05,
-        metalness: 0.4,
-        emissive: '#1e3a8a',
-        emissiveIntensity: 0.3,
-        side: THREE.DoubleSide,
-        depthWrite: true,
-      }),
+  const waterUniforms = useMemo(
+    () => ({
+      uTime: { value: 0 },
+      uFlowDir: { value: new THREE.Vector2(0, 1) },
+    }),
     [],
   );
+
+  const waterMaterial = useMemo(() => {
+    const mat = new THREE.MeshStandardMaterial({
+      color: '#60a5fa',
+      transparent: true,
+      opacity: 0.88,
+      roughness: 0.05,
+      metalness: 0.4,
+      emissive: '#1e3a8a',
+      emissiveIntensity: 0.3,
+      side: THREE.DoubleSide,
+      depthWrite: true,
+    });
+    mat.customProgramCacheKey = () => 'parkubes-water-shimmer-v1';
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uWaterTime = waterUniforms.uTime;
+      shader.uniforms.uFlowDir = waterUniforms.uFlowDir;
+      shader.vertexShader = `varying vec3 vWaterWorldPos;\n${shader.vertexShader}`.replace(
+        '#include <worldpos_vertex>',
+        `#include <worldpos_vertex>
+        vWaterWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`,
+      );
+      shader.fragmentShader = `uniform float uWaterTime;\nuniform vec2 uFlowDir;\nvarying vec3 vWaterWorldPos;\n${shader.fragmentShader}`.replace(
+        '#include <fog_fragment>',
+        `#include <fog_fragment>
+        vec2 wUv = vWaterWorldPos.xz - uFlowDir * uWaterTime * 1.4;
+        float r1 = sin(wUv.x * 1.7 + wUv.y * 1.1 + uWaterTime * 1.2);
+        float r2 = sin(wUv.x * 0.9 - wUv.y * 2.1 - uWaterTime * 1.6);
+        float shimmer = smoothstep(0.65, 1.0, (r1 + r2) * 0.5);
+        gl_FragColor.rgb += vec3(0.18, 0.28, 0.42) * shimmer * 0.45;`,
+      );
+    };
+    return mat;
+  }, [waterUniforms]);
 
   useEffect(() => {
     return () => {
@@ -229,7 +255,7 @@ export const VoxelWater: React.FC<{
   }, [riverOrientation]);
 
   // Initialize foam particles and tile refs (skip allocations completely when there is no water)
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!waterGrid) {
       waterTilesRef.current = [];
       edgeTilesRef.current = [];
@@ -494,6 +520,8 @@ export const VoxelWater: React.FC<{
       foamRef.current.setMatrixAt(i, dummy.matrix);
     }
 
+    waterUniforms.uTime.value = elapsed;
+    waterUniforms.uFlowDir.value.copy(flowVector);
     foamRef.current.instanceMatrix.needsUpdate = true;
   });
 

@@ -93,70 +93,86 @@ export const CollectibleFlags: React.FC<{
       };
     }, []);
 
+    const flagsKey = useMemo(() => flags.map((f) => f.id).join('|'), [flags]);
+
     const flagMaterials = useMemo(
       () =>
-        flags.map(() => ({
-          poleMat: new THREE.MeshStandardMaterial({
-            color: '#e2e8f0',
-            metalness: 0.6,
-            roughness: 0.25,
-            transparent: true,
-            opacity: 1.0,
-            depthWrite: true,
-          }),
-          bannerMat: new THREE.MeshStandardMaterial({
-            color: '#06b6d4',
-            emissive: '#22d3ee',
-            emissiveIntensity: 0.9,
-            roughness: 0.3,
-            transparent: true,
-            opacity: 1.0,
-            depthWrite: true,
-          }),
-          finialMat: new THREE.MeshStandardMaterial({
-            color: '#facc15',
-            emissive: '#f59e0b',
-            emissiveIntensity: 1.0,
-            metalness: 0.4,
-            roughness: 0.2,
-            transparent: true,
-            opacity: 1.0,
-            depthWrite: true,
-          }),
-          ringMat: new THREE.MeshBasicMaterial({
-            color: '#22d3ee',
-            transparent: true,
-            opacity: 0.65,
-            side: THREE.DoubleSide,
-            depthWrite: false,
-          }),
-          beamMat: new THREE.MeshBasicMaterial({
-            color: '#22d3ee',
-            transparent: true,
-            opacity: 0.14,
-            side: THREE.DoubleSide,
-            depthWrite: false,
-          }),
-        })),
-      [flags],
+        flagsKey
+          .split('|')
+          .filter(Boolean)
+          .map(() => ({
+            poleMat: new THREE.MeshStandardMaterial({
+              color: '#e2e8f0',
+              metalness: 0.6,
+              roughness: 0.25,
+              transparent: true,
+              opacity: 1.0,
+              depthWrite: true,
+            }),
+            bannerMat: new THREE.MeshStandardMaterial({
+              color: '#06b6d4',
+              emissive: '#22d3ee',
+              emissiveIntensity: 0.9,
+              roughness: 0.3,
+              transparent: true,
+              opacity: 1.0,
+              depthWrite: true,
+            }),
+            finialMat: new THREE.MeshStandardMaterial({
+              color: '#facc15',
+              emissive: '#f59e0b',
+              emissiveIntensity: 1.0,
+              metalness: 0.4,
+              roughness: 0.2,
+              transparent: true,
+              opacity: 1.0,
+              depthWrite: true,
+            }),
+            ringMat: new THREE.MeshBasicMaterial({
+              color: '#22d3ee',
+              transparent: true,
+              opacity: 0.65,
+              side: THREE.DoubleSide,
+              depthWrite: false,
+            }),
+            beamMat: new THREE.MeshBasicMaterial({
+              color: '#22d3ee',
+              transparent: true,
+              opacity: 0.14,
+              side: THREE.DoubleSide,
+              depthWrite: false,
+            }),
+          })),
+      [flagsKey],
     );
 
-    // Reset animation progress & fade state when a fresh set of flags is generated
+    // Reset animation progress & fade state only when the flag set identity changes
     useEffect(() => {
       const map = collectProgressRef.current;
-      const activeIds = new Set(flags.map((f) => f.id));
+      const activeIds = new Set(flagsKey.split('|').filter(Boolean));
       for (const id of map.keys()) {
         if (!activeIds.has(id)) {
           map.delete(id);
         }
       }
+      fadeValuesRef.current = flagsKey
+        .split('|')
+        .filter(Boolean)
+        .map(() => 1.0);
+      unoccludeHoldRef.current = flagsKey
+        .split('|')
+        .filter(Boolean)
+        .map(() => 0);
+    }, [flagsKey]);
+
+    // Clear animation progress for uncollected flags without recreating materials
+    useEffect(() => {
+      const map = collectProgressRef.current;
       for (let i = 0; i < flags.length; i++) {
-        if (!flags[i].collected) {
+        if (!flags[i].collected && map.has(flags[i].id)) {
           map.delete(flags[i].id);
         }
       }
-      fadeValuesRef.current = flags.map(() => 1.0);
-      unoccludeHoldRef.current = flags.map(() => 0);
     }, [flags]);
 
     useEffect(() => {

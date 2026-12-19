@@ -227,13 +227,15 @@ export const VoxelCars = React.memo(function VoxelCars({
     const alarms = activeCarAlarmsRef?.current;
     const head = headLightRef.current;
     const tail = tailLightRef.current;
+    const body = bodyRef.current;
+    const cabin = cabinRef.current;
+    const glass = glassRef.current;
     if (!head || !tail) return;
 
-    const now = performance.now();
     let anyActive = false;
     if (alarms && alarms.size > 0) {
-      for (const expiresAt of alarms.values()) {
-        if (expiresAt > now) {
+      for (const remaining of alarms.values()) {
+        if (remaining > 0) {
           anyActive = true;
           break;
         }
@@ -245,27 +247,44 @@ export const VoxelCars = React.memo(function VoxelCars({
 
     for (let i = 0; i < count; i++) {
       const c = carMeta[i];
-      const expiresAt = alarms?.get(c.id) ?? 0;
-      const isAlarming = expiresAt > now;
+      const remaining = alarms?.get(c.id) ?? 0;
+      const isAlarming = remaining > 0;
 
       if (isAlarming) {
-        const elapsedSec = Math.max(0, CAR_ALARM_DURATION - (expiresAt - now) / 1000);
+        const elapsedSec = Math.max(0, CAR_ALARM_DURATION - remaining);
         const honkOn = isCarAlarmHonkActive(elapsedSec);
+        const bounceY = honkOn ? Math.sin(elapsedSec * 38.0) * 0.045 : 0;
+        const rollZ = honkOn ? Math.sin(elapsedSec * 29.0) * 0.025 : 0;
 
         for (let s = 0; s < 2; s++) {
           head.setColorAt(i * 2 + s, tempColor.set(honkOn ? '#ffffff' : '#a16207'));
           tail.setColorAt(i * 2 + s, tempColor.set(honkOn ? '#facc15' : '#7f1d1d'));
+        }
+        if (body && cabin && glass) {
+          setPartMatrix(body, i, c.px, c.py + bounceY, c.pz, c.rotY, 0, -0.34, 0, 5.42, 1.18, 2.74, 0, 0, rollZ);
+          setPartMatrix(cabin, i, c.px, c.py + bounceY, c.pz, c.rotY, -0.26, 0.84, 0, 2.92, 1.18, 2.4, 0, 0, rollZ);
+          setPartMatrix(glass, i * 2, c.px, c.py + bounceY, c.pz, c.rotY, -0.26, 0.78, 0, 3.02, 0.78, 2.18, 0, 0, rollZ);
+          setPartMatrix(glass, i * 2 + 1, c.px, c.py + bounceY, c.pz, c.rotY, -0.26, 0.78, 0, 2.18, 0.78, 2.46, 0, 0, rollZ);
         }
       } else {
         for (let s = 0; s < 2; s++) {
           head.setColorAt(i * 2 + s, tempColor.set('#fef08a'));
           tail.setColorAt(i * 2 + s, tempColor.set('#dc2626'));
         }
+        if (body && cabin && glass) {
+          setPartMatrix(body, i, c.px, c.py, c.pz, c.rotY, 0, -0.34, 0, 5.42, 1.18, 2.74);
+          setPartMatrix(cabin, i, c.px, c.py, c.pz, c.rotY, -0.26, 0.84, 0, 2.92, 1.18, 2.4);
+          setPartMatrix(glass, i * 2, c.px, c.py, c.pz, c.rotY, -0.26, 0.78, 0, 3.02, 0.78, 2.18);
+          setPartMatrix(glass, i * 2 + 1, c.px, c.py, c.pz, c.rotY, -0.26, 0.78, 0, 2.18, 0.78, 2.46);
+        }
       }
     }
 
     if (head.instanceColor) head.instanceColor.needsUpdate = true;
     if (tail.instanceColor) tail.instanceColor.needsUpdate = true;
+    if (body) body.instanceMatrix.needsUpdate = true;
+    if (cabin) cabin.instanceMatrix.needsUpdate = true;
+    if (glass) glass.instanceMatrix.needsUpdate = true;
   });
 
   if (count === 0) return null;
@@ -1160,15 +1179,16 @@ export const VoxelStreetlamps = React.memo(function VoxelStreetlamps({
     pool.instanceMatrix.needsUpdate = true;
   }, [count, streetlamps]);
 
-  useFrame(({ camera }) => {
+  useFrame(({ camera, clock }) => {
     if (count === 0) return;
+    const t = clock.elapsedTime;
     camera.getWorldDirection(lampCamDir);
     let focusX = camera.position.x;
     let focusZ = camera.position.z;
     if (lampCamDir.y < -1e-4) {
-      const t = -camera.position.y / lampCamDir.y;
-      focusX += lampCamDir.x * t;
-      focusZ += lampCamDir.z * t;
+      const rayT = -camera.position.y / lampCamDir.y;
+      focusX += lampCamDir.x * rayT;
+      focusZ += lampCamDir.z * rayT;
     }
 
     const activeCount = selectNearestStreetlampIndices(
@@ -1184,13 +1204,18 @@ export const VoxelStreetlamps = React.memo(function VoxelStreetlamps({
       const light = lightRefs.current[s];
       if (!light) continue;
       if (s < activeCount) {
-        const l = streetlamps[lampNearestIndices[s]];
+        const lampIdx = lampNearestIndices[s];
+        const l = streetlamps[lampIdx];
         light.position.set(
           l.position[0],
           l.position[1] + STREETLAMP_LIGHT_HEIGHT_OFFSET,
           l.position[2],
         );
-        light.intensity = STREETLAMP_LIGHT_INTENSITY;
+        const shimmer =
+          0.95 +
+          0.035 * Math.sin(t * 2.4 + lampIdx * 1.9) +
+          0.015 * Math.sin(t * 7.3 + lampIdx * 3.1);
+        light.intensity = STREETLAMP_LIGHT_INTENSITY * shimmer;
       } else {
         light.intensity = 0;
       }

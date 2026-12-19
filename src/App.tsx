@@ -10,6 +10,7 @@ import { GameInterface, GameInterfaceProps } from './components/ui/GameInterface
 import { OnScreenControls } from './components/ui/OnScreenControls';
 import { ReplayPlayerBar } from './components/ui/ReplayPlayerBar';
 import {
+  ActivePowerupHudItem,
   GameStatus,
   GameState,
   GameSettings,
@@ -33,6 +34,9 @@ import {
 import { clampDevToolsWidth, computeTopRightReservedWidth } from './utils/viewport';
 import { useViewport } from './hooks/useViewport';
 import { BASE_MAX_ROUNDS, advanceToNextRound, resolveRoundOutcome } from './utils/matchResult';
+import { ALL_POWERUP_TYPES } from './utils/powerups';
+import { clampAiCount, computeRoundDurationSeconds } from './utils/aiSquad';
+import { createEmptyMatchPlayerStats } from './utils/medals';
 
 const getRandomSettings = generateBalancedRandomMapConfig;
 
@@ -56,6 +60,7 @@ const MatchTimerLayer: React.FC<{
   status: GameStatus;
   mode: GameMode;
   currentRound: number;
+  aiCount?: number;
   roundSessionId: number;
   freezeTimer: boolean;
   godMode: boolean;
@@ -64,7 +69,7 @@ const MatchTimerLayer: React.FC<{
   handlePrepComplete: () => void;
   gameInterfaceProps: Omit<
     GameInterfaceProps,
-    'matchTimer' | 'godMode' | 'freezeTimer' | 'handleRoundEnd' | 'prepPhase'
+    'matchTimer' | 'godMode' | 'freezeTimer' | 'prepPhase'
   >;
   children: React.ReactNode;
 }> = React.memo(
@@ -72,6 +77,7 @@ const MatchTimerLayer: React.FC<{
     status,
     mode,
     currentRound,
+    aiCount = 1,
     roundSessionId,
     freezeTimer,
     godMode,
@@ -146,8 +152,9 @@ const MatchTimerLayer: React.FC<{
       const interval = setInterval(() => {
         if (status === GameStatus.PREP) {
           if (matchTimerRef.current <= 1) {
-            matchTimerRef.current = 30;
-            setMatchTimer(30);
+            const roundDuration = computeRoundDurationSeconds(mode, currentRound, aiCount);
+            matchTimerRef.current = roundDuration;
+            setMatchTimer(roundDuration);
             soundEffects.playCountdownTick({ isGo: true });
             handlePrepCompleteRef.current();
           } else {
@@ -177,7 +184,7 @@ const MatchTimerLayer: React.FC<{
       }, 1000);
 
       return () => clearInterval(interval);
-    }, [status, mode, currentRound, freezeTimer, prepPhase]);
+    }, [status, mode, currentRound, aiCount, freezeTimer, prepPhase]);
 
     const matchContextValue = useMemo(() => ({ timer: matchTimer }), [matchTimer]);
 
@@ -190,7 +197,6 @@ const MatchTimerLayer: React.FC<{
           prepPhase={status === GameStatus.PREP ? prepPhase : 'countdown'}
           godMode={godMode}
           freezeTimer={freezeTimer}
-          handleRoundEnd={handleRoundEnd}
         />
       </>
     );
@@ -205,14 +211,19 @@ const GameLayout: React.FC<{
   isEditing: boolean;
   mapId: number;
   roundSessionId: number;
-  handleRoundEnd: (playerWon: boolean) => void;
+  handleRoundEnd: (playerWon: boolean, playerStats?: MatchPlayerStats) => void;
   handlePrepComplete: () => void;
   onFlagsChange: (collected: number, required: number) => void;
   restartRound: () => void;
   nextRound: () => void;
+  matchStatsRef: React.MutableRefObject<MatchPlayerStats>;
+  onActivePowerupsChange: (items: ActivePowerupHudItem[]) => void;
+  onPowerupToast: (message: string | null) => void;
+  onAiCatchProgress: (progress: { caught: number; total: number } | null) => void;
+  onDangerPulseChange: (pulse: number) => void;
   gameInterfaceProps: Omit<
     GameInterfaceProps,
-    'matchTimer' | 'godMode' | 'freezeTimer' | 'handleRoundEnd' | 'prepPhase'
+    'matchTimer' | 'godMode' | 'freezeTimer' | 'prepPhase'
   >;
 }> = React.memo(
   ({
@@ -228,6 +239,11 @@ const GameLayout: React.FC<{
     onFlagsChange,
     restartRound,
     nextRound,
+    matchStatsRef,
+    onActivePowerupsChange,
+    onPowerupToast,
+    onAiCatchProgress,
+    onDangerPulseChange,
     gameInterfaceProps,
   }) => {
     const setDevSettings = useGameStore((state) => state.setDevSettings);
@@ -981,6 +997,7 @@ const GameLayout: React.FC<{
           status={status}
           mode={mode}
           currentRound={match.currentRound}
+          aiCount={clampAiCount(settings.aiCount ?? 1)}
           roundSessionId={roundSessionId}
           freezeTimer={freezeTimer || catchBanner.phase !== 'none'}
           godMode={godMode}
@@ -1036,6 +1053,11 @@ const GameLayout: React.FC<{
               onFlagsChange={onFlagsChange}
               onReplayActiveChange={setCatchBanner}
               fullReplayCtrlRef={fullReplayCtrlRef}
+              externalMatchStatsRef={matchStatsRef}
+              onActivePowerupsChange={onActivePowerupsChange}
+              onPowerupToast={onPowerupToast}
+              onAiCatchProgress={onAiCatchProgress}
+              onDangerPulseChange={onDangerPulseChange}
               godMode={godMode}
               freeCamera={freeCamera}
               showGrid={showGrid}
@@ -1099,26 +1121,97 @@ const App: React.FC = () => {
         ratios: { ...DEFAULT_MAP_PRESET.ratios },
         riverWidth: DEFAULT_MAP_PRESET.riverWidth,
         riverFlow: DEFAULT_MAP_PRESET.riverFlow,
+        aiCount: 1,
+        powerupsEnabled: true,
+        powerupDensity: 'normal',
+        enabledPowerups: [...ALL_POWERUP_TYPES],
       },
       mapId: 0,
       lastRoundResult: '',
+      lastRoundPlayerWon: undefined,
     };
   });
 
   const [showMission, setShowMission] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [roundSessionId, setRoundSessionId] = useState(0);
+  const [activePowerups, setActivePowerups] = useState<ActivePowerupHudItem[]>([]);
+  const [powerupToast, setPowerupToast] = useState<string | null>(null);
+  const [aiCatchProgress, setAiCatchProgress] = useState<{ caught: number; total: number } | null>(
+    null,
+  );
+  const [dangerPulse, setDangerPulse] = useState(0);
   const prePauseStatusRef = useRef<GameStatus>(GameStatus.PLAYING);
+  const matchStatsRef = useRef<MatchPlayerStats>(createEmptyMatchPlayerStats());
+  const toastTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearTransientHudState = useCallback(() => {
+    setActivePowerups([]);
+    setPowerupToast(null);
+    setAiCatchProgress(null);
+    setDangerPulse(0);
+    if (toastTimeoutRef.current) {
+      clearTimeout(toastTimeoutRef.current);
+      toastTimeoutRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimeoutRef.current) {
+        clearTimeout(toastTimeoutRef.current);
+      }
+    };
+  }, []);
+
+  const handleActivePowerupsChange = useCallback((items: ActivePowerupHudItem[]) => {
+    setActivePowerups(items);
+  }, []);
+
+  const handlePowerupToast = useCallback((message: string | null) => {
+    if (toastTimeoutRef.current) {
+      clearTimeout(toastTimeoutRef.current);
+      toastTimeoutRef.current = null;
+    }
+    setPowerupToast(message);
+    if (message) {
+      toastTimeoutRef.current = setTimeout(() => {
+        setPowerupToast(null);
+        toastTimeoutRef.current = null;
+      }, 2200);
+    }
+  }, []);
+
+  const handleAiCatchProgress = useCallback(
+    (progress: { caught: number; total: number } | null) => {
+      setAiCatchProgress((prev) => {
+        if (!progress && !prev) return prev;
+        if (prev && progress && prev.caught === progress.caught && prev.total === progress.total) {
+          return prev;
+        }
+        return progress;
+      });
+    },
+    [],
+  );
+
+  const handleDangerPulseChange = useCallback((pulse: number) => {
+    const rounded = Math.round(pulse * 20) / 20;
+    setDangerPulse((prev) => (prev === rounded ? prev : rounded));
+  }, []);
 
   const startGame = useCallback(() => {
     if (!hasUserExitedFullscreen() && !isFullscreenActive()) {
       void requestFullscreenSafe();
     }
+    matchStatsRef.current = createEmptyMatchPlayerStats();
+    clearTransientHudState();
     setRoundSessionId((id) => id + 1);
     setGameState((prev) => ({
       ...prev,
       status: GameStatus.PREP,
       lastRoundResult: '',
+      lastRoundPlayerWon: undefined,
       match: {
         ...prev.match,
         currentRound: 1,
@@ -1130,17 +1223,20 @@ const App: React.FC = () => {
         timer: 5,
       },
     }));
-  }, []);
+  }, [clearTransientHudState]);
 
   const playAgain = useCallback(() => {
     if (!hasUserExitedFullscreen() && !isFullscreenActive()) {
       void requestFullscreenSafe();
     }
+    matchStatsRef.current = createEmptyMatchPlayerStats();
+    clearTransientHudState();
     setRoundSessionId((id) => id + 1);
     setGameState((prev) => ({
       ...prev,
       status: GameStatus.PREP,
       lastRoundResult: '',
+      lastRoundPlayerWon: undefined,
       match: {
         ...prev.match,
         currentRound: 1,
@@ -1153,7 +1249,7 @@ const App: React.FC = () => {
       },
       mapId: prev.mapId + 1,
     }));
-  }, []);
+  }, [clearTransientHudState]);
 
   const togglePause = useCallback(() => {
     setGameState((prev) => {
@@ -1169,22 +1265,27 @@ const App: React.FC = () => {
   }, []);
 
   const restartRound = useCallback(() => {
+    clearTransientHudState();
     setRoundSessionId((id) => id + 1);
     setGameState((prev) => ({
       ...prev,
       status: GameStatus.PREP,
       lastRoundResult: '',
+      lastRoundPlayerWon: undefined,
       match: {
         ...prev.match,
         timer: 5,
       },
     }));
-  }, []);
+  }, [clearTransientHudState]);
 
   const resetToMenu = useCallback(() => {
+    matchStatsRef.current = createEmptyMatchPlayerStats();
+    clearTransientHudState();
     setGameState((prev) => ({
       ...prev,
       lastRoundResult: '',
+      lastRoundPlayerWon: undefined,
       status: GameStatus.IDLE,
       match: {
         ...prev.match,
@@ -1196,7 +1297,7 @@ const App: React.FC = () => {
         playerStats: undefined,
       },
     }));
-  }, []);
+  }, [clearTransientHudState]);
 
   const updateSetting = useCallback(
     <K extends keyof GameSettings>(key: K, value: GameSettings[K]) => {
@@ -1248,6 +1349,7 @@ const App: React.FC = () => {
   }, []);
 
   const nextRound = useCallback(() => {
+    clearTransientHudState();
     setRoundSessionId((id) => id + 1);
     setGameState((prev) => {
       if (prev.status === GameStatus.GAME_OVER) return prev;
@@ -1259,6 +1361,7 @@ const App: React.FC = () => {
         ...prev,
         status: GameStatus.PREP,
         lastRoundResult: '',
+        lastRoundPlayerWon: undefined,
         match: {
           ...prev.match,
           currentRound: transition.currentRound,
@@ -1267,48 +1370,65 @@ const App: React.FC = () => {
         },
       };
     });
-  }, []);
+  }, [clearTransientHudState]);
 
-  const handleRoundEnd = useCallback((playerWon: boolean, playerStats?: MatchPlayerStats) => {
-    setGameState((prev) => {
-      if (
-        prev.status === GameStatus.ROUND_OVER ||
-        prev.status === GameStatus.GAME_OVER ||
-        prev.status === GameStatus.IDLE
-      ) {
-        return prev;
-      }
-
-      const resolution = resolveRoundOutcome(prev.match, prev.mode, playerWon);
-      if (resolution.nextStatus === GameStatus.ROUND_OVER) {
-        soundEffects.playRoundOutcome({ playerWon });
-      }
-
-      let lastRoundResult = '';
-      if (prev.mode === GameMode.HIDE_AND_SEEK) {
-        const wasPlayerHider = prev.match.currentRound % 2 !== 0;
-        if (wasPlayerHider) {
-          lastRoundResult = playerWon ? 'Você escapou!' : 'Você foi pego';
-        } else {
-          lastRoundResult = playerWon ? 'Você pegou!' : 'A IA escapou!';
+  const handleRoundEnd = useCallback(
+    (playerWon: boolean, playerStats?: MatchPlayerStats) => {
+      clearTransientHudState();
+      setGameState((prev) => {
+        if (
+          prev.status === GameStatus.ROUND_OVER ||
+          prev.status === GameStatus.GAME_OVER ||
+          prev.status === GameStatus.IDLE
+        ) {
+          return prev;
         }
-      }
 
-      return {
-        ...prev,
-        status: resolution.nextStatus,
-        lastRoundResult,
-        match: {
-          ...prev.match,
-          scorePlayer: resolution.scorePlayer,
-          scoreAI: resolution.scoreAI,
-          maxRounds: resolution.maxRounds,
-          roundWinners: resolution.roundWinners,
-          playerStats: playerStats ?? prev.match.playerStats,
-        },
-      };
-    });
-  }, []);
+        const resolvedStats: MatchPlayerStats = playerStats
+          ? { ...playerStats }
+          : { ...matchStatsRef.current };
+        const resolution = resolveRoundOutcome(prev.match, prev.mode, playerWon);
+        if (resolution.nextStatus === GameStatus.ROUND_OVER) {
+          soundEffects.playRoundOutcome({ playerWon });
+        }
+
+        const aiCount = clampAiCount(prev.settings.aiCount ?? 1);
+        let lastRoundResult = '';
+        if (prev.mode === GameMode.HIDE_AND_SEEK) {
+          const wasPlayerHider = prev.match.currentRound % 2 !== 0;
+          if (wasPlayerHider) {
+            if (aiCount > 1) {
+              lastRoundResult = playerWon ? 'Você escapou das IAs!' : 'Uma IA pegou você!';
+            } else {
+              lastRoundResult = playerWon ? 'Você escapou!' : 'Você foi pego';
+            }
+          } else {
+            if (aiCount > 1) {
+              lastRoundResult = playerWon ? 'Você pegou todos!' : 'As IAs escaparam!';
+            } else {
+              lastRoundResult = playerWon ? 'Você pegou!' : 'A IA escapou!';
+            }
+          }
+        }
+
+        return {
+          ...prev,
+          status: resolution.nextStatus,
+          lastRoundResult,
+          lastRoundPlayerWon: playerWon,
+          match: {
+            ...prev.match,
+            scorePlayer: resolution.scorePlayer,
+            scoreAI: resolution.scoreAI,
+            maxRounds: resolution.maxRounds,
+            roundWinners: resolution.roundWinners,
+            playerStats: resolvedStats,
+          },
+        };
+      });
+    },
+    [clearTransientHudState],
+  );
 
   const handlePrepComplete = useCallback(() => {
     setGameState((prev) =>
@@ -1357,15 +1477,16 @@ const App: React.FC = () => {
   }, []);
 
   const gameInterfaceProps = useMemo<
-    Omit<
-      GameInterfaceProps,
-      'matchTimer' | 'godMode' | 'freezeTimer' | 'handleRoundEnd' | 'prepPhase'
-    >
+    Omit<GameInterfaceProps, 'matchTimer' | 'godMode' | 'freezeTimer' | 'prepPhase'>
   >(
     () => ({
       gameState,
       flagsCollected: flagsProgress.collected,
       flagsRequired: flagsProgress.required,
+      activePowerups,
+      powerupToast,
+      aiCatchProgress,
+      dangerPulse,
       togglePause,
       startGame,
       playAgain,
@@ -1384,6 +1505,10 @@ const App: React.FC = () => {
       gameState,
       flagsProgress.collected,
       flagsProgress.required,
+      activePowerups,
+      powerupToast,
+      aiCatchProgress,
+      dangerPulse,
       togglePause,
       startGame,
       playAgain,
@@ -1418,6 +1543,11 @@ const App: React.FC = () => {
         onFlagsChange={handleFlagsChange}
         restartRound={restartRound}
         nextRound={nextRound}
+        matchStatsRef={matchStatsRef}
+        onActivePowerupsChange={handleActivePowerupsChange}
+        onPowerupToast={handlePowerupToast}
+        onAiCatchProgress={handleAiCatchProgress}
+        onDangerPulseChange={handleDangerPulseChange}
         gameInterfaceProps={gameInterfaceProps}
       />
     </div>

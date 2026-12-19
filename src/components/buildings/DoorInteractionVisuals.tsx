@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { BuildingDoorInfo } from '../../utils/doors';
@@ -10,9 +10,13 @@ export interface ActiveDoorAnimation {
   openAmount: number;
 }
 
+const MAX_DOOR_ANIMS = 4;
+
 interface DoorInteractionVisualsProps {
   /** Active animated door overlay (player or AI entering/exiting) */
   activeDoorAnimRef: React.MutableRefObject<ActiveDoorAnimation | null>;
+  /** Optional pool of concurrent door animations for multi-AI matches */
+  activeDoorAnimsRef?: React.MutableRefObject<ActiveDoorAnimation[]>;
   /** Currently selected exit door when player is inside a building */
   selectedExitDoorRef: React.MutableRefObject<BuildingDoorInfo | null>;
   /** Ref to currently occupied/lit building ID (updated without React re-renders) */
@@ -20,7 +24,12 @@ interface DoorInteractionVisualsProps {
   /** All buildings in the map for precomputing ground-floor grawlix emission points */
   buildings?: VoxelObject[];
   /** Event pulse incremented each time homeowner voice plays, carrying its anger/volume level (0..1) */
-  homeownerPulseRef?: React.MutableRefObject<{ seq: number; anger: number; doorIndex?: number }>;
+  homeownerPulseRef?: React.MutableRefObject<{
+    seq: number;
+    anger: number;
+    doorIndex?: number;
+    buildingId?: string;
+  }>;
   /** Event pulse incremented when someone drops into or down a chimney */
   chimneyPuffPulseRef?: React.MutableRefObject<{ seq: number; x: number; y: number; z: number }>;
 }
@@ -101,16 +110,17 @@ function createGrawlixTexture(text: string, color: string): THREE.CanvasTexture 
 export const DoorInteractionVisuals: React.FC<DoorInteractionVisualsProps> = React.memo(
   ({
     activeDoorAnimRef,
+    activeDoorAnimsRef,
     selectedExitDoorRef,
     litBuildingIdRef,
     buildings = [],
     homeownerPulseRef,
     chimneyPuffPulseRef,
   }) => {
-    const animGroupRef = useRef<THREE.Group>(null!);
-    const hingeRef = useRef<THREE.Group>(null!);
-    const voidMeshRef = useRef<THREE.Mesh>(null!);
-    const panelMeshRef = useRef<THREE.Mesh>(null!);
+    const animGroupRefs = useRef<(THREE.Group | null)[]>([]);
+    const hingeRefs = useRef<(THREE.Group | null)[]>([]);
+    const voidMeshRefs = useRef<(THREE.Mesh | null)[]>([]);
+    const panelMeshRefs = useRef<(THREE.Mesh | null)[]>([]);
     const exitGroupRef = useRef<THREE.Group>(null!);
     const exitArrowRef = useRef<THREE.Mesh>(null!);
 
@@ -236,46 +246,65 @@ export const DoorInteractionVisuals: React.FC<DoorInteractionVisualsProps> = Rea
       return map;
     }, [buildings]);
 
+    useLayoutEffect(() => {
+      const puffMesh = puffMeshRef.current;
+      if (!puffMesh) return;
+      puffDummy.position.set(0, -100, 0);
+      puffDummy.scale.set(0, 0, 0);
+      puffDummy.updateMatrix();
+      for (let i = 0; i < CHIMNEY_PUFF_POOL_SIZE; i++) {
+        puffMesh.setMatrixAt(i, puffDummy.matrix);
+      }
+      puffMesh.instanceMatrix.needsUpdate = true;
+    }, []);
+
     useFrame((state, delta) => {
       const dt = Math.min(delta, 0.05);
-      const anim = activeDoorAnimRef.current;
-      if (animGroupRef.current) {
+      const extraAnims = activeDoorAnimsRef?.current;
+      for (let slotIdx = 0; slotIdx < MAX_DOOR_ANIMS; slotIdx++) {
+        const animGroup = animGroupRefs.current[slotIdx];
+        if (!animGroup) continue;
+        const anim =
+          slotIdx === 0
+            ? (activeDoorAnimRef.current ?? extraAnims?.[0] ?? null)
+            : (extraAnims?.[activeDoorAnimRef.current ? slotIdx - 1 : slotIdx] ?? null);
         if (anim && anim.openAmount > 0.01) {
           const { door, openAmount } = anim;
-          animGroupRef.current.visible = true;
-          animGroupRef.current.position.set(door.worldX, door.worldY, door.worldZ);
-          animGroupRef.current.rotation.set(0, door.rotY, 0);
+          animGroup.visible = true;
+          animGroup.position.set(door.worldX, door.worldY, door.worldZ);
+          animGroup.rotation.set(0, door.rotY, 0);
 
           const isInd = door.type === 'industrial';
           const doorW = isInd ? 3.5 : 1.7;
           const doorH = isInd ? 5.6 : 4.2;
 
-          if (voidMeshRef.current) {
-            voidMeshRef.current.scale.set(doorW, doorH, 1);
-            voidMeshRef.current.position.set(0, 0, 0.14);
+          const voidMesh = voidMeshRefs.current[slotIdx];
+          if (voidMesh) {
+            voidMesh.scale.set(doorW, doorH, 1);
+            voidMesh.position.set(0, 0, 0.14);
           }
 
-          if (hingeRef.current && panelMeshRef.current) {
-            const mat = panelMeshRef.current.material as THREE.MeshStandardMaterial;
+          const hinge = hingeRefs.current[slotIdx];
+          const panel = panelMeshRefs.current[slotIdx];
+          if (hinge && panel) {
+            const mat = panel.material as THREE.MeshStandardMaterial;
             if (isInd) {
-              // Factory shutter rolls upward anchored at the top lintel
-              hingeRef.current.position.set(0, 0, 0.16);
-              hingeRef.current.rotation.y = 0;
+              hinge.position.set(0, 0, 0.16);
+              hinge.rotation.y = 0;
               const visibleH = Math.max(0.06, doorH * (1 - openAmount * 0.92));
-              panelMeshRef.current.scale.set(doorW, visibleH, 0.14);
-              panelMeshRef.current.position.set(0, (doorH - visibleH) / 2, 0);
+              panel.scale.set(doorW, visibleH, 0.14);
+              panel.position.set(0, (doorH - visibleH) / 2, 0);
               mat.color.set('#475569');
             } else {
-              // Standard wooden or shop glass door swings outward on its left hinge
-              hingeRef.current.position.set(-doorW / 2, 0, 0.16);
-              hingeRef.current.rotation.y = -openAmount * 1.65;
-              panelMeshRef.current.scale.set(doorW, doorH, 0.14);
-              panelMeshRef.current.position.set(doorW / 2, 0, 0);
+              hinge.position.set(-doorW / 2, 0, 0.16);
+              hinge.rotation.y = -openAmount * 1.65;
+              panel.scale.set(doorW, doorH, 0.14);
+              panel.position.set(doorW / 2, 0, 0);
               mat.color.set(door.type === 'shop' ? '#38bdf8' : '#78350f');
             }
           }
         } else {
-          animGroupRef.current.visible = false;
+          animGroup.visible = false;
         }
       }
 
@@ -298,14 +327,14 @@ export const DoorInteractionVisuals: React.FC<DoorInteractionVisualsProps> = Rea
       }
 
       // Spawn & animate homeowner grawlix: one word per voice pulse, rotating across ground-floor doors & windows
-      const activeLitId = litBuildingIdRef?.current ?? null;
+      const pulse = homeownerPulseRef?.current;
+      const activeLitId = pulse?.buildingId ?? litBuildingIdRef?.current ?? null;
       if (activeLitId !== lastLitIdRef.current) {
         lastLitIdRef.current = activeLitId;
         buildingPulseIdxRef.current = 0;
       }
       const emissionPoints = activeLitId ? emissionPointsByBuilding.get(activeLitId) : undefined;
       const particles = particlesRef.current;
-      const pulse = homeownerPulseRef?.current;
       if (pulse && pulse.seq !== lastSeenPulseSeqRef.current) {
         lastSeenPulseSeqRef.current = pulse.seq;
         if (emissionPoints && emissionPoints.length > 0) {
@@ -337,6 +366,7 @@ export const DoorInteractionVisuals: React.FC<DoorInteractionVisualsProps> = Rea
         }
       }
 
+      const grawlixDrag = Math.pow(0.95, dt * 60);
       for (let i = 0; i < GRAWLIX_POOL_SIZE; i++) {
         const p = particles[i];
         const sprite = spriteRefs.current[i];
@@ -358,8 +388,8 @@ export const DoorInteractionVisuals: React.FC<DoorInteractionVisualsProps> = Rea
         p.x += p.vx * dt;
         p.y += p.vy * dt;
         p.z += p.vz * dt;
-        p.vx *= 0.95;
-        p.vz *= 0.95;
+        p.vx *= grawlixDrag;
+        p.vz *= grawlixDrag;
 
         const progress = p.age / p.lifetime;
         const popScale =
@@ -452,9 +482,11 @@ export const DoorInteractionVisuals: React.FC<DoorInteractionVisualsProps> = Rea
           pp.x += pp.vx * dt;
           pp.y += pp.vy * dt;
           pp.z += pp.vz * dt;
-          pp.vx *= 0.94;
-          pp.vy *= 0.96;
-          pp.vz *= 0.94;
+          const puffDragXZ = Math.pow(0.94, dt * 60);
+          const puffDragY = Math.pow(0.96, dt * 60);
+          pp.vx *= puffDragXZ;
+          pp.vy *= puffDragY;
+          pp.vz *= puffDragXZ;
           pp.rx += pp.vrx * dt;
           pp.ry += pp.vry * dt;
 
@@ -482,19 +514,40 @@ export const DoorInteractionVisuals: React.FC<DoorInteractionVisualsProps> = Rea
 
     return (
       <>
-        {/* Swinging door overlay + lit interior threshold */}
-        <group ref={animGroupRef} visible={false}>
-          <mesh ref={voidMeshRef}>
-            <planeGeometry args={[1, 1]} />
-            <meshBasicMaterial color="#fef08a" side={THREE.DoubleSide} />
-          </mesh>
-          <group ref={hingeRef}>
-            <mesh ref={panelMeshRef} castShadow>
-              <boxGeometry args={[1, 1, 1]} />
-              <meshStandardMaterial color="#78350f" roughness={0.75} />
+        {/* Swinging door overlays + lit interior thresholds (up to MAX_DOOR_ANIMS concurrent) */}
+        {Array.from({ length: MAX_DOOR_ANIMS }, (_, slotIdx) => (
+          <group
+            key={`door-anim-${slotIdx}`}
+            ref={(el) => {
+              animGroupRefs.current[slotIdx] = el;
+            }}
+            visible={false}
+          >
+            <mesh
+              ref={(el) => {
+                voidMeshRefs.current[slotIdx] = el;
+              }}
+            >
+              <planeGeometry args={[1, 1]} />
+              <meshBasicMaterial color="#fef08a" side={THREE.DoubleSide} />
             </mesh>
+            <group
+              ref={(el) => {
+                hingeRefs.current[slotIdx] = el;
+              }}
+            >
+              <mesh
+                ref={(el) => {
+                  panelMeshRefs.current[slotIdx] = el;
+                }}
+                castShadow
+              >
+                <boxGeometry args={[1, 1, 1]} />
+                <meshStandardMaterial color="#78350f" roughness={0.75} />
+              </mesh>
+            </group>
           </group>
-        </group>
+        ))}
 
         {/* Animated ground-level outward arrow on the selected exit door while player is indoors */}
         <group ref={exitGroupRef} visible={false}>

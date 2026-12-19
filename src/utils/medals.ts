@@ -27,6 +27,8 @@ export function createEmptyMatchPlayerStats(): MatchPlayerStats {
     flagsCollected: 0,
     quietTime: 0,
     totalPlayTime: 0,
+    powerupsCollected: 0,
+    aiCatches: 0,
   };
 }
 
@@ -108,6 +110,26 @@ export function computeMatchMedals(
       title: 'Caçador de Bandeiras',
       subtitle: 'Colecionou objetivos pelo mapa',
       accent: 'from-yellow-500/30 to-orange-500/20 border-yellow-400/60 text-yellow-100',
+    });
+  }
+
+  if ((stats.powerupsCollected ?? 0) >= 2) {
+    candidates.push({
+      id: 'powerup-master',
+      emoji: '⚡',
+      title: 'Turbinado',
+      subtitle: 'Dominou os powerups do mapa',
+      accent: 'from-yellow-400/35 to-purple-500/25 border-yellow-300/65 text-yellow-100',
+    });
+  }
+
+  if ((stats.aiCatches ?? 0) >= 3) {
+    candidates.push({
+      id: 'squad-hunter',
+      emoji: '🎯',
+      title: 'Caçador de Elite',
+      subtitle: 'Pegou vários rivais na mesma partida',
+      accent: 'from-rose-500/35 to-orange-500/20 border-rose-300/65 text-rose-100',
     });
   }
 

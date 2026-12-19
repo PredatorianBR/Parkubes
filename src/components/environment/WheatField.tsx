@@ -1,16 +1,19 @@
-import React, { useRef, useEffect, useMemo } from 'react';
+import React, { useRef, useEffect, useLayoutEffect, useMemo } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { VoxelObject } from '../../types';
 import { buildMergedBoxesGeometry } from '../../utils/geometryBatch';
+
+const MAX_WHEAT_AIS = 4;
 
 export const WheatField: React.FC<{
   wheatObjects: VoxelObject[];
   playerPos: React.MutableRefObject<THREE.Vector3>;
   aiPos?: React.MutableRefObject<THREE.Vector3>;
   aiVisibleRef?: React.MutableRefObject<boolean>;
+  aiPositionsRef?: React.MutableRefObject<THREE.Vector4[]>;
   playerSpeedRef?: React.MutableRefObject<number>;
-}> = React.memo(({ wheatObjects, playerPos, aiPos, aiVisibleRef, playerSpeedRef }) => {
+}> = React.memo(({ wheatObjects, playerPos, aiPos, aiVisibleRef, aiPositionsRef, playerSpeedRef }) => {
   const meshRef = useRef<THREE.InstancedMesh>(null!);
 
   const geometry = useMemo(() => {
@@ -26,28 +29,30 @@ export const WheatField: React.FC<{
       uTime: { value: 0 },
       uPlayerPos: { value: new THREE.Vector3() },
       uPlayerPartRadius: { value: 1.4 },
-      uAiPos: { value: new THREE.Vector3(9999, 0, 9999) },
-      uAiPartStrength: { value: 0 },
+      uPlayerPartStrength: { value: 1.0 },
+      uAiPositions: {
+        value: Array.from({ length: MAX_WHEAT_AIS }, () => new THREE.Vector4(9999, 0, 9999, 0)),
+      },
     };
     const mat = new THREE.MeshStandardMaterial({
       color: '#eab308',
       transparent: false,
       opacity: 1.0,
     });
-    mat.customProgramCacheKey = () => 'parkubes-wheat-v2';
+    mat.customProgramCacheKey = () => 'parkubes-wheat-v3';
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uTime = u.uTime;
       shader.uniforms.uPlayerPos = u.uPlayerPos;
       shader.uniforms.uPlayerPartRadius = u.uPlayerPartRadius;
-      shader.uniforms.uAiPos = u.uAiPos;
-      shader.uniforms.uAiPartStrength = u.uAiPartStrength;
+      shader.uniforms.uPlayerPartStrength = u.uPlayerPartStrength;
+      shader.uniforms.uAiPositions = u.uAiPositions;
 
       shader.vertexShader = `
             uniform float uTime;
             uniform vec3 uPlayerPos;
             uniform float uPlayerPartRadius;
-            uniform vec3 uAiPos;
-            uniform float uAiPartStrength;
+            uniform float uPlayerPartStrength;
+            uniform vec4 uAiPositions[${MAX_WHEAT_AIS}];
             ${shader.vertexShader}
         `;
 
@@ -66,28 +71,32 @@ export const WheatField: React.FC<{
             transformed.x += swayX * windStrength * bendFactor;
             transformed.z += swayZ * windStrength * bendFactor;
 
-            float dist = distance(instanceCenter.xz, uPlayerPos.xz);
-            float radius = uPlayerPartRadius;
-
-            if (dist < radius && dist > 0.001) {
-                vec2 dir = (instanceCenter.xz - uPlayerPos.xz) / dist;
-                float t = 1.0 - (dist / radius);
-                float pushForce = t * t * 0.85;
-                transformed.x += dir.x * pushForce * bendFactor;
-                transformed.z += dir.y * pushForce * bendFactor;
-                transformed.y -= pushForce * bendFactor * 0.22;
+            if (uPlayerPartStrength > 0.001) {
+                float dist = distance(instanceCenter.xz, uPlayerPos.xz);
+                float radius = uPlayerPartRadius;
+                if (dist < radius && dist > 0.001) {
+                    vec2 dir = (instanceCenter.xz - uPlayerPos.xz) / dist;
+                    float t = 1.0 - (dist / radius);
+                    float pushForce = t * t * 0.85 * uPlayerPartStrength;
+                    transformed.x += dir.x * pushForce * bendFactor;
+                    transformed.z += dir.y * pushForce * bendFactor;
+                    transformed.y -= pushForce * bendFactor * 0.22;
+                }
             }
 
-            if (uAiPartStrength > 0.001) {
-                float aiDist = distance(instanceCenter.xz, uAiPos.xz);
-                float aiRadius = 1.9;
-                if (aiDist < aiRadius && aiDist > 0.001) {
-                    vec2 aiDir = (instanceCenter.xz - uAiPos.xz) / aiDist;
-                    float at = 1.0 - (aiDist / aiRadius);
-                    float aiPush = at * at * 1.1 * uAiPartStrength;
-                    transformed.x += aiDir.x * aiPush * bendFactor;
-                    transformed.z += aiDir.y * aiPush * bendFactor;
-                    transformed.y -= aiPush * bendFactor * 0.35;
+            for (int wi = 0; wi < ${MAX_WHEAT_AIS}; wi++) {
+                vec4 aiP = uAiPositions[wi];
+                if (aiP.w > 0.001) {
+                    float aiDist = distance(instanceCenter.xz, aiP.xz);
+                    float aiRadius = 1.9;
+                    if (aiDist < aiRadius && aiDist > 0.001) {
+                        vec2 aiDir = (instanceCenter.xz - aiP.xz) / aiDist;
+                        float at = 1.0 - (aiDist / aiRadius);
+                        float aiPush = at * at * 1.1 * aiP.w;
+                        transformed.x += aiDir.x * aiPush * bendFactor;
+                        transformed.z += aiDir.y * aiPush * bendFactor;
+                        transformed.y -= aiPush * bendFactor * 0.35;
+                    }
                 }
             }
             `,
@@ -103,7 +112,7 @@ export const WheatField: React.FC<{
     };
   }, [geometry, material]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!meshRef.current || wheatObjects.length === 0) return;
 
     const dummy = new THREE.Object3D();
@@ -131,12 +140,36 @@ export const WheatField: React.FC<{
     uniforms.uPlayerPartRadius.value +=
       (targetPlayerRadius - uniforms.uPlayerPartRadius.value) * Math.min(1, dt * 8);
 
-    if (aiPos) {
-      uniforms.uAiPos.value.copy(aiPos.current);
+    const targetPlayerStrength =
+      playerPos.current.y < 1.2 ? 1.0 : Math.max(0, 1.0 - (playerPos.current.y - 1.2) / 1.5);
+    uniforms.uPlayerPartStrength.value +=
+      (targetPlayerStrength - uniforms.uPlayerPartStrength.value) * Math.min(1, dt * 10);
+
+    const arr = uniforms.uAiPositions.value;
+    if (aiPositionsRef) {
+      const src = aiPositionsRef.current;
+      for (let i = 0; i < MAX_WHEAT_AIS; i++) {
+        const dst = arr[i];
+        const entry = src[i];
+        if (entry) {
+          dst.x = entry.x;
+          dst.y = entry.y;
+          dst.z = entry.z;
+          const targetW = entry.w > 0.001 && entry.y < 0.8 ? entry.w : 0.0;
+          dst.w += (targetW - dst.w) * Math.min(1, dt * 10);
+        } else {
+          dst.w += (0 - dst.w) * Math.min(1, dt * 10);
+        }
+      }
+    } else if (aiPos) {
+      const dst = arr[0];
+      dst.x = aiPos.current.x;
+      dst.y = aiPos.current.y;
+      dst.z = aiPos.current.z;
       const shouldPartForAi = Boolean(aiVisibleRef?.current) && aiPos.current.y < 0.8;
       const targetStrength = shouldPartForAi ? 1.0 : 0.0;
-      uniforms.uAiPartStrength.value +=
-        (targetStrength - uniforms.uAiPartStrength.value) * Math.min(1, dt * 10);
+      dst.w += (targetStrength - dst.w) * Math.min(1, dt * 10);
+      for (let i = 1; i < MAX_WHEAT_AIS; i++) arr[i].w = 0;
     }
   });
 

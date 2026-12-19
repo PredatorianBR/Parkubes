@@ -1,7 +1,8 @@
-import React, { useRef } from 'react';
+import React, { useLayoutEffect, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { VisualState } from '../types';
+import { POWERUP_META } from '../utils/powerups';
 import { WATER_SURFACE_Y } from '../utils/physics';
 import {
   WATER_SPLASH_DROPLET_BASE_Y,
@@ -25,9 +26,9 @@ const scratchArmPos = new THREE.Vector3();
 const scratchLegPos = new THREE.Vector3();
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
 
-const MAX_PARTICLES = 260;
+const DEFAULT_MAX_PARTICLES = 260;
 
-type ParticleKind = 'default' | 'wheat' | 'waterDroplet' | 'waterRing';
+type ParticleKind = 'default' | 'wheat' | 'waterDroplet' | 'waterRing' | 'powerup';
 
 export const ParticleEffects: React.FC<{
   visible?: boolean;
@@ -44,6 +45,7 @@ export const ParticleEffects: React.FC<{
   isRolling: boolean;
   moveSpeed: number;
   visualStateRef?: React.MutableRefObject<Partial<VisualState> | null | undefined>;
+  maxParticles?: number;
 }> = React.memo(
   ({
     visible = true,
@@ -60,6 +62,7 @@ export const ParticleEffects: React.FC<{
     isRolling: _isRolling,
     moveSpeed: _moveSpeed,
     visualStateRef,
+    maxParticles = DEFAULT_MAX_PARTICLES,
   }) => {
     const meshRef = useRef<THREE.InstancedMesh>(null!);
     const particles = useRef<
@@ -73,6 +76,12 @@ export const ParticleEffects: React.FC<{
         active: boolean;
         kind: ParticleKind;
         yaw: number;
+        rx: number;
+        ry: number;
+        rz: number;
+        vrx: number;
+        vry: number;
+        vrz: number;
       }[]
     >([]);
     const dummy = React.useMemo(() => new THREE.Object3D(), []);
@@ -80,9 +89,9 @@ export const ParticleEffects: React.FC<{
     const spawnCursorRef = useRef(0);
     const colorDirtyRef = useRef(false);
 
-    // Initialize particles pool & zero out initial instance matrices
-    React.useEffect(() => {
-      particles.current = new Array(MAX_PARTICLES).fill(0).map(() => ({
+    // Initialize particles pool & zero out initial instance matrices before first paint
+    useLayoutEffect(() => {
+      particles.current = new Array(maxParticles).fill(0).map(() => ({
         pos: new THREE.Vector3(),
         vel: new THREE.Vector3(),
         life: 0,
@@ -92,18 +101,24 @@ export const ParticleEffects: React.FC<{
         active: false,
         kind: 'default' as ParticleKind,
         yaw: 0,
+        rx: 0,
+        ry: 0,
+        rz: 0,
+        vrx: 0,
+        vry: 0,
+        vrz: 0,
       }));
       activeCountRef.current = 0;
       spawnCursorRef.current = 0;
       if (meshRef.current) {
         dummy.scale.set(0, 0, 0);
         dummy.updateMatrix();
-        for (let i = 0; i < MAX_PARTICLES; i++) {
+        for (let i = 0; i < maxParticles; i++) {
           meshRef.current.setMatrixAt(i, dummy.matrix);
         }
         meshRef.current.instanceMatrix.needsUpdate = true;
       }
-    }, [dummy]);
+    }, [dummy, maxParticles]);
 
     const spawnParticle = (
       pos: THREE.Vector3,
@@ -130,6 +145,13 @@ export const ParticleEffects: React.FC<{
           p.scale = scale;
           p.kind = kind;
           p.yaw = yaw;
+          p.rx = Math.random() * Math.PI;
+          p.ry = Math.random() * Math.PI;
+          p.rz = Math.random() * Math.PI;
+          const spinBase = kind === 'wheat' ? 6.5 : kind === 'powerup' ? 5.0 : 3.5;
+          p.vrx = (Math.random() - 0.5) * spinBase;
+          p.vry = (Math.random() - 0.5) * spinBase;
+          p.vrz = (Math.random() - 0.5) * spinBase;
           activeCountRef.current++;
           spawnCursorRef.current = (idx + 1) % len;
           if (meshRef.current) {
@@ -144,6 +166,7 @@ export const ParticleEffects: React.FC<{
 
     const wasInWater = useRef(false);
     const wasInWheat = useRef(false);
+    const wasGroundedRef = useRef(true);
     const wetTimer = useRef(0);
     const lastBreathCycle = useRef(0);
     const swimPhase = useRef(0);
@@ -212,8 +235,27 @@ export const ParticleEffects: React.FC<{
             ? Math.max(0, (prevPlayerYRef.current - playerY) / dt)
             : 0;
 
+        const chance = (baseProb: number) => Math.random() < 1 - Math.pow(1 - baseProb, dt * 60);
+
+        // 0.5 Jump takeoff dust puff
+        if (wasGroundedRef.current && !isGrounded && !isInWater && (vs.velY ?? 1) > 1.0) {
+          const puffColor =
+            currentSurface === 0 ? '#86efac' : currentSurface === 3 ? '#e7e5e4' : '#cbd5e1';
+          for (let j = 0; j < 6; j++) {
+            const ang = (j / 6) * Math.PI * 2 + Math.random() * 0.4;
+            scratchSpawnPos.set(
+              playerPos.x + Math.cos(ang) * 0.35,
+              playerPos.y + 0.08,
+              playerPos.z + Math.sin(ang) * 0.35,
+            );
+            scratchVel.set(Math.cos(ang) * 2.2, 0.8 + Math.random() * 0.9, Math.sin(ang) * 2.2);
+            spawnParticle(scratchSpawnPos, scratchVel, puffColor, 0.18 + Math.random() * 0.12, 0.38);
+          }
+        }
+        wasGroundedRef.current = isGrounded;
+
         // 1. Running Particles
-        if (!isInWater && isRunning && isGrounded && Math.random() < 0.6) {
+        if (!isInWater && isRunning && isGrounded && chance(0.6)) {
           scratchSpawnPos.set(
             playerPos.x + (Math.random() - 0.5) * 0.8,
             currentSurface === 1 ? Math.max(playerPos.y, WATER_SPLASH_SWIM_Y) : playerPos.y,
@@ -241,7 +283,7 @@ export const ParticleEffects: React.FC<{
         }
 
         // 1.5 Roll Dust Particles
-        if (!isInWater && isRolling && isGrounded && Math.random() < 0.5) {
+        if (!isInWater && isRolling && isGrounded && chance(0.5)) {
           const angle = Math.random() * Math.PI * 2;
           const radius = 0.3 + Math.random() * 0.4;
           const cosA = Math.cos(angle);
@@ -272,7 +314,7 @@ export const ParticleEffects: React.FC<{
         }
 
         // 2. Sweat Particles
-        if (staminaRef && staminaRef.current < 25 && Math.random() < 0.15) {
+        if (staminaRef && staminaRef.current < 25 && chance(0.15)) {
           const angle = Math.random() * Math.PI * 2;
           const radius = 0.72 + Math.random() * 0.1;
           const cosA = Math.cos(angle);
@@ -584,7 +626,7 @@ export const ParticleEffects: React.FC<{
         // 5. Dripping Logic
         if (wetTimer.current > 0) {
           wetTimer.current -= dt;
-          if (Math.random() < 0.4) {
+          if (chance(0.4)) {
             const angle = Math.random() * Math.PI * 2;
             const radius = 0.75 + Math.random() * 0.15;
             const cosA = Math.cos(angle);
@@ -601,6 +643,42 @@ export const ParticleEffects: React.FC<{
               '#38bdf8',
               0.2 + Math.random() * 0.15,
               0.5 + Math.random() * 0.3,
+            );
+          }
+        }
+
+        // 5.5 Powerup colored trail particles
+        const activePowerups = vs.activePowerups;
+        if (activePowerups && chance(isMoving ? 0.55 : 0.22)) {
+          let chosenType: keyof typeof POWERUP_META | null = null;
+          let seen = 0;
+          for (const key of Object.keys(POWERUP_META) as (keyof typeof POWERUP_META)[]) {
+            if ((activePowerups[key] ?? 0) > 0.01) {
+              seen++;
+              if (Math.random() < 1 / seen) chosenType = key;
+            }
+          }
+          const meta = chosenType ? POWERUP_META[chosenType] : null;
+          if (chosenType && meta) {
+            const ang = Math.random() * Math.PI * 2;
+            const rad = 0.45 + Math.random() * 0.45;
+            scratchSpawnPos.set(
+              playerPos.x + Math.cos(ang) * rad,
+              playerPos.y + 0.4 + Math.random() * 2.4,
+              playerPos.z + Math.sin(ang) * rad,
+            );
+            scratchVel.set(
+              Math.cos(ang) * 0.8,
+              chosenType === 'jump' ? 2.8 + Math.random() * 1.4 : 0.6 + Math.random() * 1.2,
+              Math.sin(ang) * 0.8,
+            );
+            spawnParticle(
+              scratchSpawnPos,
+              scratchVel,
+              meta.color,
+              0.15 + Math.random() * 0.1,
+              0.45 + Math.random() * 0.25,
+              'powerup',
             );
           }
         }
@@ -628,6 +706,7 @@ export const ParticleEffects: React.FC<{
         const playerY = playerGroup.current.position.y;
         wasInWheat.current = !!vs.isInWheat;
         wasInWater.current = isCharacterInWaterForSplash(currentSurface, playerY);
+        wasGroundedRef.current = vs.isGrounded ?? _isGrounded;
         prevPlayerYRef.current = playerY;
         peakAirYRef.current = playerY;
         wetTimer.current = 0;
@@ -663,8 +742,12 @@ export const ParticleEffects: React.FC<{
           }
         } else {
           p.life -= dt;
-          p.vel.y -= (p.kind === 'wheat' ? 6.2 : 8.0) * dt;
+          const gravity = p.kind === 'powerup' ? -1.4 : p.kind === 'wheat' ? 6.2 : 8.0;
+          p.vel.y -= gravity * dt;
           p.pos.addScaledVector(p.vel, dt);
+          p.rx += p.vrx * dt;
+          p.ry += p.vry * dt;
+          p.rz += p.vrz * dt;
 
           if (p.life <= 0 || p.pos.y < -2) {
             p.active = false;
@@ -678,7 +761,7 @@ export const ParticleEffects: React.FC<{
             } else {
               dummy.scale.set(s, s, s);
             }
-            dummy.rotation.set(Math.random(), Math.random(), Math.random());
+            dummy.rotation.set(p.rx, p.ry, p.rz);
           }
         }
         dummy.updateMatrix();
@@ -695,7 +778,7 @@ export const ParticleEffects: React.FC<{
     return (
       <instancedMesh
         ref={meshRef}
-        args={[undefined, undefined, MAX_PARTICLES]}
+        args={[undefined, undefined, maxParticles]}
         frustumCulled={false}
         renderOrder={2}
       >

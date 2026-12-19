@@ -2,6 +2,7 @@ import React, { useRef, useEffect, useState, useMemo } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import {
+  ActivePowerupHudItem,
   FlagObjective,
   FullReplayController,
   GameStatus,
@@ -11,6 +12,8 @@ import {
   MatchState,
   MatchPlayerStats,
   LadderState,
+  PowerupPickup,
+  PowerupType,
   VisualState,
 } from '../types';
 import { Character } from './Character';
@@ -59,7 +62,7 @@ import {
 } from '../utils/interactiveProps';
 import { createEmptyMatchPlayerStats } from '../utils/medals';
 import { ActiveDoorAnimation, DoorInteractionVisuals } from './buildings/DoorInteractionVisuals';
-import { updatePlayerPhysics } from '../utils/player';
+import { resetPlayerPhysicsTracking, updatePlayerPhysics } from '../utils/player';
 import {
   worldToIndex,
   SpatialHashGrid,
@@ -85,6 +88,31 @@ import {
   syncCharacterStaminaBar,
   updateAIDecisionAndInput,
 } from '../utils/aiController';
+import {
+  AISlot,
+  MAX_AI_COUNT,
+  clampAiCount,
+  createAISlot,
+  createEmptyAIDoorState,
+  selectDistinctAiQuadrants,
+} from '../utils/aiSquad';
+import {
+  ALL_POWERUP_TYPES,
+  POWERUP_DENSITY_COUNTS,
+  POWERUP_META,
+  POWERUP_PICKUP_RADIUS,
+  POWERUP_RESPAWN_DURATION,
+  applyPowerup,
+  consumeShield,
+  createEmptyPowerupState,
+  generatePowerupSpawns,
+  getActivePowerupHudItems,
+  getPowerupModifiers,
+  hasPowerup,
+  resetPowerupState,
+  stepPowerupState,
+  writeActivePowerupsToVisual,
+} from '../utils/powerups';
 import { generateDistributedFlags, REQUIRED_FLAGS, TOTAL_FLAGS } from '../utils/flags';
 import {
   MatchWinner,
@@ -117,7 +145,12 @@ import {
   VoxelTractors,
 } from './environment/InteractiveProps';
 import { CollectibleFlags } from './environment/CollectibleFlags';
-import { CatchImpactEffect, CatchImpactState } from './environment/CatchImpactEffect';
+import { PowerupBurstEvent, PowerupPickups } from './environment/PowerupPickups';
+import {
+  CATCH_IMPACT_POOL_SIZE,
+  CatchImpactEffect,
+  CatchImpactState,
+} from './environment/CatchImpactEffect';
 import { Building } from './buildings/Building';
 import { sharedWindowTimeUniform } from '../utils/geometryBatch';
 import { CollisionDebug, VisionPointsDebug, AIDebugVisualizer } from './debug/SceneDebuggers';
@@ -186,6 +219,35 @@ interface VoxelSeekProps {
   isEditing?: boolean;
   mapId: number;
   roundSessionId?: number;
+  externalMatchStatsRef?: React.MutableRefObject<MatchPlayerStats>;
+  onActivePowerupsChange?: (items: ActivePowerupHudItem[]) => void;
+  onPowerupToast?: (message: string | null) => void;
+  onAiCatchProgress?: (progress: { caught: number; total: number } | null) => void;
+  onDangerPulseChange?: (pulse: number) => void;
+}
+
+function triggerImpactPoolBurst(
+  pool: CatchImpactState[],
+  x: number,
+  y: number,
+  z: number,
+  isPlayerCatcher: boolean,
+  color?: string,
+): void {
+  let slot = pool.find((s) => !s.active);
+  if (!slot) {
+    slot = pool[0];
+    for (let i = 1; i < pool.length; i++) {
+      if (pool[i].elapsed > slot.elapsed) slot = pool[i];
+    }
+  }
+  slot.active = true;
+  slot.elapsed = 0;
+  slot.x = x;
+  slot.y = y;
+  slot.z = z;
+  slot.isPlayerCatcher = isPlayerCatcher;
+  slot.color = color;
 }
 
 // Reusable scratch vectors for camera and occlusion ray checks
@@ -242,6 +304,11 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       onFlagsChange,
       onReplayActiveChange,
       fullReplayCtrlRef,
+      externalMatchStatsRef,
+      onActivePowerupsChange,
+      onPowerupToast,
+      onAiCatchProgress,
+      onDangerPulseChange,
       freeCamera = false,
       showGrid,
       showCollision,
@@ -253,6 +320,8 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       mapId,
       roundSessionId = 0,
     } = props;
+    const activeAiCount =
+      props.mode === GameMode.HIDE_AND_SEEK ? clampAiCount(settings.aiCount) : 1;
     const { camera, controls, size, gl } = useThree();
     const viewportSizeRef = useRef({ width: size.width, height: size.height });
     viewportSizeRef.current.width = size.width;
@@ -323,6 +392,19 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       playerInside?: boolean;
       aiInside?: boolean;
       aiEmoji?: string;
+      ais?: Array<{
+        x: number;
+        y: number;
+        z: number;
+        rotY: number;
+        caught: boolean;
+        inside: boolean;
+        emoji: string;
+        stamina: number;
+        stunTimer: number;
+        rollTimer: number;
+        visual: Partial<VisualState>;
+      }>;
     }
     const [isFullReplayUI, setIsFullReplayUI] = useState(false);
     const prevFullReplayUIRef = useRef(false);
@@ -761,12 +843,93 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
     const chimneyPuffPulseRef = useRef({ seq: 0, x: 0, y: 0, z: 0 });
     const activeCarAlarmsRef = useRef<Map<string, number>>(new Map());
     const carAlarmCooldownRef = useRef<Map<string, number>>(new Map());
-    const matchStatsRef = useRef<MatchPlayerStats>(createEmptyMatchPlayerStats());
+    const internalMatchStatsRef = useRef<MatchPlayerStats>(createEmptyMatchPlayerStats());
+    const matchStatsRef = externalMatchStatsRef ?? internalMatchStatsRef;
     const wasClimbingPoleRef = useRef(false);
     const aiPerceivedPosScratchRef = useRef(new THREE.Vector3());
     const activeLadderPosRef = useRef<{ x: number; z: number } | null>(null);
     const playerXRayActiveRef = useRef(false);
     const aiXRayActiveRef = useRef(false);
+
+    // Multi-AI pre-allocated squad pool (Slot 0 wraps legacy primary refs; zero dynamic hooks)
+    const [extraAiEmojis, setExtraAiEmojis] = useState<[string, string, string]>(['', '', '']);
+    const extraAiEmojisRef = useRef<[string, string, string]>(['', '', '']);
+    const primaryPowerupsRef = useRef(createEmptyPowerupState());
+    const primaryCaughtRef = useRef(false);
+    const primaryCaughtAnimRef = useRef(0);
+    const primaryBinSpottedRef = useRef(false);
+    const slot0 = useMemo<AISlot>(
+      () => ({
+        index: 0,
+        color: '#ef4444',
+        label: 'IA 1',
+        context: aiContext,
+        doorState: aiDoorStateRef.current,
+        audioTracker: aiAudioTrackerRef.current,
+        powerups: primaryPowerupsRef.current,
+        characterGroupRef: aiCharacterGroup,
+        staminaGroupRef: aiStaminaGroup,
+        staminaFillRef: aiStaminaFill,
+        xrayActiveRef: aiXRayActiveRef,
+        playerSeesRef: playerSeesAiRef,
+        caught: false,
+        caughtAnimTimer: 0,
+        binSpottedPlayer: false,
+        fallLookTarget: new THREE.Vector3(),
+        outDir: new THREE.Vector3(0, 0, 1),
+        radarPulseTimer: 0,
+      }),
+      [aiContext],
+    );
+    const extraAiSlots = useMemo<AISlot[]>(
+      () => [createAISlot(1), createAISlot(2), createAISlot(3)],
+      [],
+    );
+    const aiSlots = useMemo<AISlot[]>(() => [slot0, ...extraAiSlots], [slot0, extraAiSlots]);
+    const aiSlotsRef = useRef<AISlot[]>(aiSlots);
+    aiSlotsRef.current = aiSlots;
+
+    // Powerups state & refs
+    const playerPowerupsRef = useRef(createEmptyPowerupState());
+    const powerupsRef = useRef<PowerupPickup[]>([]);
+    const [powerupList, setPowerupList] = useState<PowerupPickup[]>([]);
+    const powerupBurstEventRef = useRef<PowerupBurstEvent>({
+      seq: 0,
+      x: 0,
+      y: 0,
+      z: 0,
+      color: '#facc15',
+    });
+    const playerRadarPulseTimerRef = useRef(0);
+    const powerupHudSyncTimerRef = useRef(0);
+    const lastPowerupHudSigRef = useRef('');
+    const dangerPulseSyncTimerRef = useRef(0);
+    const lastDangerPulseRef = useRef(0);
+
+    // Multi-AI environment & VFX pools
+    const wheatAiPositionsRef = useRef<THREE.Vector4[]>([
+      new THREE.Vector4(9999, 0, 9999, 0),
+      new THREE.Vector4(9999, 0, 9999, 0),
+      new THREE.Vector4(9999, 0, 9999, 0),
+      new THREE.Vector4(9999, 0, 9999, 0),
+    ]);
+    const litBuildingIdsRef = useRef<Set<string>>(new Set());
+    const activeDoorAnimsRef = useRef<ActiveDoorAnimation[]>([]);
+    const catchImpactPoolRef = useRef<CatchImpactState[]>(
+      Array.from({ length: CATCH_IMPACT_POOL_SIZE }, () => ({
+        active: false,
+        elapsed: 0,
+        x: 0,
+        y: 0,
+        z: 0,
+        isPlayerCatcher: false,
+      })),
+    );
+    const alliedPositionsScratchRef = useRef<THREE.Vector3[]>([]);
+    const nearbyPowerupsScratchRef = useRef<
+      Array<{ x: number; y: number; z: number; type: PowerupType }>
+    >([]);
+    const catchMidAiPosRef = useRef(new THREE.Vector3());
 
     const buildingDoorsIndex = useMemo(() => {
       if (!mapData) {
@@ -896,8 +1059,59 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         playerLadderState.current.isWallClimbing = false;
         playerLadderState.current.wallClimbProgress = 0;
         playerLadderState.current.wallClimbDir.set(0, 0);
+
+        resetPlayerPhysicsTracking(spawn);
+        resetPowerupState(playerPowerupsRef.current);
+        writeActivePowerupsToVisual(
+          playerPowerupsRef.current,
+          (visualStateRef.current.activePowerups ??= {}),
+        );
+        visualStateRef.current.ghostAlpha = 1.0;
+        visualStateRef.current.isCaught = false;
+        visualStateRef.current.isCushionBouncing = false;
+        visualStateRef.current.velY = 0;
+        playerRadarPulseTimerRef.current = 0;
+        powerupHudSyncTimerRef.current = 0;
+        lastPowerupHudSigRef.current = '';
+        dangerPulseSyncTimerRef.current = 0;
+        lastDangerPulseRef.current = 0;
+        onActivePowerupsChange?.([]);
+        onDangerPulseChange?.(0);
+        onPowerupToast?.(null);
+
+        primaryCaughtRef.current = false;
+        primaryCaughtAnimRef.current = 0;
+        primaryBinSpottedRef.current = false;
+        litBuildingIdsRef.current.clear();
+        activeDoorAnimsRef.current = [];
+        for (let si = 0; si < MAX_AI_COUNT; si++) {
+          const sl = aiSlotsRef.current[si];
+          if (!sl) continue;
+          resetPowerupState(sl.powerups);
+          sl.caught = false;
+          sl.caughtAnimTimer = 0;
+          sl.binSpottedPlayer = false;
+          sl.radarPulseTimer = 0;
+          sl.audioTracker = createMovementAudioTracker();
+          sl.doorState = createEmptyAIDoorState();
+          sl.context.visualStateRef.current.roundOutcome = null;
+          sl.context.visualStateRef.current.isCaught = false;
+          sl.context.visualStateRef.current.ghostAlpha = 1.0;
+          sl.context.visualStateRef.current.velY = 0;
+          writeActivePowerupsToVisual(
+            sl.powerups,
+            (sl.context.visualStateRef.current.activePowerups ??= {}),
+          );
+          if (sl.characterGroupRef.current) {
+            sl.characterGroupRef.current.scale.set(1, 1, 1);
+            if (si > 0) sl.characterGroupRef.current.visible = false;
+          }
+          wheatAiPositionsRef.current[si].set(9999, 0, 9999, 0);
+        }
+        extraAiEmojisRef.current = ['', '', ''];
+        setExtraAiEmojis(['', '', '']);
       },
-      [syncLitBuildingId],
+      [syncLitBuildingId, onActivePowerupsChange, onDangerPulseChange, onPowerupToast, matchStatsRef],
     );
 
     // Initialization & Map Regeneration (ONLY when map-generation settings or mapId change)
@@ -1283,6 +1497,17 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         aiVisualStateRef.current.moveSpeed = 0;
         visualStateRef.current.roundOutcome = pWon ? 'celebrate' : 'cry';
         aiVisualStateRef.current.roundOutcome = pWon ? 'cry' : 'celebrate';
+        for (let si = 1; si < activeAiCount; si++) {
+          const sl = aiSlots[si];
+          sl.context.visualStateRef.current.isMoving = false;
+          sl.context.visualStateRef.current.moveSpeed = 0;
+          sl.context.visualStateRef.current.isCaught = false;
+          sl.context.visualStateRef.current.roundOutcome = pWon ? 'cry' : 'celebrate';
+          if (sl.characterGroupRef.current) {
+            sl.characterGroupRef.current.visible = true;
+            sl.characterGroupRef.current.scale.set(1, 1, 1);
+          }
+        }
       }
       if (status === GameStatus.PREP || status === GameStatus.IDLE) {
         if (
@@ -1297,6 +1522,9 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         lastRoundPlayerWonRef.current = null;
         visualStateRef.current.roundOutcome = null;
         aiVisualStateRef.current.roundOutcome = null;
+        for (let si = 1; si < MAX_AI_COUNT; si++) {
+          aiSlots[si].context.visualStateRef.current.roundOutcome = null;
+        }
         replayBufferRef.current = [];
         replaySampleAccRef.current = 0;
         replayClockRef.current = 0;
@@ -1318,6 +1546,8 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       props.match.scoreAI,
       props.mode,
       onReplayActiveChange,
+      activeAiCount,
+      aiSlots,
     ]);
 
     // Handle Match Start or Respawn (PREP status — guarded by roundSessionId so pause/resume in PREP doesn't respawn)
@@ -1340,7 +1570,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
 
         if (props.mode === GameMode.HIDE_AND_SEEK) {
           const pQuad = (Math.floor(Math.random() * 4) + 1) as 1 | 2 | 3 | 4;
-          const aiQuad = oppositeQuadrant(pQuad);
+          const aiQuads = selectDistinctAiQuadrants(pQuad, activeAiCount);
           const worldSize = mapData.worldSize;
           const halfSize = Math.floor(worldSize / 2);
 
@@ -1359,27 +1589,61 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
             isWaterLogic,
             pQuad,
           );
-          const aiSpawn = findSpawnPos(
-            worldSize,
-            halfSize,
-            mapData.tGrid,
-            mapData.collisionGrid,
-            mapData.wGrid,
-            isWaterLogic,
-            aiQuad,
-          );
+          const placedAiSpawns: THREE.Vector3[] = [];
+          for (let si = 0; si < activeAiCount; si++) {
+            let chosen = findSpawnPos(
+              worldSize,
+              halfSize,
+              mapData.tGrid,
+              mapData.collisionGrid,
+              mapData.wGrid,
+              isWaterLogic,
+              aiQuads[si],
+            );
+            for (let attempt = 0; attempt < 8; attempt++) {
+              const tooClosePlayer = chosen.distanceTo(pSpawn) < 6.0;
+              const tooCloseAlly = placedAiSpawns.some((o) => o.distanceTo(chosen) < 4.5);
+              if (!tooClosePlayer && !tooCloseAlly) break;
+              chosen = findSpawnPos(
+                worldSize,
+                halfSize,
+                mapData.tGrid,
+                mapData.collisionGrid,
+                mapData.wGrid,
+                isWaterLogic,
+                ((aiQuads[si] + attempt) % 4 + 1) as 1 | 2 | 3 | 4,
+              );
+            }
+            placedAiSpawns.push(chosen);
+          }
 
           resetPlayerState(
             pSpawn,
             false,
             shouldResetHomeownerAngerForRound(props.mode, props.match.currentRound),
           );
-          resetAIStateForRound(aiContext, aiSpawn, navGraph);
+          slot0.doorState = aiDoorStateRef.current;
+          slot0.audioTracker = aiAudioTrackerRef.current;
+          for (let si = 0; si < MAX_AI_COUNT; si++) {
+            const sl = aiSlots[si];
+            if (si < activeAiCount) {
+              resetAIStateForRound(sl.context, placedAiSpawns[si], navGraph);
+              resetPlayerPhysicsTracking(placedAiSpawns[si]);
+            } else {
+              sl.context.pos.current.set(0, -100, 0);
+              sl.caught = true;
+            }
+          }
+          onAiCatchProgress?.(
+            props.match.currentRound % 2 === 0 && activeAiCount > 1
+              ? { caught: 0, total: activeAiCount }
+              : null,
+          );
 
           if (navGraph) {
             const isPlayerHider = props.match.currentRound % 2 !== 0;
-            const hiderSpawn = isPlayerHider ? pSpawn : aiSpawn;
-            const seekerSpawn = isPlayerHider ? aiSpawn : pSpawn;
+            const hiderSpawn = isPlayerHider ? pSpawn : placedAiSpawns[0];
+            const seekerSpawn = isPlayerHider ? placedAiSpawns[0] : pSpawn;
             const generatedFlags = generateDistributedFlags(
               navGraph,
               hiderSpawn,
@@ -1389,12 +1653,33 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
             flagsRef.current = generatedFlags;
             setFlags(generatedFlags);
             onFlagsChange?.(0, REQUIRED_FLAGS);
+
+            const enabledTypes =
+              settingsRef.current.enabledPowerups && settingsRef.current.enabledPowerups.length > 0
+                ? settingsRef.current.enabledPowerups
+                : [...ALL_POWERUP_TYPES];
+            if (settingsRef.current.powerupsEnabled !== false && enabledTypes.length > 0) {
+              const density = settingsRef.current.powerupDensity ?? 'normal';
+              const count = POWERUP_DENSITY_COUNTS[density] ?? POWERUP_DENSITY_COUNTS.normal;
+              const generatedPowerups = generatePowerupSpawns(
+                navGraph,
+                [pSpawn, ...placedAiSpawns],
+                enabledTypes,
+                count,
+              );
+              powerupsRef.current = generatedPowerups;
+              setPowerupList(generatedPowerups);
+            } else {
+              powerupsRef.current = [];
+              setPowerupList([]);
+            }
           }
         } else {
           resetPlayerState(mapData.spawnPos);
           flagsRef.current = [];
           setFlags([]);
           onFlagsChange?.(0, REQUIRED_FLAGS);
+          onAiCatchProgress?.(null);
 
           const worldSize = mapData.worldSize;
           const halfSize = Math.floor(worldSize / 2);
@@ -1414,6 +1699,33 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
             aiQuad,
           );
           resetAIStateForRound(aiContext, aiSpawn, navGraph);
+          resetPlayerPhysicsTracking(aiSpawn);
+          for (let si = 1; si < MAX_AI_COUNT; si++) {
+            aiSlots[si].caught = true;
+            aiSlots[si].context.pos.current.set(0, -100, 0);
+          }
+
+          if (navGraph) {
+            const enabledTypes =
+              settingsRef.current.enabledPowerups && settingsRef.current.enabledPowerups.length > 0
+                ? settingsRef.current.enabledPowerups
+                : [...ALL_POWERUP_TYPES];
+            if (settingsRef.current.powerupsEnabled !== false && enabledTypes.length > 0) {
+              const density = settingsRef.current.powerupDensity ?? 'normal';
+              const count = POWERUP_DENSITY_COUNTS[density] ?? POWERUP_DENSITY_COUNTS.normal;
+              const generatedPowerups = generatePowerupSpawns(
+                navGraph,
+                [mapData.spawnPos, aiSpawn],
+                enabledTypes,
+                count,
+              );
+              powerupsRef.current = generatedPowerups;
+              setPowerupList(generatedPowerups);
+            } else {
+              powerupsRef.current = [];
+              setPowerupList([]);
+            }
+          }
         }
 
         fitCameraToMap();
@@ -1439,11 +1751,15 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       roundSessionId,
       props.mode,
       props.match.currentRound,
+      activeAiCount,
       onPrepComplete,
       onFlagsChange,
+      onAiCatchProgress,
       fitCameraToMap,
       navGraph,
       aiContext,
+      aiSlots,
+      slot0,
       resetPlayerState,
       camera,
     ]);
@@ -1803,6 +2119,30 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         aiStamina.current = THREE.MathUtils.lerp(f0.aStamina, f1.aStamina, alpha);
         aiStunTimer.current = THREE.MathUtils.lerp(f0.aStunTimer, f1.aStunTimer, alpha);
         aiRollTimer.current = THREE.MathUtils.lerp(f0.aRollTimer, f1.aRollTimer, alpha);
+        if (f1.ais) {
+          for (let si = 1; si < f1.ais.length && si < MAX_AI_COUNT; si++) {
+            const sl = aiSlots[si];
+            const s1 = f1.ais[si];
+            const s0 = f0.ais?.[si] ?? s1;
+            const sx = THREE.MathUtils.lerp(s0.x, s1.x, alpha);
+            const sy = THREE.MathUtils.lerp(s0.y, s1.y, alpha);
+            const sz = THREE.MathUtils.lerp(s0.z, s1.z, alpha);
+            sl.context.pos.current.set(sx, sy, sz);
+            if (sl.characterGroupRef.current) {
+              sl.characterGroupRef.current.visible = !s1.inside && !s1.caught;
+              sl.characterGroupRef.current.position.set(sx, sy, sz);
+              const dRotS = Math.atan2(Math.sin(s1.rotY - s0.rotY), Math.cos(s1.rotY - s0.rotY));
+              sl.characterGroupRef.current.rotation.y = s0.rotY + dRotS * alpha;
+            }
+            Object.assign(sl.context.visualStateRef.current, s1.visual);
+            sl.context.visualStateRef.current.moveSpeed = (s1.visual.moveSpeed ?? 0) * playbackRate;
+            sl.context.visualStateRef.current.roundOutcome = isCatchReplayEnd
+              ? seq.playerWon
+                ? 'cry'
+                : 'celebrate'
+              : null;
+          }
+        }
         syncCharacterStaminaBar(
           staminaFill.current,
           staminaGroup.current,
@@ -2200,6 +2540,32 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           aiStamina.current = THREE.MathUtils.lerp(f0.aStamina, f1.aStamina, alpha);
           aiStunTimer.current = THREE.MathUtils.lerp(f0.aStunTimer, f1.aStunTimer, alpha);
           aiRollTimer.current = THREE.MathUtils.lerp(f0.aRollTimer, f1.aRollTimer, alpha);
+          if (f1.ais) {
+            const isFullReplayEnd = rCtrl.time >= totalDuration - 0.05;
+            for (let si = 1; si < f1.ais.length && si < MAX_AI_COUNT; si++) {
+              const sl = aiSlots[si];
+              const s1 = f1.ais[si];
+              const s0 = f0.ais?.[si] ?? s1;
+              const sx = THREE.MathUtils.lerp(s0.x, s1.x, alpha);
+              const sy = THREE.MathUtils.lerp(s0.y, s1.y, alpha);
+              const sz = THREE.MathUtils.lerp(s0.z, s1.z, alpha);
+              sl.context.pos.current.set(sx, sy, sz);
+              if (sl.characterGroupRef.current) {
+                sl.characterGroupRef.current.visible = !s1.inside && !s1.caught;
+                sl.characterGroupRef.current.position.set(sx, sy, sz);
+                const dRotS = Math.atan2(Math.sin(s1.rotY - s0.rotY), Math.cos(s1.rotY - s0.rotY));
+                sl.characterGroupRef.current.rotation.y = s0.rotY + dRotS * alpha;
+              }
+              Object.assign(sl.context.visualStateRef.current, s1.visual);
+              sl.context.visualStateRef.current.isMoving = rCtrl.playing && !!s1.visual.isMoving;
+              sl.context.visualStateRef.current.moveSpeed = (s1.visual.moveSpeed ?? 0) * animRate;
+              sl.context.visualStateRef.current.roundOutcome = isFullReplayEnd
+                ? replayPlayerWon
+                  ? 'cry'
+                  : 'celebrate'
+                : null;
+            }
+          }
           syncCharacterStaminaBar(
             staminaFill.current,
             staminaGroup.current,
@@ -3237,6 +3603,61 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         stamina.current = Math.min(STAMINA_MAX, stamina.current + rate * dt);
       }
       const isPlayerEvicting = pDoor.phase === 'evicting' || playerJustFinishedEvict;
+      // --- POWERUPS STEP (Player & Active AIs) ---
+      const canTickPowerups =
+        status === GameStatus.PLAYING ||
+        (props.mode === GameMode.FREE && status === GameStatus.PREP);
+      const powerupDt = canTickPowerups ? dt : 0;
+      if (powerupDt > 0) {
+        stepPowerupState(playerPowerupsRef.current, powerupDt);
+        for (let si = 0; si < activeAiCount; si++) {
+          const sl = aiSlots[si];
+          if (!sl.caught) stepPowerupState(sl.powerups, powerupDt);
+        }
+        const pList = powerupsRef.current;
+        for (let pi = 0; pi < pList.length; pi++) {
+          const p = pList[pi];
+          if (!p.active && p.respawnTimer > 0) {
+            p.respawnTimer -= powerupDt;
+            if (p.respawnTimer <= 0) {
+              p.respawnTimer = 0;
+              p.active = true;
+            }
+          }
+        }
+      }
+      const playerPowerupMods = getPowerupModifiers(playerPowerupsRef.current);
+      const playerInvisibleNow = hasPowerup(playerPowerupsRef.current, 'invisibility');
+      const playerHasRadarNow = hasPowerup(playerPowerupsRef.current, 'radar');
+      writeActivePowerupsToVisual(
+        playerPowerupsRef.current,
+        (visualStateRef.current.activePowerups ??= {}),
+      );
+      visualStateRef.current.ghostAlpha = playerInvisibleNow ? 0.28 : 1.0;
+
+      if (playerHasRadarNow && canTickPowerups) {
+        playerRadarPulseTimerRef.current -= dt;
+        if (playerRadarPulseTimerRef.current <= 0) {
+          playerRadarPulseTimerRef.current = 2.2;
+          soundEffects.playSonarPulse();
+        }
+      } else {
+        playerRadarPulseTimerRef.current = 0;
+      }
+
+      if (onActivePowerupsChange) {
+        powerupHudSyncTimerRef.current += dt;
+        if (powerupHudSyncTimerRef.current >= 0.09) {
+          powerupHudSyncTimerRef.current = 0;
+          const items = getActivePowerupHudItems(playerPowerupsRef.current);
+          const sig = items.map((it) => `${it.type}:${it.remaining.toFixed(1)}`).join('|');
+          if (sig !== lastPowerupHudSigRef.current) {
+            lastPowerupHudSigRef.current = sig;
+            onActivePowerupsChange(items);
+          }
+        }
+      }
+
       const physicsOutput = doorIntercepted
         ? {
             isRunning: false,
@@ -3316,16 +3737,27 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
                     settings.worldSize,
                   ),
               ),
+            playerPowerupMods,
           );
+      visualStateRef.current.velY = playerVel.current.y;
+      visualStateRef.current.isCushionBouncing = Boolean(physicsOutput.cushionBounce);
 
-      // --- CAR ALARM TRIGGER & AI LURE ---
+      // --- CAR ALARM TRIGGER & AI LURE (simulation-time countdown) ---
       let nearbyCarAlarmActive = false;
-      const nowMs = performance.now();
+      if (carAlarmCooldownRef.current.size > 0) {
+        for (const [carId, remCd] of carAlarmCooldownRef.current.entries()) {
+          const nextCd = remCd - dt;
+          if (nextCd <= 0) carAlarmCooldownRef.current.delete(carId);
+          else carAlarmCooldownRef.current.set(carId, nextCd);
+        }
+      }
       if (activeCarAlarmsRef.current.size > 0) {
-        for (const [carId, expiresAt] of activeCarAlarmsRef.current.entries()) {
-          if (expiresAt <= nowMs) {
+        for (const [carId, remainingSec] of activeCarAlarmsRef.current.entries()) {
+          const nextRem = remainingSec - dt;
+          if (nextRem <= 0) {
             activeCarAlarmsRef.current.delete(carId);
           } else {
+            activeCarAlarmsRef.current.set(carId, nextRem);
             const c = buildingCars.find((item) => item.id === carId);
             if (
               c &&
@@ -3348,10 +3780,12 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           playerPos.current.z,
           buildingCars,
         );
-        if (triggeredCar && nowMs >= (carAlarmCooldownRef.current.get(triggeredCar.id) ?? 0)) {
-          const expiresAt = nowMs + CAR_ALARM_DURATION * 1000;
-          activeCarAlarmsRef.current.set(triggeredCar.id, expiresAt);
-          carAlarmCooldownRef.current.set(triggeredCar.id, expiresAt + CAR_ALARM_COOLDOWN * 1000);
+        if (triggeredCar && (carAlarmCooldownRef.current.get(triggeredCar.id) ?? 0) <= 0) {
+          activeCarAlarmsRef.current.set(triggeredCar.id, CAR_ALARM_DURATION);
+          carAlarmCooldownRef.current.set(
+            triggeredCar.id,
+            CAR_ALARM_DURATION + CAR_ALARM_COOLDOWN,
+          );
           soundEffects.playCarAlarm({ distance: 0, pan: 0 });
           nearbyCarAlarmActive = true;
           if (status === GameStatus.PLAYING) {
@@ -3362,19 +3796,98 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
             status === GameStatus.PLAYING &&
             props.mode === GameMode.HIDE_AND_SEEK
           ) {
-            if (
-              Math.hypot(
-                aiPos.current.x - triggeredCar.worldX,
-                aiPos.current.z - triggeredCar.worldZ,
-              ) <= 42
-            ) {
-              aiLastKnownPlayerPos.current.set(triggeredCar.worldX, 0, triggeredCar.worldZ);
-              aiHasLastKnownPlayerPos.current = true;
-              aiPath.current = [];
-              aiPathIndex.current = 0;
-              aiContext.heardEmojiTimer.current = 2.4;
-              setAiEmoji('❗');
+            for (let si = 0; si < activeAiCount; si++) {
+              const sl = aiSlots[si];
+              if (sl.caught) continue;
+              if (
+                Math.hypot(
+                  sl.context.pos.current.x - triggeredCar.worldX,
+                  sl.context.pos.current.z - triggeredCar.worldZ,
+                ) <= 42
+              ) {
+                sl.context.lastKnownPlayerPos.current.set(
+                  triggeredCar.worldX,
+                  0,
+                  triggeredCar.worldZ,
+                );
+                sl.context.hasLastKnownPlayerPos.current = true;
+                sl.context.path.current = [];
+                sl.context.pathIndex.current = 0;
+                sl.context.heardEmojiTimer.current = 2.4;
+                if (si === 0) setAiEmoji('❗');
+              }
             }
+          }
+        }
+      }
+
+      // --- POWERUP PICKUP COLLECTION (Player & Active AIs) ---
+      const nearbyPwrScratch = nearbyPowerupsScratchRef.current;
+      nearbyPwrScratch.length = 0;
+      if (powerupsRef.current.length > 0 && canTickPowerups) {
+        const pickRadSq = POWERUP_PICKUP_RADIUS * POWERUP_PICKUP_RADIUS;
+        for (let pi = 0; pi < powerupsRef.current.length; pi++) {
+          const p = powerupsRef.current[pi];
+          if (!p.active) continue;
+
+          if (pDoor.phase === 'outside') {
+            const dxP = playerPos.current.x - p.x;
+            const dzP = playerPos.current.z - p.z;
+            const dyP = Math.abs(playerPos.current.y - p.y);
+            if (dxP * dxP + dzP * dzP <= pickRadSq && dyP <= 2.2) {
+              p.active = false;
+              p.respawnTimer = POWERUP_RESPAWN_DURATION;
+              applyPowerup(playerPowerupsRef.current, p.type);
+              const meta = POWERUP_META[p.type];
+              powerupBurstEventRef.current = {
+                seq: powerupBurstEventRef.current.seq + 1,
+                x: p.x,
+                y: p.y,
+                z: p.z,
+                color: meta.color,
+              };
+              soundEffects.playPowerupCollect(p.type);
+              if (status === GameStatus.PLAYING) {
+                matchStatsRef.current.powerupsCollected =
+                  (matchStatsRef.current.powerupsCollected ?? 0) + 1;
+              }
+              onPowerupToast?.(`${meta.emoji} ${meta.label}!`);
+              continue;
+            }
+          }
+
+          let aiCollected = false;
+          if (status === GameStatus.PLAYING && props.mode === GameMode.HIDE_AND_SEEK) {
+            for (let si = 0; si < activeAiCount; si++) {
+              const sl = aiSlots[si];
+              if (sl.caught || sl.doorState.phase !== 'outside') continue;
+              const aPos = sl.context.pos.current;
+              const dxA = aPos.x - p.x;
+              const dzA = aPos.z - p.z;
+              const dyA = Math.abs(aPos.y - p.y);
+              if (dxA * dxA + dzA * dzA <= pickRadSq && dyA <= 2.2) {
+                p.active = false;
+                p.respawnTimer = POWERUP_RESPAWN_DURATION;
+                applyPowerup(sl.powerups, p.type);
+                const meta = POWERUP_META[p.type];
+                powerupBurstEventRef.current = {
+                  seq: powerupBurstEventRef.current.seq + 1,
+                  x: p.x,
+                  y: p.y,
+                  z: p.z,
+                  color: meta.color,
+                };
+                const distToP = aPos.distanceTo(playerPos.current);
+                if (distToP < 36) {
+                  soundEffects.playPowerupCollect(p.type, { distance: distToP });
+                }
+                aiCollected = true;
+                break;
+              }
+            }
+          }
+          if (!aiCollected && p.active) {
+            nearbyPwrScratch.push({ x: p.x, y: p.y, z: p.z, type: p.type });
           }
         }
       }
@@ -3564,10 +4077,35 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         playerIsRunning: physicsOutput.isRunning,
         playerIsRolling: physicsOutput.isRolling,
         assist: aiAssistRef.current,
+        isSeekerOverride: !isPlayerSeeker && props.mode === GameMode.HIDE_AND_SEEK,
+        playerInvisible: playerInvisibleNow,
+        radarRevealPlayer: hasPowerup(slot0.powerups, 'radar'),
+        aiIndex: 0,
+        aiTotal: activeAiCount,
+        alliedAiPositions: (() => {
+          const arr = alliedPositionsScratchRef.current;
+          arr.length = 0;
+          for (let ai = 1; ai < activeAiCount; ai++) {
+            const ally = aiSlots[ai];
+            if (!ally.caught && ally.doorState.phase === 'outside') {
+              arr.push(ally.context.pos.current);
+            }
+          }
+          return arr;
+        })(),
+        nearbyPowerups: nearbyPwrScratch,
       });
 
-      const aiDoorIntercepted = aiDoorStateRef.current.phase !== 'outside';
-      if (aiDoorIntercepted) {
+      const slot0PowerupMods = getPowerupModifiers(slot0.powerups);
+      const slot0InvisibleNow = hasPowerup(slot0.powerups, 'invisibility');
+      writeActivePowerupsToVisual(
+        slot0.powerups,
+        (aiVisualStateRef.current.activePowerups ??= {}),
+      );
+      aiVisualStateRef.current.ghostAlpha = slot0InvisibleNow ? 0.12 : 1.0;
+
+      const aiDoorIntercepted = slot0.caught || aiDoorStateRef.current.phase !== 'outside';
+      if (aiDoorIntercepted && !slot0.caught) {
         const rate =
           aiDoorStateRef.current.phase === 'inside' ? STAMINA_RECOVERY_IDLE : STAMINA_RECOVERY_WALK;
         aiStamina.current = Math.min(STAMINA_MAX, aiStamina.current + rate * dt);
@@ -3644,9 +4182,11 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
                     settings.worldSize,
                   ),
               ),
+            slot0PowerupMods,
           );
 
-      aiNoiseLevelRef.current = canPerceiveOpponent ? (aiPhysicsOutput.noiseLevel ?? 0) : 0;
+      aiNoiseLevelRef.current =
+        canPerceiveOpponent && !slot0.caught ? (aiPhysicsOutput.noiseLevel ?? 0) : 0;
 
       // AI Door Shortcuts & Evasion Jukes through multi-door buildings
       const aiDoorState = aiDoorStateRef.current;
@@ -3917,7 +4457,8 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         }
       }
 
-      syncAIVisualsAndGaze(
+      slot0.doorState = aiDoorStateRef.current;
+      const slot0Gaze = syncAIVisualsAndGaze(
         aiContext,
         aiPhysicsOutput,
         decision.aiInput,
@@ -3943,8 +4484,469 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           playerLookAtTarget,
           playerSeesAiRef,
           onEmojiChange: setAiEmoji,
+          aiIsIndoors: aiDoorStateRef.current.phase === 'inside',
+          aiIsCaught: slot0.caught,
+          aiInvisible: slot0InvisibleNow,
+          playerHasRadar: playerHasRadarNow,
+          deferPlayerGaze: true,
         },
       );
+
+      // Aggregate multi-AI gaze, wheat parting, indoor lighting, door animations, and danger pulse
+      let playerSeesAnyAi = slot0Gaze.playerSeesAi && !slot0.caught;
+      let nearestVisibleAiDist = playerSeesAnyAi && slot0Gaze.distBetween <= 16.0 ? slot0Gaze.distBetween : Infinity;
+      let nearestVisibleAiPos: THREE.Vector3 | null =
+        nearestVisibleAiDist < Infinity ? aiPos.current : null;
+
+      let closestSeekerDist =
+        !isPlayerSeeker && !slot0.caught && slot0.doorState.phase === 'outside'
+          ? slot0Gaze.distBetween
+          : Infinity;
+
+      const litSet = litBuildingIdsRef.current;
+      litSet.clear();
+      if (pDoor.phase === 'inside' && pDoor.buildingId) litSet.add(pDoor.buildingId);
+      if (aiDoorStateRef.current.phase === 'inside' && aiDoorStateRef.current.buildingId) {
+        litSet.add(aiDoorStateRef.current.buildingId);
+      }
+
+      const wheatArr = wheatAiPositionsRef.current;
+      wheatArr[0].set(
+        aiPos.current.x,
+        aiPos.current.y,
+        aiPos.current.z,
+        !slot0.caught && aiDoorStateRef.current.phase === 'outside' && (alwaysShowAI || slot0Gaze.playerSeesAi)
+          ? 1.0
+          : 0.0,
+      );
+
+      const extraDoorAnims = activeDoorAnimsRef.current;
+      extraDoorAnims.length = 0;
+
+      // Extra AI slots (1..activeAiCount-1)
+      let emojisChanged = false;
+      const nextExtraEmojis = extraAiEmojisRef.current;
+      for (let si = 1; si < MAX_AI_COUNT; si++) {
+        const sl = aiSlots[si];
+        if (si >= activeAiCount) {
+          wheatArr[si].set(9999, 0, 9999, 0);
+          if (sl.characterGroupRef.current && sl.characterGroupRef.current.visible) {
+            sl.characterGroupRef.current.visible = false;
+          }
+          continue;
+        }
+        if (sl.caught) {
+          if (sl.caughtAnimTimer > 0) {
+            sl.caughtAnimTimer = Math.max(0, sl.caughtAnimTimer - dt);
+            if (sl.characterGroupRef.current) {
+              sl.characterGroupRef.current.visible = sl.caughtAnimTimer > 0;
+            }
+          } else if (sl.characterGroupRef.current && sl.characterGroupRef.current.visible) {
+            sl.characterGroupRef.current.visible = false;
+          }
+          sl.context.noiseLevelRef.current = 0;
+          sl.playerSeesRef.current = false;
+          wheatArr[si].set(9999, 0, 9999, 0);
+          continue;
+        }
+
+        const slCtx = sl.context;
+        const slInvis = hasPowerup(sl.powerups, 'invisibility');
+        const slRadar = hasPowerup(sl.powerups, 'radar');
+        writeActivePowerupsToVisual(sl.powerups, (slCtx.visualStateRef.current.activePowerups ??= {}));
+        slCtx.visualStateRef.current.ghostAlpha = slInvis ? 0.12 : 1.0;
+
+        // Per-slot hide-prop bin spotting
+        let slSpotsProp = false;
+        if (playerInHideProp && pDoor.hideProp) {
+          const hp = pDoor.hideProp;
+          const distP = Math.hypot(slCtx.pos.current.x - hp.worldX, slCtx.pos.current.z - hp.worldZ);
+          const fresh = canAiSpotPlayerInHideProp(
+            hp,
+            slCtx.pos.current.x,
+            slCtx.pos.current.y,
+            slCtx.pos.current.z,
+            Boolean(slCtx.visualStateRef.current.isRunning),
+            slCtx.smoothedMoveSpeed.current,
+            slCtx.isRolling.current,
+            mapData.collisionGrid,
+          );
+          if (hp.kind === 'bin') {
+            if (fresh) sl.binSpottedPlayer = true;
+            else if (distP > HIDE_PROP_SPOT_RANGE) sl.binSpottedPlayer = false;
+            slSpotsProp =
+              fresh ||
+              (sl.binSpottedPlayer &&
+                distP <= HIDE_PROP_SPOT_RANGE &&
+                mapData.collisionGrid.hasLineOfSight3D(
+                  slCtx.pos.current.x,
+                  slCtx.pos.current.y + BIN_SPOT_EYE_HEIGHT,
+                  slCtx.pos.current.z,
+                  hp.worldX,
+                  HIDE_PROP_PEEK_HEAD_Y,
+                  hp.worldZ,
+                ));
+          } else {
+            slSpotsProp = fresh;
+          }
+        }
+
+        const allies = alliedPositionsScratchRef.current;
+        allies.length = 0;
+        for (let oi = 0; oi < activeAiCount; oi++) {
+          if (oi === si) continue;
+          const other = aiSlots[oi];
+          if (!other.caught && other.doorState.phase === 'outside') {
+            allies.push(other.context.pos.current);
+          }
+        }
+
+        const slDecision = updateAIDecisionAndInput(slCtx, {
+          dt,
+          status: isPrepIntro ? GameStatus.PAUSED : status,
+          mode: props.mode,
+          currentRound: props.match.currentRound,
+          worldSize: settings.worldSize,
+          addDestinationMode: false,
+          playerPos:
+            slSpotsProp && pDoor.hideProp
+              ? aiPerceivedPosScratchRef.current.set(pDoor.hideProp.worldX, 0, pDoor.hideProp.worldZ)
+              : playerPos.current,
+          playerVel: playerVel.current,
+          playerNoiseLevel:
+            !canPerceiveOpponent && !isPlayerSeeker
+              ? 0
+              : Math.max(physicsOutput.noiseLevel ?? 0, nearbyCarAlarmActive ? CAR_ALARM_NOISE : 0),
+          collisionGrid: mapData.collisionGrid,
+          bGrid: mapData.bGrid,
+          wGrid: mapData.wGrid,
+          ladderZones: mapData.ladderZones ?? [],
+          navGraph,
+          onEmojiChange: (emoji) => {
+            if (nextExtraEmojis[si - 1] !== emoji) {
+              nextExtraEmojis[si - 1] = emoji;
+              emojisChanged = true;
+            }
+          },
+          activeFlags: status === GameStatus.PLAYING ? flagsRef.current : undefined,
+          playerHiddenInWheat:
+            !playerInHideProp &&
+            playerPos.current.y < 0.6 &&
+            wheatCells.has(
+              worldToIndex(playerPos.current.x, Math.floor(settings.worldSize / 2), settings.worldSize) *
+                settings.worldSize +
+                worldToIndex(playerPos.current.z, Math.floor(settings.worldSize / 2), settings.worldSize),
+            ) &&
+            !!visualStateRef.current.isHiding &&
+            !physicsOutput.pMoving,
+          playerHidePropVisibility: playerInHideProp
+            ? slSpotsProp
+              ? 'spotted'
+              : 'concealed'
+            : 'none',
+          wheatCells,
+          playerSpeed: smoothedMoveSpeed.current,
+          playerIsRunning: physicsOutput.isRunning,
+          playerIsRolling: physicsOutput.isRolling,
+          assist: aiAssistRef.current,
+          isSeekerOverride: !isPlayerSeeker && props.mode === GameMode.HIDE_AND_SEEK,
+          playerInvisible: playerInvisibleNow,
+          radarRevealPlayer: slRadar,
+          aiIndex: si,
+          aiTotal: activeAiCount,
+          alliedAiPositions: allies,
+          nearbyPowerups: nearbyPwrScratch,
+        });
+
+        const slDoor = sl.doorState;
+        if (slDoor.cooldown > 0) slDoor.cooldown = Math.max(0, slDoor.cooldown - dt);
+        const slDoorIntercepted = slDoor.phase !== 'outside';
+        if (slDoorIntercepted) {
+          const rate = slDoor.phase === 'inside' ? STAMINA_RECOVERY_IDLE : STAMINA_RECOVERY_WALK;
+          slCtx.stamina.current = Math.min(STAMINA_MAX, slCtx.stamina.current + rate * dt);
+        }
+
+        const slPhys = slDoorIntercepted
+          ? {
+              isRunning: false,
+              isCharging: false,
+              isRolling: false,
+              pMoving: slDoor.phase === 'entering' || slDoor.phase === 'exiting',
+              pDir: doorScratchVec.set(slCtx.lastDir.current.x, 0, slCtx.lastDir.current.y),
+              effectiveStunned: false,
+              isStumbling: false,
+              isGrounded: true,
+              isClimbing: false,
+              ladderFaceAngle: 0,
+              isLadderSliding: false,
+              isNearLadder: false,
+              isLadderHanging: false,
+              isLadderMounting: false,
+              noiseLevel: 0,
+              landingFactor: 0,
+              fallDistance: 0,
+              justLanded: false,
+              isWallClimbing: false,
+              wallClimbProgress: 0,
+            }
+          : updatePlayerPhysics(
+              dt,
+              slCtx.pos.current,
+              slCtx.vel.current,
+              slCtx.isGrounded,
+              slCtx.isCharging,
+              slCtx.landingAnimTimer,
+              slCtx.jumpDelayTimer,
+              slCtx.airTimeHighPoint,
+              slCtx.stamina,
+              slCtx.stunTimer,
+              slCtx.stunTimer.current > 0,
+              dummyKeysRef,
+              slCtx.lastDir,
+              slCtx.jumpPressedPrev,
+              settings.playerSpeed,
+              mapData.collisionGrid,
+              mapData.bGrid,
+              mapData.wGrid,
+              settings.worldSize,
+              slDecision.aiCanMove,
+              slCtx.rollTimer,
+              slCtx.jumpBufferTimer,
+              slCtx.isRolling,
+              slCtx.stumbleTimer,
+              slCtx.stumbleVelocity,
+              camera,
+              slCtx.lastFallDist,
+              mapData.riverOrientation ?? -1,
+              settings.riverFlow,
+              mapData.ladderZones ?? [],
+              slDecision.aiInput,
+              slCtx.ladderState,
+              slCtx.pos.current.y < 0.6 &&
+                wheatCells.has(
+                  worldToIndex(slCtx.pos.current.x, Math.floor(settings.worldSize / 2), settings.worldSize) *
+                    settings.worldSize +
+                    worldToIndex(slCtx.pos.current.z, Math.floor(settings.worldSize / 2), settings.worldSize),
+                ),
+              getPowerupModifiers(sl.powerups),
+            );
+
+        slCtx.noiseLevelRef.current = canPerceiveOpponent ? (slPhys.noiseLevel ?? 0) : 0;
+
+        // Per-slot audio tracking & stereo playback
+        if (canPerceiveOpponent && slDoor.phase === 'outside') {
+          const sIx = worldToIndex(
+            slCtx.pos.current.x,
+            Math.floor(settings.worldSize / 2),
+            settings.worldSize,
+          );
+          const sIz = worldToIndex(
+            slCtx.pos.current.z,
+            Math.floor(settings.worldSize / 2),
+            settings.worldSize,
+          );
+          const sSurf = mapData.sGrid[sIx]?.[sIz] ?? 0;
+          const sSurfaceKind = resolveSurfaceKind(sSurf, slCtx.pos.current.y);
+          const slInWheatNow =
+            slCtx.pos.current.y < 0.6 && wheatCells.has(sIx * settings.worldSize + sIz);
+          const distP = slCtx.pos.current.distanceTo(playerPos.current);
+          if (distP < 36) {
+            const slEvents = advanceMovementAudioTracker(sl.audioTracker, {
+              dt,
+              surface: sSurfaceKind,
+              isMoving: slPhys.pMoving,
+              isRunning: slPhys.isRunning,
+              isGrounded: slPhys.isGrounded,
+              isRolling: slPhys.isRolling,
+              isStunned: slPhys.effectiveStunned,
+              isClimbing: slPhys.isClimbing,
+              isLadderSliding: slPhys.isLadderSliding,
+              isWallClimbing: slPhys.isWallClimbing,
+              justLanded: slPhys.justLanded,
+              fallDistance: slPhys.fallDistance,
+              velY: slCtx.vel.current.y,
+              moveSpeed: slCtx.smoothedMoveSpeed.current,
+            });
+            if (
+              distP < 24.0 &&
+              (slEvents.jump ||
+                slEvents.land ||
+                slEvents.footstep ||
+                slEvents.ladderStep ||
+                slEvents.wallClimb)
+            ) {
+              const dxSl = slCtx.pos.current.x - playerPos.current.x;
+              const dzSl = slCtx.pos.current.z - playerPos.current.z;
+              audioCamRightRef.current.set(1, 0, 0).applyQuaternion(camera.quaternion);
+              audioCamRightRef.current.y = 0;
+              const rightLen = Math.hypot(audioCamRightRef.current.x, audioCamRightRef.current.z);
+              const invDist = distP > 0.01 ? 1 / distP : 0;
+              const pan =
+                rightLen > 0.01
+                  ? (dxSl * invDist * (audioCamRightRef.current.x / rightLen) +
+                      dzSl * invDist * (audioCamRightRef.current.z / rightLen)) *
+                    0.85
+                  : 0;
+
+              if (slEvents.jump) {
+                soundEffects.playJump({
+                  surface: sSurfaceKind,
+                  isRunning: slPhys.isRunning,
+                  distance: distP,
+                  pan,
+                  isOpponent: true,
+                });
+              }
+              if (slEvents.land) {
+                soundEffects.playLand({
+                  surface: sSurfaceKind,
+                  fallDistance: slEvents.fallDistance,
+                  isRolling: slPhys.isRolling,
+                  isHardImpact: slPhys.effectiveStunned,
+                  distance: distP,
+                  pan,
+                  isOpponent: true,
+                });
+              }
+              if (slEvents.footstep && !hasPowerup(sl.powerups, 'invisibility')) {
+                soundEffects.playFootstep({
+                  surface: sSurfaceKind,
+                  speedRatio: slEvents.speedRatio,
+                  isRunning: slPhys.isRunning,
+                  isInWheat: slInWheatNow,
+                  stepIndex: slEvents.stepIndex,
+                  distance: distP,
+                  pan,
+                  isOpponent: true,
+                });
+              }
+              if (slEvents.ladderStep) {
+                soundEffects.playLadderStep({
+                  isSliding: slEvents.ladderSliding,
+                  stepIndex: slEvents.ladderStepIndex,
+                  distance: distP,
+                  pan,
+                  isOpponent: true,
+                });
+              }
+              if (slEvents.wallClimb) {
+                soundEffects.playWallClimb({ distance: distP, pan, isOpponent: true });
+              }
+            }
+          }
+        }
+
+        // Update transform
+        if (sl.characterGroupRef.current && slDoor.phase === 'outside') {
+          sl.characterGroupRef.current.position.copy(slCtx.pos.current);
+          const onLad =
+            slPhys.isClimbing || slPhys.isLadderSliding || slPhys.isLadderHanging || slPhys.isLadderMounting;
+          if (onLad) {
+            const diff = Math.atan2(
+              Math.sin(slPhys.ladderFaceAngle - sl.characterGroupRef.current.rotation.y),
+              Math.cos(slPhys.ladderFaceAngle - sl.characterGroupRef.current.rotation.y),
+            );
+            sl.characterGroupRef.current.rotation.y += diff * Math.min(1, dt * 12);
+          } else if ((slPhys.pMoving || slCtx.searchLookTimer.current > 0) && !slPhys.effectiveStunned) {
+            const targetAngle = Math.atan2(slPhys.pDir.x, slPhys.pDir.z);
+            const diff = Math.atan2(
+              Math.sin(targetAngle - sl.characterGroupRef.current.rotation.y),
+              Math.cos(targetAngle - sl.characterGroupRef.current.rotation.y),
+            );
+            sl.characterGroupRef.current.rotation.y += diff * Math.min(1, dt * 10);
+          }
+        }
+
+        // Light building if inside
+        if (slDoor.phase === 'inside' && slDoor.buildingId) {
+          litSet.add(slDoor.buildingId);
+        }
+
+        const slGaze = syncAIVisualsAndGaze(
+          slCtx,
+          slPhys,
+          slDecision.aiInput,
+          slDecision.aiHasVisualContact,
+          slDecision.aiHasHeardNoise,
+          slDecision.isAISeeker,
+          {
+            dt,
+            status,
+            mode: props.mode,
+            worldSize: settings.worldSize,
+            sGrid: mapData.sGrid,
+            wheatCells,
+            playerPos: playerPos.current,
+            playerSpeed: smoothedMoveSpeed.current,
+            playerIsRunning: physicsOutput.isRunning,
+            playerIsRolling: physicsOutput.isRolling,
+            collisionGrid: mapData.collisionGrid,
+            alwaysShowAI,
+            aiCharacterGroup: sl.characterGroupRef.current,
+            aiStaminaFill: sl.staminaFillRef.current,
+            aiStaminaGroup: sl.staminaGroupRef.current,
+            playerLookAtTarget,
+            playerSeesAiRef: sl.playerSeesRef,
+            onEmojiChange: (emoji) => {
+              if (nextExtraEmojis[si - 1] !== emoji) {
+                nextExtraEmojis[si - 1] = emoji;
+                emojisChanged = true;
+              }
+            },
+            aiIsIndoors: slDoor.phase === 'inside',
+            aiIsCaught: sl.caught,
+            aiInvisible: slInvis,
+            playerHasRadar: playerHasRadarNow,
+            deferPlayerGaze: true,
+          },
+        );
+        sl.playerSeesRef.current = slGaze.playerSeesAi;
+
+        if (slGaze.playerSeesAi) {
+          playerSeesAnyAi = true;
+          if (slGaze.distBetween <= 16.0 && slGaze.distBetween < nearestVisibleAiDist) {
+            nearestVisibleAiDist = slGaze.distBetween;
+            nearestVisibleAiPos = slCtx.pos.current;
+          }
+        }
+        if (!isPlayerSeeker && slDoor.phase === 'outside' && slGaze.distBetween < closestSeekerDist) {
+          closestSeekerDist = slGaze.distBetween;
+        }
+        wheatArr[si].set(
+          slCtx.pos.current.x,
+          slCtx.pos.current.y,
+          slCtx.pos.current.z,
+          slDoor.phase === 'outside' && (alwaysShowAI || slGaze.playerSeesAi) ? 1.0 : 0.0,
+        );
+      }
+      if (emojisChanged) {
+        setExtraAiEmojis([nextExtraEmojis[0], nextExtraEmojis[1], nextExtraEmojis[2]]);
+      }
+
+      playerSeesAiRef.current = playerSeesAnyAi;
+      playerLookAtTarget.current = nearestVisibleAiPos;
+
+      // Danger proximity pulse when player is Hider and Seekers close in (< 14m)
+      if (onDangerPulseChange) {
+        const nextDanger =
+          status === GameStatus.PLAYING &&
+          props.mode === GameMode.HIDE_AND_SEEK &&
+          !isPlayerSeeker &&
+          closestSeekerDist < 14.0
+            ? Math.max(0, Math.min(1, 1.0 - closestSeekerDist / 14.0))
+            : 0;
+        dangerPulseSyncTimerRef.current += dt;
+        if (
+          dangerPulseSyncTimerRef.current >= 0.1 ||
+          (nextDanger === 0 && lastDangerPulseRef.current !== 0)
+        ) {
+          dangerPulseSyncTimerRef.current = 0;
+          if (Math.abs(nextDanger - lastDangerPulseRef.current) > 0.03) {
+            lastDangerPulseRef.current = nextDanger;
+            onDangerPulseChange(nextDanger);
+          }
+        }
+      }
 
       // Gaze Priority (highest -> lowest):
       // 1. Falling landing spot  2. Other character  3. Nearby ladder
@@ -4248,7 +5250,6 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
         flagsRef.current.length > 0
       ) {
         const isPlayerHider = props.match.currentRound % 2 !== 0;
-        const hiderPos = isPlayerHider ? playerPos.current : aiPos.current;
         let collectedCount = 0;
         let newlyCollected = false;
 
@@ -4258,10 +5259,27 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
             collectedCount++;
             continue;
           }
-          const dx = hiderPos.x - flag.x;
-          const dz = hiderPos.z - flag.z;
-          const dy = Math.abs(hiderPos.y - flag.y);
-          if (dx * dx + dz * dz < 2.56 && dy < 2.2) {
+          let touched = false;
+          if (isPlayerHider) {
+            const dx = playerPos.current.x - flag.x;
+            const dz = playerPos.current.z - flag.z;
+            const dy = Math.abs(playerPos.current.y - flag.y);
+            touched = dx * dx + dz * dz < 2.56 && dy < 2.2;
+          } else {
+            for (let si = 0; si < activeAiCount; si++) {
+              const sl = aiSlots[si];
+              if (sl.caught) continue;
+              const hp = sl.context.pos.current;
+              const dx = hp.x - flag.x;
+              const dz = hp.z - flag.z;
+              const dy = Math.abs(hp.y - flag.y);
+              if (dx * dx + dz * dz < 2.56 && dy < 2.2) {
+                touched = true;
+                break;
+              }
+            }
+          }
+          if (touched) {
             flag.collected = true;
             collectedCount++;
             newlyCollected = true;
@@ -4304,6 +5322,25 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
             if (flagsRef.current[fi].collected) collectedFlagsMask |= 1 << fi;
           }
           const buf = replayBufferRef.current;
+          const recordedAis =
+            activeAiCount > 1
+              ? aiSlots.slice(0, activeAiCount).map((sl, si) => ({
+                  x: sl.context.pos.current.x,
+                  y: sl.context.pos.current.y,
+                  z: sl.context.pos.current.z,
+                  rotY: sl.characterGroupRef.current?.rotation.y ?? 0,
+                  caught: sl.caught,
+                  inside: sl.doorState.phase === 'inside',
+                  emoji: si === 0 ? aiEmojiRef.current : (extraAiEmojisRef.current[si - 1] ?? ''),
+                  stamina: sl.context.stamina.current,
+                  stunTimer: sl.context.stunTimer.current,
+                  rollTimer: sl.context.rollTimer.current,
+                  visual: {
+                    ...sl.context.visualStateRef.current,
+                    moveSpeed: sl.context.smoothedMoveSpeed.current,
+                  },
+                }))
+              : undefined;
           buf.push({
             t: replayClockRef.current,
             px: playerPos.current.x,
@@ -4328,6 +5365,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
             playerInside: pDoor.phase === 'inside',
             aiInside: aiDoorStateRef.current.phase === 'inside',
             aiEmoji: aiEmojiRef.current,
+            ais: recordedAis,
           });
           if (buf.length > 2000) {
             buf.shift();
@@ -4418,38 +5456,25 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           aiDoor.timer = 0;
         }
 
-        const caughtInSameBuilding =
-          playerIndoors &&
-          pDoor.buildingId !== null &&
-          aiDoor.phase === 'inside' &&
-          aiDoor.buildingId === pDoor.buildingId;
-        const dist = playerPos.current.distanceTo(aiPos.current);
-        const playerHiddenInUnspottedBin =
-          !isPlayerCatcher &&
-          pDoor.phase === 'prop-hiding' &&
-          pDoor.hideProp?.kind === 'bin' &&
-          !pDoor.binSpottedByAi;
         const catchThreshold =
           pDoor.phase === 'prop-hiding' ||
           pDoor.phase === 'prop-entering' ||
           pDoor.phase === 'prop-exiting'
             ? 2.75
             : 1.8;
-        const caughtOutside =
-          !playerIndoors &&
-          !playerHiddenInUnspottedBin &&
-          aiDoor.phase === 'outside' &&
-          dist < catchThreshold;
 
-        if (caughtInSameBuilding || caughtOutside) {
+        const triggerFinalCatch = (catchingSlot: AISlot) => {
           roundEndedRef.current = true;
-          if (caughtInSameBuilding) {
-            if (characterGroup.current) characterGroup.current.visible = true;
-            if (aiCharacterGroup.current) aiCharacterGroup.current.visible = true;
-            selectedExitDoorRef.current = null;
+          const midX = (playerPos.current.x + catchingSlot.context.pos.current.x) * 0.5;
+          const midY = (playerPos.current.y + catchingSlot.context.pos.current.y) * 0.5;
+          const midZ = (playerPos.current.z + catchingSlot.context.pos.current.z) * 0.5;
+          catchMidAiPosRef.current.copy(catchingSlot.context.pos.current);
+          if (characterGroup.current) characterGroup.current.visible = true;
+          if (catchingSlot.characterGroupRef.current) {
+            catchingSlot.characterGroupRef.current.visible = true;
           }
+          selectedExitDoorRef.current = null;
 
-          // Capture exact touch frame and trigger 1s freeze-zoom + 3s replay
           const cutoff = replayClockRef.current - 3.0;
           const snapshot = replayBufferRef.current.filter((f) => f.t >= cutoff);
           let catchFlagsMask = 0;
@@ -4485,6 +5510,27 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
             playerInside: false,
             aiInside: false,
             aiEmoji: aiEmojiRef.current,
+            ais:
+              activeAiCount > 1
+                ? aiSlots.slice(0, activeAiCount).map((sl, si) => ({
+                    x: sl.context.pos.current.x,
+                    y: sl.context.pos.current.y,
+                    z: sl.context.pos.current.z,
+                    rotY: sl.characterGroupRef.current?.rotation.y ?? 0,
+                    caught: sl.caught,
+                    inside: false,
+                    emoji: si === 0 ? aiEmojiRef.current : (extraAiEmojisRef.current[si - 1] ?? ''),
+                    stamina: sl.context.stamina.current,
+                    stunTimer: sl.context.stunTimer.current,
+                    rollTimer: sl.context.rollTimer.current,
+                    visual: {
+                      ...sl.context.visualStateRef.current,
+                      isMoving: false,
+                      isRunning: false,
+                      moveSpeed: 0,
+                    },
+                  }))
+                : undefined,
           });
 
           lastRoundPlayerWonRef.current = isPlayerCatcher;
@@ -4495,9 +5541,9 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
             replayTime: 0,
             holdElapsed: 0,
             playerWon: isPlayerCatcher,
-            catchMidX: (playerPos.current.x + aiPos.current.x) * 0.5,
-            catchMidY: (playerPos.current.y + aiPos.current.y) * 0.5,
-            catchMidZ: (playerPos.current.z + aiPos.current.z) * 0.5,
+            catchMidX: midX,
+            catchMidY: midY,
+            catchMidZ: midZ,
             startZoom:
               camera instanceof THREE.OrthographicCamera ? camera.zoom : settings.cameraZoom,
             frames: snapshot,
@@ -4505,13 +5551,114 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           catchImpactRef.current = {
             active: true,
             elapsed: 0,
-            x: (playerPos.current.x + aiPos.current.x) * 0.5,
-            y: (playerPos.current.y + aiPos.current.y) * 0.5,
-            z: (playerPos.current.z + aiPos.current.z) * 0.5,
+            x: midX,
+            y: midY,
+            z: midZ,
             isPlayerCatcher,
+            color: catchingSlot.color,
           };
           soundEffects.playCatch({ playerWon: isPlayerCatcher });
           onReplayActiveChange?.({ phase: 'freeze', playerWon: isPlayerCatcher });
+        };
+
+        for (let si = 0; si < activeAiCount; si++) {
+          const sl = aiSlots[si];
+          if (sl.caught || roundEndedRef.current) continue;
+          const slDoor = sl.doorState;
+          const caughtInSameBuilding =
+            playerIndoors &&
+            pDoor.buildingId !== null &&
+            slDoor.phase === 'inside' &&
+            slDoor.buildingId === pDoor.buildingId;
+          const dist = playerPos.current.distanceTo(sl.context.pos.current);
+          const playerHiddenInUnspottedBin =
+            !isPlayerCatcher &&
+            pDoor.phase === 'prop-hiding' &&
+            pDoor.hideProp?.kind === 'bin' &&
+            !(si === 0 ? pDoor.binSpottedByAi : sl.binSpottedPlayer);
+          const caughtOutside =
+            !playerIndoors &&
+            !playerHiddenInUnspottedBin &&
+            slDoor.phase === 'outside' &&
+            dist < catchThreshold;
+
+          if (!caughtInSameBuilding && !caughtOutside) continue;
+
+          // Shield break check on Hider
+          if (!isPlayerCatcher) {
+            if (playerPowerupsRef.current.shieldInvulnTimer > 0) continue;
+            if (consumeShield(playerPowerupsRef.current)) {
+              const slPos = sl.context.pos.current;
+              const kx = slPos.x - playerPos.current.x;
+              const kz = slPos.z - playerPos.current.z;
+              const kLen = Math.hypot(kx, kz) || 1;
+              sl.context.stunTimer.current = 1.1;
+              sl.context.stumbleTimer.current = 0.25;
+              sl.context.stumbleVelocity.current.set((kx / kLen) * 14, 0, (kz / kLen) * 14);
+              soundEffects.playShieldBreak();
+              triggerImpactPoolBurst(
+                catchImpactPoolRef.current,
+                playerPos.current.x,
+                playerPos.current.y,
+                playerPos.current.z,
+                true,
+                '#10b981',
+              );
+              onPowerupToast?.('🛡️ Escudo absorveu a captura!');
+              continue;
+            }
+            triggerFinalCatch(sl);
+            break;
+          } else {
+            if (sl.powerups.shieldInvulnTimer > 0) continue;
+            if (consumeShield(sl.powerups)) {
+              const slPos = sl.context.pos.current;
+              const kx = playerPos.current.x - slPos.x;
+              const kz = playerPos.current.z - slPos.z;
+              const kLen = Math.hypot(kx, kz) || 1;
+              stunTimer.current = 1.1;
+              stumbleTimer.current = 0.25;
+              stumbleVelocity.current.set((kx / kLen) * 12, 0, (kz / kLen) * 12);
+              soundEffects.playShieldBreak({ distance: dist });
+              triggerImpactPoolBurst(
+                catchImpactPoolRef.current,
+                slPos.x,
+                slPos.y,
+                slPos.z,
+                false,
+                '#10b981',
+              );
+              onPowerupToast?.(`🛡️ Escudo de ${sl.label} quebrou!`);
+              continue;
+            }
+
+            // Player Seeker catches this AI Hider
+            sl.caught = true;
+            sl.caughtAnimTimer = 0.45;
+            matchStatsRef.current.aiCatches = (matchStatsRef.current.aiCatches ?? 0) + 1;
+            let caughtCount = 0;
+            for (let ci = 0; ci < activeAiCount; ci++) {
+              if (aiSlots[ci].caught) caughtCount++;
+            }
+            onAiCatchProgress?.(
+              activeAiCount > 1 ? { caught: caughtCount, total: activeAiCount } : null,
+            );
+            if (caughtCount < activeAiCount) {
+              triggerImpactPoolBurst(
+                catchImpactPoolRef.current,
+                sl.context.pos.current.x,
+                sl.context.pos.current.y,
+                sl.context.pos.current.z,
+                true,
+                sl.color,
+              );
+              soundEffects.playPartialCatch();
+              onPowerupToast?.(`🎯 Pegou ${sl.label}! (${caughtCount}/${activeAiCount})`);
+            } else {
+              triggerFinalCatch(sl);
+              break;
+            }
+          }
         }
       }
 
@@ -4782,7 +5929,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
                   isOpponent: true,
                 });
               }
-              if (aiEvents.footstep) {
+              if (aiEvents.footstep && !hasPowerup(aiSlots[0].powerups, 'invisibility')) {
                 soundEffects.playFootstep({
                   surface: aiSurfaceKind,
                   speedRatio: aiEvents.speedRatio,
@@ -5041,6 +6188,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
             playerPos={playerPos}
             aiPos={aiPos}
             aiVisibleRef={playerSeesAiRef}
+            aiPositionsRef={wheatAiPositionsRef}
             playerSpeedRef={smoothedMoveSpeed}
           />
           <group ref={buildingsGroupRef}>
@@ -5065,6 +6213,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
                 ladders={obj.ladders}
                 variant={obj.variant}
                 litBuildingIdRef={litBuildingIdRef}
+                litBuildingIdsRef={litBuildingIdsRef}
                 activeLadderPosRef={activeLadderPosRef}
                 showWireframe={showWireframe}
                 showGrid={showGrid}
@@ -5073,6 +6222,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
           </group>
           <DoorInteractionVisuals
             activeDoorAnimRef={activeDoorAnimRef}
+            activeDoorAnimsRef={activeDoorAnimsRef}
             selectedExitDoorRef={selectedExitDoorRef}
             litBuildingIdRef={litBuildingIdRef}
             buildings={buildings}
@@ -5213,7 +6363,17 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
               standingBuildingIdsRef={standingBuildingIdsRef}
             />
           )}
-        <CatchImpactEffect impactRef={catchImpactRef} />
+        {status !== GameStatus.IDLE && powerupList.length > 0 && (
+          <PowerupPickups
+            pickups={powerupList}
+            buildingOcclusionEntries={buildingOcclusionEntries}
+            mapObjects={mapData.objects}
+            occludedBuildingIdsRef={occludedBuildingIdsRef}
+            standingBuildingIdsRef={standingBuildingIdsRef}
+            burstEventRef={powerupBurstEventRef}
+          />
+        )}
+        <CatchImpactEffect impactRef={catchImpactRef} impactPoolRef={catchImpactPoolRef} />
         {status !== GameStatus.IDLE && (
           <SoundDirectionIndicator
             playerPos={playerPos}
@@ -5246,6 +6406,7 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
               color="#ef4444"
               showXRay={alwaysShowAI}
               xrayActiveRef={aiXRayActiveRef}
+              maxParticles={activeAiCount > 1 ? 110 : 260}
               showOverlays={
                 status === GameStatus.PLAYING || status === GameStatus.PAUSED || isFullReplayUI
               }
@@ -5266,6 +6427,80 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
               }
             />
           )}
+        {props.mode === GameMode.HIDE_AND_SEEK &&
+          status !== GameStatus.IDLE &&
+          extraAiSlots.map((sl, eIdx) => {
+            if (sl.index >= activeAiCount) return null;
+            const emoji = extraAiEmojis[eIdx];
+            return (
+              <React.Fragment key={`extra-ai-${sl.index}`}>
+                <Character
+                  groupRef={sl.characterGroupRef}
+                  staminaFillRef={sl.staminaFillRef}
+                  staminaGroupRef={sl.staminaGroupRef}
+                  visualStateRef={sl.context.visualStateRef}
+                  stunTimerRef={sl.context.stunTimer}
+                  rollTimerRef={sl.context.rollTimer}
+                  staminaRef={sl.context.stamina}
+                  lookAtPosRef={sl.context.lookAtTarget}
+                  color={sl.color}
+                  showXRay={alwaysShowAI}
+                  xrayActiveRef={sl.xrayActiveRef}
+                  maxParticles={110}
+                  visible={false}
+                  showOverlays={
+                    status === GameStatus.PLAYING || status === GameStatus.PAUSED || isFullReplayUI
+                  }
+                  overlayContent={
+                    emoji && (status === GameStatus.PLAYING || isFullReplayUI) ? (
+                      <div className="flex flex-col items-center gap-1">
+                        <div
+                          className="text-2xl animate-bounce"
+                          style={{ textShadow: '0 2px 4px rgba(0,0,0,0.5)' }}
+                        >
+                          {emoji}
+                        </div>
+                      </div>
+                    ) : null
+                  }
+                />
+                <SoundDirectionIndicator
+                  playerPos={playerPos}
+                  aiPos={sl.context.pos}
+                  aiNoiseLevelRef={sl.context.noiseLevelRef}
+                  hasVisualContactRef={sl.playerSeesRef}
+                  tintColor={sl.color}
+                  muted={
+                    status === GameStatus.PREP ||
+                    status === GameStatus.ROUND_OVER ||
+                    status === GameStatus.GAME_OVER ||
+                    isFullReplayUI
+                  }
+                />
+                {showAIPath && (
+                  <AIDebugVisualizer
+                    visible={true}
+                    aiPos={sl.context.pos}
+                    aiPath={sl.context.path}
+                    aiPathIndex={sl.context.pathIndex}
+                    aiTargetPos={sl.context.targetPosRef}
+                    aiLastKnownPlayerPos={sl.context.lastKnownPlayerPos}
+                    aiLastKnownPlayerDir={sl.context.lastKnownPlayerDir}
+                    aiHasLastKnownPlayerPos={sl.context.hasLastKnownPlayerPos}
+                    aiWhiskerCenterHit={sl.context.whiskerCenterHit}
+                    aiWhiskerLeftHit={sl.context.whiskerLeftHit}
+                    aiWhiskerRightHit={sl.context.whiskerRightHit}
+                    aiWhiskerCenterDir={sl.context.whiskerCenterDir}
+                    aiWhiskerLeftDir={sl.context.whiskerLeftDir}
+                    aiWhiskerRightDir={sl.context.whiskerRightDir}
+                    aiWhiskerCenterLen={sl.context.whiskerCenterLen}
+                    aiWhiskerSideLen={sl.context.whiskerSideLen}
+                    pathColor={sl.color}
+                  />
+                )}
+              </React.Fragment>
+            );
+          })}
       </group>
     );
   },
@@ -5280,6 +6515,11 @@ export const VoxelSeek: React.FC<VoxelSeekProps> = React.memo(
       prev.onRoundEnd === next.onRoundEnd &&
       prev.onPrepComplete === next.onPrepComplete &&
       prev.prepIntroRef === next.prepIntroRef &&
+      prev.externalMatchStatsRef === next.externalMatchStatsRef &&
+      prev.onActivePowerupsChange === next.onActivePowerupsChange &&
+      prev.onPowerupToast === next.onPowerupToast &&
+      prev.onAiCatchProgress === next.onAiCatchProgress &&
+      prev.onDangerPulseChange === next.onDangerPulseChange &&
       prev.godMode === next.godMode &&
       prev.debugMode === next.debugMode &&
       prev.showGrid === next.showGrid &&

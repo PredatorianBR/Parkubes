@@ -26,7 +26,9 @@ export const useControls = () => {
   }>({});
 
   useEffect(() => {
+    const codeToKey = new Map<string, string>();
     const resetAllControls = () => {
+      codeToKey.clear();
       const state = keys.current;
       for (const k of Object.keys(state)) {
         if (k === 'analog') {
@@ -43,10 +45,21 @@ export const useControls = () => {
       if (PREVENT_DEFAULT_KEYS.has(key)) {
         e.preventDefault();
       }
+      if (e.code) {
+        codeToKey.set(e.code, key);
+      }
       keys.current[key] = true;
     };
     const up = (e: KeyboardEvent) => {
-      keys.current[e.key.toLowerCase()] = false;
+      const key = e.key.toLowerCase();
+      keys.current[key] = false;
+      if (e.code) {
+        const mapped = codeToKey.get(e.code);
+        if (mapped !== undefined) {
+          keys.current[mapped] = false;
+          codeToKey.delete(e.code);
+        }
+      }
     };
 
     const handleVisibilityChange = () => {

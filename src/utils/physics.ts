@@ -507,7 +507,7 @@ export class SpatialHashGrid {
           stamps[idx] = stamp;
 
           const box = boxes[idx];
-          if (feetY >= box.maxY - 2.0 || headY <= box.minY) continue;
+          if (feetY >= box.maxY - CLIMB_THRESHOLD || headY <= box.minY) continue;
 
           const closeX = Math.max(box.minX, Math.min(pos.x, box.maxX));
           const closeZ = Math.max(box.minZ, Math.min(pos.z, box.maxZ));
@@ -889,7 +889,14 @@ export interface PhysicsInput {
     grabLadder: boolean;
     allowCoyoteJump?: boolean;
   };
-  stats: { speed: number; climbSpeed: number };
+  stats: {
+    speed: number;
+    climbSpeed: number;
+    jumpForceMult?: number;
+    staminaDrainMult?: number;
+    silentFootsteps?: boolean;
+    fallImmune?: boolean;
+  };
   world: {
     collisionGrid: SpatialHashGrid;
     bGrid: number[][];
@@ -1014,13 +1021,20 @@ export const updateEntityPhysics = (
   const wasInWater = !!current.isInWater;
   next.isInWater = isInWater;
 
+  const staminaDrainMult = stats.staminaDrainMult ?? 1.0;
+  const silentFootsteps = Boolean(stats.silentFootsteps);
+  const fallImmune = Boolean(stats.fallImmune);
+  const jumpForceMult = stats.jumpForceMult ?? 1.0;
+
   // Water Noise Events (Entering, Exiting, Swimming)
-  if (!wasInWater && isInWater) {
-    next.noiseLevel = Math.max(next.noiseLevel, NOISE_WATER_ENTER);
-  } else if (wasInWater && !isInWater) {
-    next.noiseLevel = Math.max(next.noiseLevel, NOISE_WATER_EXIT);
-  } else if (isInWater && (moveDir.lengthSq() > 0.05 || actions.jump)) {
-    next.noiseLevel = Math.max(next.noiseLevel, NOISE_SWIM);
+  if (!silentFootsteps) {
+    if (!wasInWater && isInWater) {
+      next.noiseLevel = Math.max(next.noiseLevel, NOISE_WATER_ENTER);
+    } else if (wasInWater && !isInWater) {
+      next.noiseLevel = Math.max(next.noiseLevel, NOISE_WATER_EXIT);
+    } else if (isInWater && (moveDir.lengthSq() > 0.05 || actions.jump)) {
+      next.noiseLevel = Math.max(next.noiseLevel, NOISE_SWIM);
+    }
   }
 
   const cGrid = world.collisionGrid;
@@ -1030,6 +1044,12 @@ export const updateEntityPhysics = (
 
   // 1. Status Effects (Stun / Stumble)
   if (next.stunned) {
+    next.isClimbing = false;
+    next.isLadderSliding = false;
+    next.isLadderHanging = false;
+    next.isLadderMounting = false;
+    next.isWallClimbing = false;
+    next.ladderMountTimer = 0;
     next.stamina = Math.min(STAMINA_MAX, next.stamina + STAMINA_RECOVERY_IDLE * dt);
     next.pos.x = THREE.MathUtils.clamp(next.pos.x, mapMinBound, mapMaxBound);
     next.pos.z = THREE.MathUtils.clamp(next.pos.z, mapMinBound, mapMaxBound);
@@ -1112,6 +1132,11 @@ export const updateEntityPhysics = (
           next.pos.y = Math.max(prevStunY, stunCeilingH - PLAYER_HEIGHT - 0.01);
           next.vel.y = 0;
         }
+      }
+      if (next.pos.y <= groundH) {
+        next.pos.y = groundH;
+        next.vel.y = 0;
+        next.isGrounded = true;
       }
       resolveWallCollisions(next.pos, next.vel, world);
     } else {
@@ -1298,8 +1323,9 @@ export const updateEntityPhysics = (
     !isInWater
   ) {
     if (next.pos.y + PLAYER_HEIGHT + 0.1 < ceilingH) {
-      if (next.stamina >= STAMINA_JUMP_COST) {
-        const jumpForce = JUMP_FORCE;
+      const jumpCost = STAMINA_JUMP_COST * staminaDrainMult;
+      if (jumpCost <= 0 || next.stamina >= jumpCost) {
+        const jumpForce = JUMP_FORCE * jumpForceMult;
 
         // Align jump trajectory immediately with input direction (or clear lastDir if stationary)
         if (moveDir.lengthSq() >= 0.01) {
@@ -1311,14 +1337,16 @@ export const updateEntityPhysics = (
         next.vel.y = jumpForce;
         next.isGrounded = false;
         next.isCharging = false;
-        next.noiseLevel = Math.max(next.noiseLevel, NOISE_JUMP);
-        next.stamina = Math.max(0, next.stamina - STAMINA_JUMP_COST);
+        if (!silentFootsteps) {
+          next.noiseLevel = Math.max(next.noiseLevel, NOISE_JUMP);
+        }
+        next.stamina = Math.max(0, next.stamina - jumpCost);
       }
     }
   }
 
   if (!matchedLadderIsPole && next.pos.y + PLAYER_HEIGHT > ceilingH && next.vel.y > 0) {
-    next.pos.y = ceilingH - PLAYER_HEIGHT - 0.01;
+    next.pos.y = Math.max(next.pos.y - 0.05, ceilingH - PLAYER_HEIGHT - 0.01);
     next.vel.y = 0;
   }
 
@@ -1348,7 +1376,7 @@ export const updateEntityPhysics = (
       const canMount = alreadyOnLadder || actions.grabLadder;
       const isMovingUp =
         canMount &&
-        next.stamina > 0 &&
+        (staminaDrainMult <= 0 || next.stamina > 0) &&
         (actions.grabLadder ||
           (alreadyOnLadder && (actions.ladderUp || moveDir.lengthSq() > 0.1))) &&
         !actions.ladderDown;
@@ -1411,7 +1439,10 @@ export const updateEntityPhysics = (
         next.isLadderSliding = false;
         next.isLadderHanging = false;
         next.isGrounded = false;
-        next.stamina = Math.max(0, next.stamina - STAMINA_LADDER_CLIMB_COST * dt);
+        next.stamina = Math.max(
+          0,
+          next.stamina - STAMINA_LADDER_CLIMB_COST * staminaDrainMult * dt,
+        );
         next.noiseLevel = Math.max(next.noiseLevel, NOISE_CLIMB);
 
         // Soft alignment to keep character flush against ladder surface (eliminates 1-block offset)
@@ -1434,11 +1465,17 @@ export const updateEntityPhysics = (
         next.isGrounded = false;
 
         if (next.pos.y <= ladderMinY + 0.2) {
+          next.pos.y = ladderMinY;
+          next.vel.y = 0;
           next.isLadderSliding = false;
           next.isLadderMounting = false;
           next.isGrounded = true;
         }
-      } else if (alreadyOnLadder && next.pos.y < ladderMaxY - 0.6) {
+      } else if (
+        alreadyOnLadder &&
+        next.pos.y > ladderMinY + 0.1 &&
+        next.pos.y < ladderMaxY - 0.6
+      ) {
         // Hang / cling on climbable surface when stationary
         next.vel.y = 0;
         next.isClimbing = true;
@@ -1455,7 +1492,7 @@ export const updateEntityPhysics = (
     }
 
     if (!matchedLadderIsPole && next.pos.y + PLAYER_HEIGHT > ceilingH && next.vel.y > 0) {
-      next.pos.y = ceilingH - PLAYER_HEIGHT - 0.01;
+      next.pos.y = Math.max(next.pos.y - 0.05, ceilingH - PLAYER_HEIGHT - 0.01);
       next.vel.y = 0;
     }
   } else if (!onLadder && alreadyOnLadder) {
@@ -1632,7 +1669,7 @@ export const updateEntityPhysics = (
       // Cancela a escalada de borda se o jogador estiver em uma escada ou área de escada (!isNearLadderArea) ou sem stamina
       const climbingLedge =
         actions.climb &&
-        next.stamina > 0 &&
+        (staminaDrainMult <= 0 || next.stamina > 0) &&
         next.pos.y + PLAYER_HEIGHT + 0.02 < ceilingH &&
         canClimbFrontalWall(
           targetX,
@@ -1650,7 +1687,7 @@ export const updateEntityPhysics = (
       if (climbingLedge) {
         next.vel.y = Math.max(next.vel.y, CLIMB_SPEED);
         if (!next.isWallClimbing) {
-          next.stamina = Math.max(0, next.stamina - STAMINA_CLIMB_COST * dt);
+          next.stamina = Math.max(0, next.stamina - STAMINA_CLIMB_COST * staminaDrainMult * dt);
           next.wallClimbProgress = Math.min(1.0, next.wallClimbProgress + dt * 3.0);
         }
         // Track wall climbing state for animation
@@ -1803,9 +1840,21 @@ export const updateEntityPhysics = (
     groundH = steppedUpH;
   }
 
-  // Prevent snapping up to walls while moving
+  // Prevent snapping up to walls while moving: re-query below pos.y + 1.2 instead of dropping to 0
   if (groundH > next.pos.y + 1.2) {
-    groundH = -Infinity;
+    groundH = getTerrainHeight(
+      next.pos.x,
+      next.pos.z,
+      next.pos.y,
+      cGrid,
+      world.bGrid,
+      world.wGrid,
+      world.size,
+      onLadder ? -0.1 : 1.2,
+    );
+    if (groundH > next.pos.y + 1.2) {
+      groundH = -Infinity;
+    }
   }
 
   const safeGround = groundH === -Infinity ? 0 : groundH;
@@ -1830,7 +1879,9 @@ export const updateEntityPhysics = (
     if (cushion?.cushioned) {
       next.landedOnCushion = true;
       next.stunned = false;
-      next.noiseLevel = Math.max(next.noiseLevel, NOISE_LAND * 0.5);
+      if (!silentFootsteps) {
+        next.noiseLevel = Math.max(next.noiseLevel, NOISE_LAND * 0.5);
+      }
       if (cushion.bounceStrength > 0 && fallDist > 2.5) {
         didCushionBounce = true;
         next.vel.y = Math.min(12.5, Math.max(7.5, fallDist * 0.72 * cushion.bounceStrength));
@@ -1848,13 +1899,23 @@ export const updateEntityPhysics = (
       !isClimbingState
     ) {
       if (fallDist > FALL_DAMAGE_HEIGHT) {
-        if (actions.attemptRoll) {
+        if (fallImmune) {
+          next.landedOnCushion = true;
+          next.stunned = false;
+          if (!silentFootsteps) {
+            next.noiseLevel = Math.max(next.noiseLevel, NOISE_LAND * 0.35);
+          }
+        } else if (actions.attemptRoll) {
           next.isRolling = true;
           next.stunned = false;
-          next.noiseLevel = Math.max(next.noiseLevel, NOISE_LAND);
+          if (!silentFootsteps) {
+            next.noiseLevel = Math.max(next.noiseLevel, NOISE_LAND);
+          }
         } else {
           next.stunned = true;
-          next.noiseLevel = Math.max(next.noiseLevel, NOISE_LAND + 5);
+          if (!silentFootsteps) {
+            next.noiseLevel = Math.max(next.noiseLevel, NOISE_LAND + 5);
+          }
           const safeDt = dt > 0.0001 ? dt : 1 / 60;
           const moveX = (next.pos.x - startPosX) / safeDt;
           const moveZ = (next.pos.z - startPosZ) / safeDt;
@@ -1865,10 +1926,10 @@ export const updateEntityPhysics = (
           const safeVz = THREE.MathUtils.clamp(moveZ, -maxVel, maxVel) - next.lastDir.y * knockback;
           next.stumbleVel.set(safeVx, 0, safeVz);
         }
-      } else {
+      } else if (!silentFootsteps) {
         next.noiseLevel = Math.max(next.noiseLevel, NOISE_LAND);
       }
-    } else if (!next.isGrounded) {
+    } else if (!next.isGrounded && !silentFootsteps) {
       next.noiseLevel = Math.max(next.noiseLevel, NOISE_LAND);
     }
 
@@ -1989,7 +2050,7 @@ export const updateEntityPhysics = (
   next.didMoveHorizontally = actuallyMovedHorizontally;
   next.didSprintHorizontally = actuallySprintedHorizontally;
 
-  if (wasGroundedBeforeMove && !next.isCharging) {
+  if (wasGroundedBeforeMove && !next.isCharging && !silentFootsteps) {
     if (next.isRolling) {
       next.noiseLevel = Math.max(next.noiseLevel, NOISE_RUN);
     } else if (actuallySprintedHorizontally) {
@@ -2002,8 +2063,8 @@ export const updateEntityPhysics = (
   // Apply sprint drain or idle/walk stamina recovery ONLY on non-ladder, non-wall-climbing frames
   // and never drain sprint stamina when blocked or pushing into an obstacle without real forward sprint progress.
   if (!isLadderState && !wasWallClimbing && !next.isWallClimbing) {
-    if (actuallySprintedHorizontally) {
-      next.stamina = Math.max(0, next.stamina - STAMINA_RUN_COST * dt);
+    if (actuallySprintedHorizontally && staminaDrainMult > 0) {
+      next.stamina = Math.max(0, next.stamina - STAMINA_RUN_COST * staminaDrainMult * dt);
     } else if (shouldRecoverStamina || drainedGroundSprint) {
       const recoveryRate = actuallyMovedHorizontally
         ? STAMINA_RECOVERY_WALK

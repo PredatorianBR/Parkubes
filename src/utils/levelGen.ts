@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { VoxelObject, GameSettings, Position } from '../types';
-import { worldToIndex, GRID_SCALE, PLAYER_HEIGHT, SpatialHashGrid } from './physics';
+import { worldToIndex, GRID_SCALE, PLAYER_HEIGHT, PLAYER_RADIUS, SpatialHashGrid } from './physics';
 import {
   computeNormalizedBiomeShares,
   STRUCTURAL_BIOME_KEYS,
@@ -180,7 +180,7 @@ export const findSpawnPos = (
       // Zero-allocation query for highest collision top at this position
       const highestTop = collisionGrid.getHighestTopBelow(logicX, logicZ, Infinity);
       const maxH = highestTop === -Infinity ? 0 : Math.max(0, highestTop);
-      if (maxH < 2.0) {
+      if (maxH < 2.0 && !collisionGrid.isBlocked(logicX, maxH, logicZ, PLAYER_RADIUS)) {
         const distFromCenter = Math.hypot(logicX, logicZ);
         const distBonus = (distFromCenter / halfSize) * 15.0; // Stronger bonus for being far from center
         const score = clearance[rx * size + rz] + distBonus;
@@ -218,14 +218,21 @@ export const findSpawnPos = (
 
         const dist = Math.hypot(logicX, logicZ);
         if (tGrid[rx][rz] === 0) {
-          const score = clearance[rx * size + rz] + (dist / Math.max(1, halfSize)) * 10.0;
+          const highestTop = collisionGrid.getHighestTopBelow(logicX, logicZ, Infinity);
+          const maxH = highestTop === -Infinity ? 0 : Math.max(0, highestTop);
+          const blockedPenalty = collisionGrid.isBlocked(logicX, maxH, logicZ, PLAYER_RADIUS)
+            ? -25
+            : 0;
+          const score =
+            clearance[rx * size + rz] + (dist / Math.max(1, halfSize)) * 10.0 + blockedPenalty;
           if (score > bestFallbackStreetScore) {
             bestFallbackStreetScore = score;
-            const highestTop = collisionGrid.getHighestTopBelow(logicX, logicZ, Infinity);
-            const maxH = highestTop === -Infinity ? 0 : Math.max(0, highestTop);
             bestFallbackStreet = new THREE.Vector3(logicX, maxH, logicZ);
           }
-        } else if (dist > bestFallbackAnyDist) {
+        } else if (
+          dist > bestFallbackAnyDist &&
+          !collisionGrid.isBlocked(logicX, 0, logicZ, PLAYER_RADIUS)
+        ) {
           bestFallbackAnyDist = dist;
           bestFallbackAny = new THREE.Vector3(logicX, 0, logicZ);
         }
@@ -3137,7 +3144,7 @@ export const generateCityLevel = (
   const occupyPropTiles = (gx: number, gz: number, tilesW: number, tilesD: number) => {
     for (let dx = 0; dx < tilesW; dx++) {
       for (let dz = 0; dz < tilesD; dz++) {
-        tGrid[gx + dx][gz + dz] = 7;
+        tGrid[gx + dx][gz + dz] = 12;
       }
     }
   };

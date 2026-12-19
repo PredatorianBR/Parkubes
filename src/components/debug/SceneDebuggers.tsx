@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { GRID_SCALE, SpatialHashGrid } from '../../utils/physics';
@@ -35,7 +35,7 @@ export const CollisionDebug: React.FC<{
     return Math.max(1, count);
   }, [bGrid, gridSize, visible]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!visible || !boxRef.current || !bRef.current) return;
 
     const dummy = new THREE.Object3D();
@@ -186,6 +186,7 @@ export const AIDebugVisualizer: React.FC<{
   aiWhiskerRightDir: React.MutableRefObject<THREE.Vector3>;
   aiWhiskerCenterLen: React.MutableRefObject<number>;
   aiWhiskerSideLen: React.MutableRefObject<number>;
+  pathColor?: string;
 }> = React.memo(
   ({
     visible,
@@ -204,6 +205,7 @@ export const AIDebugVisualizer: React.FC<{
     aiWhiskerRightDir,
     aiWhiskerCenterLen,
     aiWhiskerSideLen,
+    pathColor = 'cyan',
   }) => {
     const pathLineRef = useRef<THREE.Line>(null);
     const nodesMeshRef = useRef<THREE.InstancedMesh>(null);
@@ -379,7 +381,13 @@ export const AIDebugVisualizer: React.FC<{
           <bufferGeometry>
             <bufferAttribute attach="attributes-position" args={[pathPositions, 3]} />
           </bufferGeometry>
-          <lineBasicMaterial color="cyan" linewidth={3} depthTest={false} transparent opacity={0.8} />
+          <lineBasicMaterial
+            color={pathColor}
+            linewidth={3}
+            depthTest={false}
+            transparent
+            opacity={0.8}
+          />
         </line>
 
         <instancedMesh
@@ -388,7 +396,7 @@ export const AIDebugVisualizer: React.FC<{
           frustumCulled={false}
         >
           <sphereGeometry args={[0.25, 12, 12]} />
-          <meshBasicMaterial color="#00ffff" depthTest={false} transparent opacity={0.9} />
+          <meshBasicMaterial color={pathColor} depthTest={false} transparent opacity={0.9} />
         </instancedMesh>
 
         <mesh ref={targetMarkerRef} frustumCulled={false}>

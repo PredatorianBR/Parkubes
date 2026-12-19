@@ -8,6 +8,7 @@ interface SoundDirectionIndicatorProps {
   aiNoiseLevelRef: React.MutableRefObject<number>;
   hasVisualContactRef?: React.MutableRefObject<boolean>;
   muted?: boolean;
+  tintColor?: string;
 }
 
 // Generate geometry for an acoustic arc (curved sound wave segment) pointing along +Z
@@ -111,7 +112,7 @@ function createChevronGeometry(tipZ: number, width: number, depth: number): THRE
 }
 
 export const SoundDirectionIndicator: React.FC<SoundDirectionIndicatorProps> = React.memo(
-  ({ playerPos, aiPos, aiNoiseLevelRef, muted = false }) => {
+  ({ playerPos, aiPos, aiNoiseLevelRef, hasVisualContactRef, muted = false, tintColor }) => {
     const rootGroup = useRef<THREE.Group>(null!);
     const fanRef = useRef<THREE.Mesh>(null!);
     const wave1Ref = useRef<THREE.Mesh>(null!);
@@ -170,7 +171,7 @@ export const SoundDirectionIndicator: React.FC<SoundDirectionIndicatorProps> = R
 
     useFrame((_state, delta) => {
       if (!rootGroup.current) return;
-      if (muted) {
+      if (muted || hasVisualContactRef?.current) {
         soundLifeTimer.current = 0;
         soundIntensity.current = 0;
         rootGroup.current.visible = false;
@@ -182,6 +183,7 @@ export const SoundDirectionIndicator: React.FC<SoundDirectionIndicatorProps> = R
       const distToAi = playerPos.current.distanceTo(aiPos.current);
       const isHeard = noiseLevel > 0 && distToAi <= noiseLevel;
 
+      const wasExpired = soundLifeTimer.current <= 0;
       if (isHeard) {
         // Refresh sound timer when noise is heard
         soundLifeTimer.current = maxSoundDuration;
@@ -192,7 +194,7 @@ export const SoundDirectionIndicator: React.FC<SoundDirectionIndicatorProps> = R
 
         // Periodically update imprecise angular jitter (e.g. ±18 degrees / ±0.32 rad)
         const now = performance.now();
-        if (now - lastSoundTime.current > 350) {
+        if (wasExpired || now - lastSoundTime.current > 350) {
           lastSoundTime.current = now;
           targetJitter.current = (Math.random() - 0.5) * 0.64;
         }
@@ -224,11 +226,9 @@ export const SoundDirectionIndicator: React.FC<SoundDirectionIndicatorProps> = R
         }
 
         // Smooth jitter interpolation
-        currentJitter.current = THREE.MathUtils.lerp(
-          currentJitter.current,
-          targetJitter.current,
-          Math.min(1, dt * 4.0),
-        );
+        currentJitter.current = wasExpired
+          ? targetJitter.current
+          : THREE.MathUtils.lerp(currentJitter.current, targetJitter.current, Math.min(1, dt * 4.0));
 
         // Calculate true vector from player to AI in XZ
         const dx = aiPos.current.x - playerPos.current.x;
@@ -238,12 +238,16 @@ export const SoundDirectionIndicator: React.FC<SoundDirectionIndicatorProps> = R
         // Imprecise angle
         const impreciseTargetAngle = trueAngle + currentJitter.current;
 
-        // Smooth angle interpolation handling wrap-around
-        const diff = Math.atan2(
-          Math.sin(impreciseTargetAngle - smoothedAngle.current),
-          Math.cos(impreciseTargetAngle - smoothedAngle.current),
-        );
-        smoothedAngle.current += diff * Math.min(1, dt * 10.0);
+        if (wasExpired) {
+          smoothedAngle.current = impreciseTargetAngle;
+        } else {
+          // Smooth angle interpolation handling wrap-around
+          const diff = Math.atan2(
+            Math.sin(impreciseTargetAngle - smoothedAngle.current),
+            Math.cos(impreciseTargetAngle - smoothedAngle.current),
+          );
+          smoothedAngle.current += diff * Math.min(1, dt * 10.0);
+        }
 
         // Position at ground floor level (behind/under characters, but drawn over buildings)
         rootGroup.current.position.set(
@@ -277,7 +281,11 @@ export const SoundDirectionIndicator: React.FC<SoundDirectionIndicatorProps> = R
 
         if (fanRef.current) {
           const mat = fanRef.current.material as THREE.MeshBasicMaterial;
-          mat.color.copy(tempColor);
+          if (tintColor) {
+            mat.color.set(tintColor);
+          } else {
+            mat.color.copy(tempColor);
+          }
           const fanBaseOpacity = THREE.MathUtils.lerp(0.18, 0.42, proximity);
           mat.opacity = THREE.MathUtils.clamp(overallFade * fanBaseOpacity, 0, 0.5);
         }

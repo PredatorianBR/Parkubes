@@ -671,7 +671,7 @@ export function findSupportingBuildingId(
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i];
     const outer = entry.outerBox;
-    if (pos.y < outer.maxY - vertTolerance) continue;
+    if (pos.y < outer.maxY - vertTolerance || pos.y > outer.maxY + vertTolerance + 0.6) continue;
     if (
       pos.x < outer.minX - horizMargin ||
       pos.x > outer.maxX + horizMargin ||

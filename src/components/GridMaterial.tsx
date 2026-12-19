@@ -65,7 +65,9 @@ export const GridMaterial: React.FC<{
             `#include <fog_fragment>
                 if (showGrid > 0.5) {
                     vec3 fractPos = fract(vWorldPos);
-                    vec3 wNorm = abs(normalize(cross(dFdx(vWorldPos), dFdy(vWorldPos))));
+                    vec3 rawCross = cross(dFdx(vWorldPos), dFdy(vWorldPos));
+                    float crossLen = length(rawCross);
+                    vec3 wNorm = crossLen > 1e-6 ? abs(rawCross / crossLen) : vec3(0.0, 1.0, 0.0);
                     float lineThickness = 0.05;
                     float isXEdge = (step(fractPos.x, lineThickness) + step(1.0 - lineThickness, fractPos.x)) * step(wNorm.x, 0.5);
                     float isYEdge = (step(fractPos.y, lineThickness) + step(1.0 - lineThickness, fractPos.y)) * step(wNorm.y, 0.5);

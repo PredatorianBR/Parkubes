@@ -52,6 +52,7 @@ interface CharacterProps {
   showOverlays?: boolean; // Hide floating HTML overlays (emoji, stun, stamina) on menus/end screens
   showXRay?: boolean; // Whether to render through-wall x-ray silhouette
   xrayActiveRef?: React.MutableRefObject<boolean>; // Live gate so silhouette renders only when mostly obstructed
+  maxParticles?: number;
 }
 
 export const MatchTimerOverlay: React.FC = () => {
@@ -100,6 +101,7 @@ export const Character: React.FC<CharacterProps> = React.memo(
     showOverlays = true,
     showXRay = true,
     xrayActiveRef,
+    maxParticles,
   }) => {
     const initialXRayVisible = xrayActiveRef ? xrayActiveRef.current : true;
     const stunIndicatorRef = useRef<HTMLDivElement>(null!);
@@ -191,6 +193,20 @@ export const Character: React.FC<CharacterProps> = React.memo(
     const hidingLookTargetYaw = useRef(0);
     const hidingLookTargetPitch = useRef(0);
 
+    // Extra animations & powerup visual aura refs
+    const prevGroupRotYRef = useRef<number | null>(null);
+    const turnBankRef = useRef(0);
+    const caughtAnimRef = useRef(0);
+    const cushionBounceTimerRef = useRef(0);
+    const speedAuraRef = useRef<THREE.Group>(null);
+    const jumpAuraRef = useRef<THREE.Group>(null);
+    const radarAuraRef = useRef<THREE.Mesh>(null);
+    const shieldOrbitRef = useRef<THREE.Group>(null);
+    const originalMatStatesRef = useRef<
+      Map<THREE.Material, { transparent: boolean; opacity: number; depthWrite: boolean }>
+    >(new Map());
+    const lastGhostKeyRef = useRef<string>('');
+
     useFrame((state, rawDelta) => {
       try {
         const delta = Math.min(rawDelta, 0.05);
@@ -217,6 +233,11 @@ export const Character: React.FC<CharacterProps> = React.memo(
         const wallClimbProgress = vs.wallClimbProgress ?? _wallClimbProgress;
         const isEnteringChimney = Boolean(vs.isEnteringChimney);
         const isInHideProp = Boolean(vs.isInHideProp);
+        const velY = vs.velY ?? 0;
+        const isCushionBouncing = Boolean(vs.isCushionBouncing);
+        const isCaught = Boolean(vs.isCaught);
+        const activePowerups = vs.activePowerups;
+        const ghostAlpha = vs.ghostAlpha;
         const rawHidePropCrouch = vs.hidePropCrouch ?? (isInHideProp ? 1 : 0);
         const hidePropTiltX = vs.hidePropTiltX ?? 0;
         propHideProgress.current = THREE.MathUtils.lerp(
@@ -1389,10 +1410,167 @@ export const Character: React.FC<CharacterProps> = React.memo(
           }
         }
 
+        // --- Airborne stretch/fall flail, running turn banking, cushion bounce, caught ---
+        if (modelGroup.current && !outcome) {
+          // Running turn banking
+          if (groupRef.current) {
+            const curYaw = groupRef.current.rotation.y;
+            if (prevGroupRotYRef.current !== null && delta > 0.0001) {
+              const dyaw = Math.atan2(
+                Math.sin(curYaw - prevGroupRotYRef.current),
+                Math.cos(curYaw - prevGroupRotYRef.current),
+              );
+              const targetBank =
+                isGrounded && isMoving && moveSpeed > 3 && !isRolling && !stunned
+                  ? THREE.MathUtils.clamp(-dyaw * 2.2, -0.22, 0.22)
+                  : 0;
+              turnBankRef.current = THREE.MathUtils.lerp(
+                turnBankRef.current,
+                targetBank,
+                Math.min(1, delta * 12),
+              );
+            }
+            prevGroupRotYRef.current = curYaw;
+          }
+          if (!applyRoll) {
+            modelGroup.current.rotation.z += turnBankRef.current;
+          }
+
+          // Airborne stretch on jump up / fall flail on long fall
+          if (!isGrounded && !isClimbing && !isWallClimbing && !isRolling && !stunned && !isLadderSliding && !isLadderHanging) {
+            if (velY > 1.5) {
+              const stretch = 1.0 + Math.min(0.14, (velY - 1.5) * 0.015);
+              const inv = 1.0 / Math.sqrt(stretch);
+              modelGroup.current.scale.x *= inv;
+              modelGroup.current.scale.y *= stretch;
+              modelGroup.current.scale.z *= inv;
+            } else if (velY < -4.0 || fallDistance > 2.0) {
+              const flailAmp = Math.min(0.24, Math.max(0.08, Math.abs(velY) * 0.016));
+              modelGroup.current.rotation.z += Math.sin(time * 22.0) * flailAmp;
+              modelGroup.current.rotation.x += Math.cos(time * 18.0) * (flailAmp * 0.5);
+              if (headMesh.current) headMesh.current.rotation.x = Math.max(headMesh.current.rotation.x, 0.35);
+            }
+          }
+
+          // Cushion bounce spring
+          if (isCushionBouncing) {
+            cushionBounceTimerRef.current = 0.38;
+          }
+          if (cushionBounceTimerRef.current > 0) {
+            cushionBounceTimerRef.current = Math.max(0, cushionBounceTimerRef.current - delta);
+            const p = 1.0 - cushionBounceTimerRef.current / 0.38;
+            const spring = Math.sin(p * Math.PI * 3.0) * Math.exp(-p * 3.5) * 0.28;
+            const cy = Math.max(0.65, 1.0 + spring);
+            const cxz = 1.0 / Math.sqrt(cy);
+            modelGroup.current.scale.x *= cxz;
+            modelGroup.current.scale.y *= cy;
+            modelGroup.current.scale.z *= cxz;
+          }
+
+          // Caught squash-spin-shrink animation
+          if (isCaught) {
+            caughtAnimRef.current = Math.min(1.0, caughtAnimRef.current + delta / 0.45);
+            const cp = caughtAnimRef.current;
+            const s = Math.max(0.001, 1.0 - cp * cp);
+            modelGroup.current.rotation.y += cp * Math.PI * 6.0;
+            modelGroup.current.scale.set(s * (1 + Math.sin(cp * Math.PI) * 0.25), s * 0.85, s * (1 + Math.sin(cp * Math.PI) * 0.25));
+          } else if (caughtAnimRef.current > 0) {
+            caughtAnimRef.current = 0;
+          }
+        }
+
+        // --- Powerup Visual Auras ---
+        const hasSpeed = (activePowerups?.speed ?? 0) > 0.01;
+        const hasJump = (activePowerups?.jump ?? 0) > 0.01;
+        const hasInvis = (activePowerups?.invisibility ?? 0) > 0.01;
+        const hasRadar = (activePowerups?.radar ?? 0) > 0.01;
+        const hasShield = (activePowerups?.shield ?? 0) > 0.01;
+
+        if (speedAuraRef.current) {
+          speedAuraRef.current.visible = hasSpeed;
+          if (hasSpeed) {
+            speedAuraRef.current.rotation.y = time * 9.0;
+            const sp = 0.95 + Math.sin(time * 16.0) * 0.1;
+            speedAuraRef.current.scale.set(sp, 1, sp);
+          }
+        }
+        if (jumpAuraRef.current) {
+          jumpAuraRef.current.visible = hasJump;
+          if (hasJump) {
+            const jp = (time * 2.2) % 1;
+            jumpAuraRef.current.position.y = 0.15 + jp * 0.9;
+            const js = 0.85 + jp * 0.45;
+            jumpAuraRef.current.scale.set(js, 1, js);
+          }
+        }
+        if (radarAuraRef.current) {
+          radarAuraRef.current.visible = hasRadar;
+          if (hasRadar) {
+            const rp = (time * 0.85) % 1;
+            const rs = 0.8 + rp * 4.5;
+            radarAuraRef.current.scale.set(rs, 1, rs);
+            const rMat = radarAuraRef.current.material as THREE.MeshBasicMaterial;
+            if (rMat) rMat.opacity = Math.max(0, (1.0 - rp) * 0.65);
+          }
+        }
+        if (shieldOrbitRef.current) {
+          shieldOrbitRef.current.visible = hasShield;
+          if (hasShield) {
+            shieldOrbitRef.current.rotation.y = time * 2.8;
+            shieldOrbitRef.current.position.y = 1.65 + Math.sin(time * 4.0) * 0.15;
+          }
+        }
+
+        // Invisibility ghost transparency with clean restore
+        const nextGhostKey = hasInvis ? `on:${(ghostAlpha ?? 0.28).toFixed(2)}` : 'off';
+        if (nextGhostKey !== lastGhostKeyRef.current && modelGroup.current) {
+          lastGhostKeyRef.current = nextGhostKey;
+          const saved = originalMatStatesRef.current;
+          const targetAlpha = ghostAlpha ?? 0.28;
+          modelGroup.current.traverse((obj) => {
+            if (
+              obj === xrayHeadRef.current ||
+              obj === xrayBodyRef.current ||
+              obj === xrayRightEyeRef.current ||
+              obj === xrayLeftEyeRef.current
+            ) {
+              return;
+            }
+            const mesh = obj as THREE.Mesh;
+            if (!mesh.isMesh || !mesh.material) return;
+            const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+            for (let mi = 0; mi < mats.length; mi++) {
+              const mat = mats[mi];
+              if (hasInvis) {
+                if (!saved.has(mat)) {
+                  saved.set(mat, {
+                    transparent: mat.transparent,
+                    opacity: mat.opacity,
+                    depthWrite: mat.depthWrite,
+                  });
+                }
+                mat.transparent = true;
+                mat.opacity = targetAlpha;
+                mat.depthWrite = false;
+                mat.needsUpdate = true;
+              } else {
+                const orig = saved.get(mat);
+                if (orig) {
+                  mat.transparent = orig.transparent;
+                  mat.opacity = orig.opacity;
+                  mat.depthWrite = orig.depthWrite;
+                  mat.needsUpdate = true;
+                  saved.delete(mat);
+                }
+              }
+            }
+          });
+        }
+
         const isCharacterVisible = groupRef.current ? groupRef.current.visible !== false : visible;
         const xrayAllowed = xrayActiveRef ? xrayActiveRef.current : true;
         const showXRayMeshes =
-          !isEnteringChimney && !isInHideProp && propCrouch <= 0.05 && xrayAllowed;
+          !isEnteringChimney && !isInHideProp && propCrouch <= 0.05 && xrayAllowed && !hasInvis;
         if (xrayHeadRef.current && xrayHeadRef.current.visible !== showXRayMeshes) {
           xrayHeadRef.current.visible = showXRayMeshes;
         }
@@ -1446,8 +1624,71 @@ export const Character: React.FC<CharacterProps> = React.memo(
           isTiredBreathingRef={isTiredBreathing}
           isRolling={_isRolling}
           moveSpeed={_moveSpeed}
+          maxParticles={maxParticles}
         />
         <group ref={groupRef} visible={visible}>
+          {/* Powerup Visual Auras */}
+          <group ref={speedAuraRef} visible={false} position={[0, 0.25, 0]}>
+            <mesh rotation={[-Math.PI / 2, 0, 0]}>
+              <ringGeometry args={[1.05, 1.32, 20]} />
+              <meshBasicMaterial
+                color="#fbbf24"
+                transparent
+                opacity={0.75}
+                side={THREE.DoubleSide}
+                depthWrite={false}
+              />
+            </mesh>
+            <mesh position={[1.15, 0.5, 0]}>
+              <boxGeometry args={[0.14, 0.7, 0.14]} />
+              <meshBasicMaterial color="#fde047" transparent opacity={0.8} />
+            </mesh>
+            <mesh position={[-1.15, 0.75, 0]}>
+              <boxGeometry args={[0.14, 0.7, 0.14]} />
+              <meshBasicMaterial color="#fde047" transparent opacity={0.8} />
+            </mesh>
+          </group>
+          <group ref={jumpAuraRef} visible={false} position={[0, 0.2, 0]}>
+            <mesh rotation={[-Math.PI / 2, 0, 0]}>
+              <ringGeometry args={[0.92, 1.2, 20]} />
+              <meshBasicMaterial
+                color="#22d3ee"
+                transparent
+                opacity={0.8}
+                side={THREE.DoubleSide}
+                depthWrite={false}
+              />
+            </mesh>
+          </group>
+          <mesh
+            ref={radarAuraRef}
+            visible={false}
+            position={[0, 0.12, 0]}
+            rotation={[-Math.PI / 2, 0, 0]}
+          >
+            <ringGeometry args={[0.9, 1.12, 28]} />
+            <meshBasicMaterial
+              color="#a855f7"
+              transparent
+              opacity={0.65}
+              side={THREE.DoubleSide}
+              depthWrite={false}
+            />
+          </mesh>
+          <group ref={shieldOrbitRef} visible={false} position={[0, 1.65, 0]}>
+            <mesh position={[1.38, 0, 0]}>
+              <boxGeometry args={[0.38, 0.52, 0.16]} />
+              <meshBasicMaterial color="#10b981" transparent opacity={0.85} />
+            </mesh>
+            <mesh position={[-0.69, 0, 1.19]} rotation={[0, (Math.PI * 2) / 3, 0]}>
+              <boxGeometry args={[0.38, 0.52, 0.16]} />
+              <meshBasicMaterial color="#10b981" transparent opacity={0.85} />
+            </mesh>
+            <mesh position={[-0.69, 0, -1.19]} rotation={[0, (-Math.PI * 2) / 3, 0]}>
+              <boxGeometry args={[0.38, 0.52, 0.16]} />
+              <meshBasicMaterial color="#10b981" transparent opacity={0.85} />
+            </mesh>
+          </group>
           {/* UI Elements */}
           {showOverlays && overlayContent && (
             <Html

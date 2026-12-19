@@ -21,8 +21,15 @@ export const OnScreenControls: React.FC<OnScreenControlsProps> = React.memo(
     const joy = computeJoystickMetrics(viewport.width, viewport.height);
     const viewportWidthRef = useRef(viewport.width);
     viewportWidthRef.current = viewport.width;
+    const viewportHeightRef = useRef(viewport.height);
+    viewportHeightRef.current = viewport.height;
     const joyRadiusRef = useRef(joy.diameter / 2);
     joyRadiusRef.current = joy.diameter / 2;
+    const lastViewportRef = useRef({
+      width: viewport.width,
+      height: viewport.height,
+      isFullscreen: viewport.isFullscreen,
+    });
 
     const joystickRef = useRef<HTMLDivElement>(null);
     const joystickPointerIdRef = useRef<number | null>(null);
@@ -83,11 +90,22 @@ export const OnScreenControls: React.FC<OnScreenControlsProps> = React.memo(
       };
     }, [visible, dispatchAnalogEnd, dispatchKey]);
 
-    // Reset active touch/joystick pointers if screen size, orientation, or fullscreen changes
+    // Reset active touch/joystick pointers only on significant viewport changes (ignore mobile URL bar height jitter)
     useEffect(() => {
-      clearJoystick();
-      releaseAllJumps();
-      setTapRipple(null);
+      const prev = lastViewportRef.current;
+      const widthChanged = Math.abs(prev.width - viewport.width) > 1;
+      const majorHeightChanged = Math.abs(prev.height - viewport.height) > 120;
+      const fullscreenChanged = prev.isFullscreen !== viewport.isFullscreen;
+      lastViewportRef.current = {
+        width: viewport.width,
+        height: viewport.height,
+        isFullscreen: viewport.isFullscreen,
+      };
+      if (widthChanged || majorHeightChanged || fullscreenChanged) {
+        clearJoystick();
+        releaseAllJumps();
+        setTapRipple(null);
+      }
     }, [viewport.width, viewport.height, viewport.isFullscreen, clearJoystick, releaseAllJumps]);
 
     // Release jump if tap-to-jump becomes temporarily disabled (e.g. DevTools free camera / replay)
@@ -141,10 +159,19 @@ export const OnScreenControls: React.FC<OnScreenControlsProps> = React.memo(
 
         const screenMidX = viewportWidthRef.current / 2;
         if (e.clientX < screenMidX) {
-          // Floating joystick on left half: align center right where the finger lands
+          // Floating joystick on left half: align center right where the finger lands, clamped to viewport
           if (joystickPointerIdRef.current === null) {
             joystickPointerIdRef.current = e.pointerId;
-            const origin = { x: e.clientX, y: e.clientY };
+            const pad = joyRadiusRef.current + 8;
+            const clampedX = Math.max(
+              pad,
+              Math.min(Math.max(pad, viewportWidthRef.current - pad), e.clientX),
+            );
+            const clampedY = Math.max(
+              pad,
+              Math.min(Math.max(pad, viewportHeightRef.current - pad), e.clientY),
+            );
+            const origin = { x: clampedX, y: clampedY };
             joystickOriginRef.current = origin;
             setJoystickOrigin(origin);
             setKnobPos({ x: 0, y: 0 });

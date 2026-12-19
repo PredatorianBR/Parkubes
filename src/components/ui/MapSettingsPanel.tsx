@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { GameSettings } from '../../types';
+import { GameSettings, PowerupDensity, PowerupType } from '../../types';
 import {
   computeNormalizedBiomeShares,
   MAP_PRESETS,
@@ -7,6 +7,8 @@ import {
   StructuralBiomeKey,
 } from '../../utils/mapPresets';
 import { soundEffects, SoundVolumes } from '../../utils/soundEffects';
+import { ALL_POWERUP_TYPES, POWERUP_DENSITY_COUNTS, POWERUP_META } from '../../utils/powerups';
+import { AI_PALETTE, MAX_AI_COUNT, MIN_AI_COUNT, clampAiCount } from '../../utils/aiSquad';
 import { useViewport } from '../../hooks/useViewport';
 
 interface MapSettingsPanelProps {
@@ -17,7 +19,13 @@ interface MapSettingsPanelProps {
   applyMapPreset?: (preset: MapPreset) => void;
 }
 
-type WorkshopTab = 'scenario' | 'terrain' | 'audio';
+type WorkshopTab = 'scenario' | 'terrain' | 'match' | 'audio';
+
+const DENSITY_OPTIONS: readonly { id: PowerupDensity; label: string }[] = [
+  { id: 'low', label: 'BAIXA' },
+  { id: 'normal', label: 'NORMAL' },
+  { id: 'high', label: 'ALTA' },
+];
 
 const BIOME_META: readonly {
   key: StructuralBiomeKey;
@@ -59,6 +67,27 @@ export const MapSettingsPanel: React.FC<MapSettingsPanelProps> = React.memo(
 
     const { shares, effectiveCoveragePct } = computeNormalizedBiomeShares(settings.ratios);
 
+    const aiCount = clampAiCount(settings.aiCount ?? 1);
+    const powerupsEnabled = settings.powerupsEnabled ?? true;
+    const powerupDensity: PowerupDensity = settings.powerupDensity ?? 'normal';
+    const enabledPowerups: PowerupType[] =
+      settings.enabledPowerups && settings.enabledPowerups.length > 0
+        ? settings.enabledPowerups
+        : [...ALL_POWERUP_TYPES];
+
+    const togglePowerupType = (type: PowerupType) => {
+      const hasType = enabledPowerups.includes(type);
+      if (hasType && enabledPowerups.length <= 1) {
+        soundEffects.playUi('back');
+        return;
+      }
+      soundEffects.playUi('toggle');
+      const next = hasType
+        ? enabledPowerups.filter((t) => t !== type)
+        : [...enabledPowerups, type];
+      updateSetting('enabledPowerups', next);
+    };
+
     const activePresetId = MAP_PRESETS.find(
       (p) =>
         p.riverWidth === settings.riverWidth &&
@@ -74,11 +103,12 @@ export const MapSettingsPanel: React.FC<MapSettingsPanelProps> = React.memo(
     return (
       <div className={`w-full text-left flex flex-col ${isCompactLandscape ? 'gap-2' : 'gap-3'}`}>
         {/* TACTILE TAB BAR */}
-        <div className="grid grid-cols-3 gap-1.5 game-subpanel p-1.5">
+        <div className="grid grid-cols-4 gap-1 game-subpanel p-1.5">
           {(
             [
               { id: 'scenario', label: '🗺️ CENÁRIO' },
               { id: 'terrain', label: '🏗️ TERRENO' },
+              { id: 'match', label: '⚡ PARTIDA' },
               { id: 'audio', label: '🔊 ÁUDIO' },
             ] as const
           ).map((tab) => {
@@ -91,9 +121,9 @@ export const MapSettingsPanel: React.FC<MapSettingsPanelProps> = React.memo(
                   if (activeTab !== tab.id) soundEffects.playUi('tab');
                   setActiveTab(tab.id);
                 }}
-                className={`pixel-font text-[10px] sm:text-xs ${
+                className={`pixel-font text-[9px] sm:text-[11px] ${
                   isCompactLandscape ? 'py-1.5' : 'py-2'
-                } px-2 rounded-lg transition-all ${
+                } px-1 rounded-lg transition-all whitespace-nowrap ${
                   isActive
                     ? 'game-btn game-btn-gold'
                     : 'text-[#b7c8e6] hover:text-white hover:bg-white/5 border-2 border-transparent'
@@ -169,7 +199,7 @@ export const MapSettingsPanel: React.FC<MapSettingsPanelProps> = React.memo(
                     step="10"
                     value={settings.worldSize}
                     onChange={(e) => {
-                      const val = parseInt(e.target.value);
+                      const val = parseInt(e.target.value, 10);
                       soundEffects.playUi('slider', { pitch: sliderPct(val, 20, 80) / 100 });
                       updateSetting('worldSize', val);
                     }}
@@ -197,7 +227,7 @@ export const MapSettingsPanel: React.FC<MapSettingsPanelProps> = React.memo(
                     step="1"
                     value={settings.riverWidth}
                     onChange={(e) => {
-                      const val = parseInt(e.target.value);
+                      const val = parseInt(e.target.value, 10);
                       soundEffects.playUi('slider', { pitch: sliderPct(val, 0, 5) / 100 });
                       updateSetting('riverWidth', val);
                     }}
@@ -227,7 +257,7 @@ export const MapSettingsPanel: React.FC<MapSettingsPanelProps> = React.memo(
                     step="1"
                     value={Math.floor(settings.riverFlow)}
                     onChange={(e) => {
-                      const val = parseInt(e.target.value);
+                      const val = parseInt(e.target.value, 10);
                       soundEffects.playUi('slider', { pitch: sliderPct(val, 1, 5) / 100 });
                       updateSetting('riverFlow', val);
                     }}
@@ -309,7 +339,7 @@ export const MapSettingsPanel: React.FC<MapSettingsPanelProps> = React.memo(
                       step="2"
                       value={clampedVal}
                       onChange={(e) => {
-                        const val = parseInt(e.target.value);
+                        const val = parseInt(e.target.value, 10);
                         soundEffects.playUi('slider', { pitch: sliderPct(val, 0, 60) / 100 });
                         updateRatio(b.key, val);
                       }}
@@ -347,7 +377,7 @@ export const MapSettingsPanel: React.FC<MapSettingsPanelProps> = React.memo(
                   step="5"
                   value={settings.ratios.foliage}
                   onChange={(e) => {
-                    const val = parseInt(e.target.value);
+                    const val = parseInt(e.target.value, 10);
                     soundEffects.playUi('slider', { pitch: sliderPct(val, 0, 100) / 100 });
                     updateRatio('foliage', val);
                   }}
@@ -364,7 +394,147 @@ export const MapSettingsPanel: React.FC<MapSettingsPanelProps> = React.memo(
           </div>
         )}
 
-        {/* TAB 3: ÁUDIO & VOLUMES */}
+        {/* TAB 3: PARTIDA (IAS & POWERUPS) */}
+        {activeTab === 'match' && (
+          <div className={isCompactLandscape ? 'grid grid-cols-2 gap-2.5 items-start' : 'space-y-3'}>
+            {/* AI Count */}
+            <div
+              className={`game-subpanel ${isCompactLandscape ? 'p-2.5 space-y-2' : 'p-3 space-y-2.5'}`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="pixel-font text-xs sm:text-sm text-[#fb7185] tracking-wide">
+                  🤖 ADVERSÁRIOS (IAS)
+                </h3>
+                <span className="game-ui text-[11px] font-bold px-2 py-0.5 rounded-full bg-[#e11d48]/25 border border-[#fb7185]/50 text-[#fda4af]">
+                  {aiCount} {aiCount === 1 ? 'IA' : 'IAs'}
+                </span>
+              </div>
+              <div className="grid grid-cols-4 gap-1.5">
+                {Array.from(
+                  { length: MAX_AI_COUNT - MIN_AI_COUNT + 1 },
+                  (_, i) => MIN_AI_COUNT + i,
+                ).map((n) => {
+                  const selected = aiCount === n;
+                  return (
+                    <button
+                      key={n}
+                      type="button"
+                      onClick={() => {
+                        soundEffects.playUi('select');
+                        updateSetting('aiCount', n);
+                      }}
+                      className={`game-btn py-2 px-1 flex flex-col items-center justify-center gap-1 rounded-xl ${
+                        selected ? 'game-btn-gold' : 'game-btn-slate'
+                      }`}
+                    >
+                      <span className="pixel-font text-sm leading-none">{n}</span>
+                      <div className="flex items-center justify-center gap-0.5">
+                        {Array.from({ length: n }, (__, idx) => (
+                          <span
+                            key={idx}
+                            className="w-2 h-2 rounded-sm border border-[#0a1222]"
+                            style={{ backgroundColor: AI_PALETTE[idx] }}
+                          />
+                        ))}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="game-ui text-[11px] text-[#b7c8e6] leading-snug">
+                No Esconde-Esconde, cada IA extra patrulha uma área diferente e adiciona{' '}
+                <strong className="text-[#ffd84d]">+10s</strong> quando você é o Pegador.
+              </p>
+            </div>
+
+            {/* Powerups Controls */}
+            <div
+              className={`game-subpanel ${isCompactLandscape ? 'p-2.5 space-y-2' : 'p-3 space-y-2.5'}`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="pixel-font text-xs sm:text-sm text-[#ffd84d] tracking-wide">
+                  ⚡ POWERUPS
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundEffects.playUi('toggle');
+                    updateSetting('powerupsEnabled', !powerupsEnabled);
+                  }}
+                  aria-pressed={powerupsEnabled}
+                  className={`game-btn px-3 py-1 pixel-font text-[10px] rounded-lg ${
+                    powerupsEnabled ? 'game-btn-green' : 'game-btn-slate'
+                  }`}
+                >
+                  {powerupsEnabled ? 'ON' : 'OFF'}
+                </button>
+              </div>
+
+              <div className={powerupsEnabled ? 'space-y-2.5' : 'space-y-2.5 opacity-45 pointer-events-none'}>
+                <div>
+                  <div className="flex justify-between items-center mb-1">
+                    <span className="game-ui text-[11px] font-semibold text-[#e2ecf8]">
+                      Densidade no Mapa
+                    </span>
+                    <span className="game-ui text-[11px] font-bold text-[#ffd84d]">
+                      {POWERUP_DENSITY_COUNTS[powerupDensity]} itens
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {DENSITY_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          soundEffects.playUi('select');
+                          updateSetting('powerupDensity', opt.id);
+                        }}
+                        className={`game-btn py-1.5 px-2 pixel-font text-[10px] rounded-lg ${
+                          powerupDensity === opt.id ? 'game-btn-amber' : 'game-btn-slate'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <span className="game-ui text-[11px] font-semibold text-[#e2ecf8] block mb-1.5">
+                    Tipos Ativos ({enabledPowerups.length}/{ALL_POWERUP_TYPES.length})
+                  </span>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                    {ALL_POWERUP_TYPES.map((type) => {
+                      const meta = POWERUP_META[type];
+                      const active = enabledPowerups.includes(type);
+                      return (
+                        <button
+                          key={type}
+                          type="button"
+                          onClick={() => togglePowerupType(type)}
+                          aria-pressed={active}
+                          className={`game-btn px-2 py-1.5 rounded-lg flex items-center gap-1.5 text-left transition-all ${
+                            active ? 'bg-[#1f3358] text-white' : 'bg-[#0a1222]/60 text-[#64748b]'
+                          }`}
+                          style={{
+                            borderColor: active ? meta.color : '#0a1222',
+                          }}
+                        >
+                          <span className="text-sm leading-none">{meta.emoji}</span>
+                          <span className="game-ui text-[10px] font-bold truncate">
+                            {meta.label}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 4: ÁUDIO & VOLUMES */}
         {activeTab === 'audio' && (
           <div
             className={`game-subpanel ${isCompactLandscape ? 'p-2.5 space-y-2' : 'p-3 space-y-3'}`}
@@ -426,7 +596,7 @@ export const MapSettingsPanel: React.FC<MapSettingsPanelProps> = React.memo(
                       max="100"
                       step="5"
                       value={pct}
-                      onChange={(e) => handleVolumeChange(item.key, parseInt(e.target.value))}
+                      onChange={(e) => handleVolumeChange(item.key, parseInt(e.target.value, 10))}
                       className="game-slider"
                       style={
                         {

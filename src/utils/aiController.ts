@@ -180,6 +180,13 @@ interface AIHumanState {
   ladderRetreatZoneIndex: number;
   retreatAvoidIds: string[];
   retreatAvoidTimer: number;
+  radarRefreshTimer: number;
+  aiInput: AIInput;
+  whiskerBuffers: {
+    center: WhiskerHit;
+    left: WhiskerHit;
+    right: WhiskerHit;
+  };
 }
 
 export const WHEAT_REVEAL_DIST_FAST = 2.8;
@@ -251,6 +258,23 @@ function getHumanState(ai: AIContext): AIHumanState {
       ladderRetreatZoneIndex: -1,
       retreatAvoidIds: [],
       retreatAvoidTimer: 0,
+      radarRefreshTimer: 0,
+      aiInput: {
+        moveDir: new THREE.Vector3(),
+        jump: false,
+        run: false,
+        ladderUp: false,
+        ladderDown: false,
+        grabLadder: false,
+        charge: false,
+        climb: false,
+        attemptRoll: false,
+      },
+      whiskerBuffers: {
+        center: { isBlocked: false, hitPoint: new THREE.Vector3(), dist: 0 },
+        left: { isBlocked: false, hitPoint: new THREE.Vector3(), dist: 0 },
+        right: { isBlocked: false, hitPoint: new THREE.Vector3(), dist: 0 },
+      },
     };
     humanStates.set(ai, state);
   }
@@ -299,10 +323,6 @@ function applyNoiseReactionDelay(
   human.noiseTimer = Math.max(0, human.noiseTimer - dt * 2);
   return false;
 }
-
-const centerHitBuffer: WhiskerHit = { isBlocked: false, hitPoint: new THREE.Vector3(), dist: 0 };
-const leftHitBuffer: WhiskerHit = { isBlocked: false, hitPoint: new THREE.Vector3(), dist: 0 };
-const rightHitBuffer: WhiskerHit = { isBlocked: false, hitPoint: new THREE.Vector3(), dist: 0 };
 
 const WHISKER_SIDE_ANGLE = (35 * Math.PI) / 180;
 const COS_SIDE = Math.cos(WHISKER_SIDE_ANGLE);
@@ -679,6 +699,7 @@ function updateWhiskerSensors(
   const sLen = ai.whiskerSideLen.current;
   const pos = ai.pos.current;
 
+  const { whiskerBuffers } = getHumanState(ai);
   const center = castWhisker(
     pos,
     nx,
@@ -688,7 +709,7 @@ function updateWhiskerSensors(
     worldSize,
     checkWater,
     wGrid,
-    centerHitBuffer,
+    whiskerBuffers.center,
   );
   const left = castWhisker(
     pos,
@@ -699,7 +720,7 @@ function updateWhiskerSensors(
     worldSize,
     checkWater,
     wGrid,
-    leftHitBuffer,
+    whiskerBuffers.left,
   );
   const right = castWhisker(
     pos,
@@ -710,7 +731,7 @@ function updateWhiskerSensors(
     worldSize,
     checkWater,
     wGrid,
-    rightHitBuffer,
+    whiskerBuffers.right,
   );
 
   ai.whiskerCenterHit.current = center;
@@ -745,6 +766,20 @@ export interface AIUpdateParams {
   playerIsRolling?: boolean;
   /** 0..1 hidden difficulty relief after the player lost previous rounds (slower reactions, mistimed rolls/jumps). */
   assist?: number;
+  /** Explicit role override for multi-AI matches. */
+  isSeekerOverride?: boolean;
+  /** True when player has active invisibility powerup. */
+  playerInvisible?: boolean;
+  /** True when AI Seeker has active radar powerup revealing player location. */
+  radarRevealPlayer?: boolean;
+  /** Zero-based index of this AI within its squad. */
+  aiIndex?: number;
+  /** Total active AIs in the squad. */
+  aiTotal?: number;
+  /** Positions of allied AIs for soft lateral separation. */
+  alliedAiPositions?: THREE.Vector3[];
+  /** Nearby active powerup pickups for opportunistic collection. */
+  nearbyPowerups?: Array<{ x: number; y: number; z: number; type: string }>;
 }
 
 export interface AIFrameDecision {
@@ -754,18 +789,6 @@ export interface AIFrameDecision {
   aiHasVisualContact: boolean;
   aiHasHeardNoise: boolean;
 }
-
-const reusableAiInput: AIInput = {
-  moveDir: new THREE.Vector3(),
-  jump: false,
-  run: false,
-  ladderUp: false,
-  ladderDown: false,
-  grabLadder: false,
-  charge: false,
-  climb: false,
-  attemptRoll: false,
-};
 
 /**
  * During Hide & Seek countdown (PREP), the Seeker must neither see nor hear the Hider.
@@ -888,23 +911,30 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
     playerIsRunning,
     playerIsRolling = false,
     assist = 0,
+    isSeekerOverride,
+    playerInvisible = false,
+    radarRevealPlayer = false,
+    aiIndex = 0,
+    aiTotal = 1,
+    alliedAiPositions,
+    nearbyPowerups,
   } = params;
 
-  const isAISeeker = mode === GameMode.HIDE_AND_SEEK && currentRound % 2 !== 0;
+  const isAISeeker = isSeekerOverride ?? (mode === GameMode.HIDE_AND_SEEK && currentRound % 2 !== 0);
   const aiIsFrozen = status === GameStatus.PREP && isAISeeker;
   const aiCanMove = (status === GameStatus.PLAYING || status === GameStatus.PREP) && !aiIsFrozen;
 
-  reusableAiInput.moveDir.set(0, 0, 0);
-  reusableAiInput.jump = false;
-  reusableAiInput.run = false;
-  reusableAiInput.ladderUp = false;
-  reusableAiInput.ladderDown = false;
-  reusableAiInput.grabLadder = false;
-  reusableAiInput.charge = false;
-  reusableAiInput.climb = false;
-  reusableAiInput.attemptRoll = false;
-
   const human = getHumanState(ai);
+  const aiInput = human.aiInput;
+  aiInput.moveDir.set(0, 0, 0);
+  aiInput.jump = false;
+  aiInput.run = false;
+  aiInput.ladderUp = false;
+  aiInput.ladderDown = false;
+  aiInput.grabLadder = false;
+  aiInput.charge = false;
+  aiInput.climb = false;
+  aiInput.attemptRoll = false;
   const targetPos = scratchTargetPos.copy(
     ai.hidingSpot.current.lengthSq() > 0.1 ? ai.hidingSpot.current : ai.pos.current,
   );
@@ -988,7 +1018,9 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
       if (playerHidePropVisibility === 'concealed') {
         aiHasVisualContact = false;
       } else if (playerHidePropVisibility === 'spotted') {
-        aiHasVisualContact = true;
+        aiHasVisualContact = !playerInvisible || distToPlayer <= 3.2;
+      } else if (playerInvisible && distToPlayer > 3.2) {
+        aiHasVisualContact = false;
       } else {
         aiHasVisualContact =
           distToPlayer < effectiveVisionDist &&
@@ -1002,6 +1034,20 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
       aiHasHeardNoise = applyNoiseReactionDelay(human, rawSeekerHeard, dt, clampedAssist);
       if (aiHasHeardNoise) {
         ai.heardEmojiTimer.current = 1.8;
+      }
+      if (radarRevealPlayer && status === GameStatus.PLAYING && !aiHasVisualContact) {
+        human.radarRefreshTimer -= dt;
+        if (human.radarRefreshTimer <= 0 || !ai.hasLastKnownPlayerPos.current) {
+          human.radarRefreshTimer = 0.5;
+          ai.hasLastKnownPlayerPos.current = true;
+          ai.lastKnownPlayerPos.current.copy(playerPos);
+          ai.playerLastVel.current.copy(playerVel);
+          ai.searchTimer.current = 0;
+          ai.localSearchCount.current = 0;
+          ai.searchedSpotIds.current.clear();
+          activeSearchSpots.delete(ai);
+          ai.pathRecalcTimer.current = 999;
+        }
       }
 
       if (aiHasVisualContact) {
@@ -1181,6 +1227,36 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
 
             if (activeSpot) {
               targetPos.set(activeSpot.x, activeSpot.y, activeSpot.z);
+            } else {
+              const fallbackQuad = ((getQuadrant(ai.pos.current.x, ai.pos.current.z) - 1 + aiIndex) % 4) + 1;
+              if (aiTotal > 1) {
+                for (let qi = 1; qi <= 4; qi++) {
+                  if (qi !== fallbackQuad) ai.visitedQuadrants.current.add(qi);
+                }
+              }
+              const patrolNow = navGraph.findStrategicVantageTarget(
+                ai.pos.current,
+                null,
+                ai.visitedQuadrants.current,
+                collisionGrid,
+              );
+              if (patrolNow) {
+                ai.wanderTarget.current.set(patrolNow.x, patrolNow.y, patrolNow.z);
+                targetPos.copy(ai.wanderTarget.current);
+              } else {
+                const rndNow = getExplorationWaypoint(
+                  ai.pos.current,
+                  playerPos,
+                  ai.visitedQuadrants.current,
+                  navGraph,
+                  10.0,
+                );
+                if (rndNow.lengthSq() > 0.1) {
+                  ai.wanderTarget.current.copy(rndNow);
+                  targetPos.copy(rndNow);
+                }
+              }
+              ai.pathRecalcTimer.current = 999;
             }
           } else {
             targetPos.copy(ai.lastKnownPlayerPos.current);
@@ -1212,9 +1288,16 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
               triggerLookAroundScan(0.6 + clampedAssist * 0.45 + Math.random() * 0.3);
             }
             ai.wanderTargetTimer.current = 0;
+            // Bias multi-AI Seekers toward distinct preferred quadrants before falling back
+            const patrolVisited =
+              aiTotal > 1 && ai.wanderTarget.current.lengthSq() < 0.1
+                ? new Set<number>(
+                    [1, 2, 3, 4].filter((q) => q !== ((currentQuad - 1 + aiIndex) % 4) + 1),
+                  )
+                : ai.visitedQuadrants.current;
             const patrol = navGraph.findReachablePatrolTarget(
               ai.pos.current,
-              ai.visitedQuadrants.current,
+              patrolVisited,
               collisionGrid,
             );
 
@@ -1230,7 +1313,7 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
               const vantage = navGraph.findStrategicVantageTarget(
                 ai.pos.current,
                 null,
-                ai.visitedQuadrants.current,
+                patrolVisited,
                 collisionGrid,
               );
               if (vantage) {
@@ -1301,7 +1384,9 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
         if (playerHidePropVisibility === 'concealed') {
           rawVisualLOS = false;
         } else if (playerHidePropVisibility === 'spotted') {
-          rawVisualLOS = true;
+          rawVisualLOS = !playerInvisible || distToPlayer <= 3.2;
+        } else if (playerInvisible && distToPlayer > 3.2) {
+          rawVisualLOS = false;
         } else if (distToPlayer < effectiveVisionDist) {
           scratchEyeA.set(playerPos.x, playerPos.y + 1.4, playerPos.z);
           scratchEyeB.set(ai.pos.current.x, ai.pos.current.y + 1.4, ai.pos.current.z);
@@ -1474,6 +1559,37 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
           return best;
         };
 
+        // Discover flags whenever they enter the AI's 3D line of sight (even while fleeing)
+        let discoveredFlags = discoveredFlagIdsByAi.get(ai);
+        if (!ai.isCustomDestination.current && activeFlags && activeFlags.length > 0) {
+          if (!discoveredFlags) {
+            discoveredFlags = new Set<string>();
+            discoveredFlagIdsByAi.set(ai, discoveredFlags);
+          }
+          scratchEyeA.set(ai.pos.current.x, ai.pos.current.y + 1.4, ai.pos.current.z);
+          for (let i = 0; i < activeFlags.length; i++) {
+            const f = activeFlags[i];
+            if (f.collected || discoveredFlags.has(f.id)) continue;
+            const dxF = f.x - scratchEyeA.x;
+            const dyF = f.y + 1.2 - scratchEyeA.y;
+            const dzF = f.z - scratchEyeA.z;
+            const maxFlagDist = 40.0 - clampedAssist * 18.0;
+            if (dxF * dxF + dyF * dyF + dzF * dzF > maxFlagDist * maxFlagDist) continue;
+            if (
+              collisionGrid.hasLineOfSight3D(
+                scratchEyeA.x,
+                scratchEyeA.y,
+                scratchEyeA.z,
+                f.x,
+                f.y + 1.2,
+                f.z,
+              )
+            ) {
+              discoveredFlags.add(f.id);
+            }
+          }
+        }
+
         if (!ai.isCustomDestination.current && shouldFleeFromPlayer) {
           ai.isCustomDestination.current = false;
           ai.searchLookTimer.current = 0;
@@ -1530,37 +1646,6 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
             }
           }
         } else if (!ai.isCustomDestination.current) {
-          // Discover flags only when they enter the AI's 3D line of sight
-          let discoveredFlags = discoveredFlagIdsByAi.get(ai);
-          if (activeFlags && activeFlags.length > 0) {
-            if (!discoveredFlags) {
-              discoveredFlags = new Set<string>();
-              discoveredFlagIdsByAi.set(ai, discoveredFlags);
-            }
-            scratchEyeA.set(ai.pos.current.x, ai.pos.current.y + 1.4, ai.pos.current.z);
-            for (let i = 0; i < activeFlags.length; i++) {
-              const f = activeFlags[i];
-              if (f.collected || discoveredFlags.has(f.id)) continue;
-              const dxF = f.x - scratchEyeA.x;
-              const dyF = f.y + 1.2 - scratchEyeA.y;
-              const dzF = f.z - scratchEyeA.z;
-              const maxFlagDist = 40.0 - clampedAssist * 18.0;
-              if (dxF * dxF + dyF * dyF + dzF * dzF > maxFlagDist * maxFlagDist) continue;
-              if (
-                collisionGrid.hasLineOfSight3D(
-                  scratchEyeA.x,
-                  scratchEyeA.y,
-                  scratchEyeA.z,
-                  f.x,
-                  f.y + 1.2,
-                  f.z,
-                )
-              ) {
-                discoveredFlags.add(f.id);
-              }
-            }
-          }
-
           // Check whether there is a safe discovered flag to pursue (never run straight into a nearby Seeker for a flag)
           let bestFlag: FlagObjective | null = null;
           let bestFlagScore = -Infinity;
@@ -1633,6 +1718,7 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
           if (isHiderMidClimb || holdingCover) {
             // Do not interrupt active climb or calm hiding pause behind cover/wheat
           } else if (
+            hasSafeDiscoveredFlag &&
             bestFlag &&
             !inActiveThreat &&
             (noHidingSpotSet || closeToHidingSpot || ai.fleeTimer.current > 2.0)
@@ -1725,6 +1811,40 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
       );
     }
 
+    // Opportunistic nearby powerup attraction when safe & directly walkable
+    if (
+      nearbyPowerups &&
+      nearbyPowerups.length > 0 &&
+      !ai.isCustomDestination.current &&
+      ai.isGrounded.current &&
+      !ai.ladderState.current.isClimbing &&
+      !ai.ladderState.current.isWallClimbing &&
+      ai.stunTimer.current <= 0 &&
+      ((isAISeeker && (!aiHasVisualContact || distToPlayer > 10.0)) ||
+        (!isAISeeker && !aiHasVisualContact))
+    ) {
+      let bestPwrDistSq = 7.5 * 7.5;
+      let bestPwrIdx = -1;
+      for (let pi = 0; pi < nearbyPowerups.length; pi++) {
+        const p = nearbyPowerups[pi];
+        if (Math.abs(p.y - ai.pos.current.y) > 1.2) continue;
+        const dxP = p.x - ai.pos.current.x;
+        const dzP = p.z - ai.pos.current.z;
+        const dSq = dxP * dxP + dzP * dzP;
+        if (dSq < bestPwrDistSq) {
+          scratchProjected.set(p.x, p.y, p.z);
+          if (navGraph.isDirectWalkable(ai.pos.current, scratchProjected, collisionGrid)) {
+            bestPwrDistSq = dSq;
+            bestPwrIdx = pi;
+          }
+        }
+      }
+      if (bestPwrIdx >= 0) {
+        const p = nearbyPowerups[bestPwrIdx];
+        targetPos.set(p.x, p.y, p.z);
+      }
+    }
+
     ai.targetPosRef.current.copy(targetPos);
 
     // Handle active look-around scan pause (cancelled immediately by visual/noise/custom destination)
@@ -1783,9 +1903,9 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
         ai.ladderState.current.ladderMountTimer = 0;
         human.isRestingLadder = false;
         human.ladderRetreatZoneIndex = -1;
-        reusableAiInput.grabLadder = false;
-        reusableAiInput.ladderUp = false;
-        reusableAiInput.ladderDown = false;
+        aiInput.grabLadder = false;
+        aiInput.ladderUp = false;
+        aiInput.ladderDown = false;
         ai.vel.current.y = 0;
 
         // If stuck on a ladder near the map border, nudge slightly inward so it cleanly detaches
@@ -2152,6 +2272,8 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
                 ai.avoidNodeIds.current.clear();
                 ai.routeRepeatCount.current = 0;
                 ai.lastRouteSig.current = '';
+                ai.pathRecalcTimer.current = 999;
+                computedPath = [];
               }
             }
           }
@@ -2163,7 +2285,10 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
           }
         }
 
-        const smoothed = navGraph.smoothPath(computedPath, collisionGrid, avoidThreat);
+        const smoothed =
+          computedPath.length > 0
+            ? navGraph.smoothPath(computedPath, collisionGrid, avoidThreat)
+            : [];
         ai.path.current = buildWaypointsFromNavPath(smoothed, navGraph);
         ai.pathIndex.current = 0;
 
@@ -2346,9 +2471,9 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
       ai.fleeTimer.current = 0;
       ai.stuckTimer.current = 0;
       ai.ladderStuckTimer.current = 0;
-      reusableAiInput.grabLadder = false;
-      reusableAiInput.ladderUp = false;
-      reusableAiInput.ladderDown = false;
+      aiInput.grabLadder = false;
+      aiInput.ladderUp = false;
+      aiInput.ladderDown = false;
 
       const retreatOptions = {
         avoidNodeIds: ai.avoidNodeIds.current,
@@ -2439,17 +2564,17 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
         const dzWp = targetWp.z - ai.pos.current.z;
         const wpLen = Math.hypot(dxWp, dzWp);
         if (wpLen >= 0.1) {
-          reusableAiInput.moveDir.set(dxWp / wpLen, 0, dzWp / wpLen);
+          aiInput.moveDir.set(dxWp / wpLen, 0, dzWp / wpLen);
         } else {
-          reusableAiInput.moveDir.set(roofInwardX, 0, roofInwardZ).normalize();
+          aiInput.moveDir.set(roofInwardX, 0, roofInwardZ).normalize();
         }
-        reusableAiInput.run = ai.stamina.current > 12.0 && !ai.isExhausted.current;
+        aiInput.run = ai.stamina.current > 12.0 && !ai.isExhausted.current;
       } else {
         ai.path.current = [];
         ai.pathIndex.current = 0;
         ai.pathRecalcTimer.current = 0;
-        reusableAiInput.moveDir.set(roofInwardX, 0, roofInwardZ).normalize();
-        reusableAiInput.run = ai.stamina.current > 12.0 && !ai.isExhausted.current;
+        aiInput.moveDir.set(roofInwardX, 0, roofInwardZ).normalize();
+        aiInput.run = ai.stamina.current > 12.0 && !ai.isExhausted.current;
       }
     };
 
@@ -2467,6 +2592,7 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
       let bestDistSq = 6.25;
       for (let i = 0; i < ladderZones.length; i++) {
         const z = ladderZones[i];
+        if (z.isPole) continue;
         if (ay < z.minY - 1.0 || ay > z.maxY + 2.0) continue;
         const insideXZ = ax >= z.minX && ax <= z.maxX && az >= z.minZ && az <= z.maxZ;
         const dSq = (ax - z.railX) * (ax - z.railX) + (az - z.railZ) * (az - z.railZ);
@@ -2521,15 +2647,15 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
           }
 
           if (human.isRestingLadder && !isNearTop) {
-            reusableAiInput.grabLadder = true;
-            reusableAiInput.ladderUp = false;
-            reusableAiInput.ladderDown = false;
-            reusableAiInput.moveDir.set(0, 0, 0);
+            aiInput.grabLadder = true;
+            aiInput.ladderUp = false;
+            aiInput.ladderDown = false;
+            aiInput.moveDir.set(0, 0, 0);
             isWaitingForStamina = true;
           } else {
-            reusableAiInput.grabLadder = true;
-            reusableAiInput.ladderUp = true;
-            reusableAiInput.ladderDown = false;
+            aiInput.grabLadder = true;
+            aiInput.ladderUp = true;
+            aiInput.ladderDown = false;
             if (
               !ai.ladderState.current.isClimbing &&
               !ai.ladderState.current.isLadderMounting &&
@@ -2537,10 +2663,10 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
             ) {
               scratchDir.set(zone.railX - ai.pos.current.x, 0, zone.railZ - ai.pos.current.z);
               if (scratchDir.lengthSq() > 0.01) {
-                reusableAiInput.moveDir.copy(scratchDir.normalize());
+                aiInput.moveDir.copy(scratchDir.normalize());
               }
             } else {
-              reusableAiInput.moveDir.set(forwardX, 0, forwardZ).normalize();
+              aiInput.moveDir.set(forwardX, 0, forwardZ).normalize();
             }
           }
           updateWhiskerSensors(ai, forwardX, forwardZ, collisionGrid, wGrid, worldSize, false);
@@ -2728,6 +2854,7 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
           let bestZoneDistSq = 9.0;
           for (let i = 0; i < ladderZones.length; i++) {
             const z = ladderZones[i];
+            if (z.isPole) continue;
             const ndx = activeNode.x - z.railX;
             const ndz = activeNode.z - z.railZ;
             const ndSq = ndx * ndx + ndz * ndz;
@@ -2855,12 +2982,12 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
             collisionGrid,
             wGrid,
             worldSize,
-            reusableAiInput.moveDir,
+            aiInput.moveDir,
           );
-          reusableAiInput.run = ai.stamina.current > 12.0 && !ai.isExhausted.current;
-          human.smoothedMoveDir.copy(reusableAiInput.moveDir);
+          aiInput.run = ai.stamina.current > 12.0 && !ai.isExhausted.current;
+          human.smoothedMoveDir.copy(aiInput.moveDir);
         } else {
-          reusableAiInput.moveDir.set(0, 0, 0);
+          aiInput.moveDir.set(0, 0, 0);
         }
       } else {
         // Lookahead stamina budgeting & human sprint pacing with hysteresis (prevents 1-frame run/walk flicker)
@@ -2987,8 +3114,8 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
             scratchDir.set(activeNode.x - ai.pos.current.x, 0, activeNode.z - ai.pos.current.z);
             if (scratchDir.lengthSq() > 0.01) {
               scratchDir.normalize();
-              reusableAiInput.moveDir.copy(scratchDir);
-              reusableAiInput.run = false;
+              aiInput.moveDir.copy(scratchDir);
+              aiInput.run = false;
             }
             if (distXZ < 0.65 && distY < 1.2) {
               ai.pathIndex.current++;
@@ -2998,8 +3125,8 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
             scratchDir.set(activeNode.x - ai.pos.current.x, 0, activeNode.z - ai.pos.current.z);
             if (scratchDir.lengthSq() > 0.01) {
               scratchDir.normalize();
-              reusableAiInput.moveDir.copy(scratchDir);
-              reusableAiInput.run = !isLowStamina && !isHiderSneaking && distXZ > 1.2;
+              aiInput.moveDir.copy(scratchDir);
+              aiInput.run = !isLowStamina && !isHiderSneaking && distXZ > 1.2;
             }
             if (distXZ < 0.65 && distY < 1.2) {
               ai.pathIndex.current++;
@@ -3014,8 +3141,8 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
               scratchDir.set(zone.railX - ai.pos.current.x, 0, zone.railZ - ai.pos.current.z);
               if (distToRail > 0.35 && scratchDir.lengthSq() > 0.01) {
                 scratchDir.normalize();
-                reusableAiInput.moveDir.copy(scratchDir);
-                reusableAiInput.run = false;
+                aiInput.moveDir.copy(scratchDir);
+                aiInput.run = false;
               }
 
               if (distToRail < 0.65 || insideZoneXZ) {
@@ -3043,23 +3170,23 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
                       collisionGrid,
                       wGrid,
                       worldSize,
-                      reusableAiInput.moveDir,
+                      aiInput.moveDir,
                     );
-                    reusableAiInput.run = ai.stamina.current > 12.0 && !ai.isExhausted.current;
-                    human.smoothedMoveDir.copy(reusableAiInput.moveDir);
+                    aiInput.run = ai.stamina.current > 12.0 && !ai.isExhausted.current;
+                    human.smoothedMoveDir.copy(aiInput.moveDir);
                   } else {
-                    reusableAiInput.moveDir.set(0, 0, 0);
-                    reusableAiInput.run = false;
-                    reusableAiInput.grabLadder = false;
-                    reusableAiInput.ladderUp = false;
+                    aiInput.moveDir.set(0, 0, 0);
+                    aiInput.run = false;
+                    aiInput.grabLadder = false;
+                    aiInput.ladderUp = false;
                     ai.stuckTimer.current = 0;
                     ai.longStuckTimer.current = 0;
                     isWaitingForStamina = true;
                   }
                 } else {
-                  reusableAiInput.grabLadder = true;
-                  reusableAiInput.ladderUp = true;
-                  reusableAiInput.ladderDown = false;
+                  aiInput.grabLadder = true;
+                  aiInput.ladderUp = true;
+                  aiInput.ladderDown = false;
                   ai.pathIndex.current++;
                 }
               }
@@ -3080,15 +3207,15 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
               }
 
               if (human.isRestingLadder && !isNearTop) {
-                reusableAiInput.grabLadder = true;
-                reusableAiInput.ladderUp = false;
-                reusableAiInput.ladderDown = false;
-                reusableAiInput.moveDir.set(0, 0, 0);
+                aiInput.grabLadder = true;
+                aiInput.ladderUp = false;
+                aiInput.ladderDown = false;
+                aiInput.moveDir.set(0, 0, 0);
                 isWaitingForStamina = true;
               } else {
-                reusableAiInput.grabLadder = true;
-                reusableAiInput.ladderUp = true;
-                reusableAiInput.ladderDown = false;
+                aiInput.grabLadder = true;
+                aiInput.ladderUp = true;
+                aiInput.ladderDown = false;
                 // If not yet attached and off-center from rail, guide into ladder rail instead of pushing into adjacent wall
                 if (
                   !ai.ladderState.current.isClimbing &&
@@ -3097,20 +3224,20 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
                 ) {
                   scratchDir.set(zone.railX - ai.pos.current.x, 0, zone.railZ - ai.pos.current.z);
                   if (scratchDir.lengthSq() > 0.01) {
-                    reusableAiInput.moveDir.copy(scratchDir.normalize());
+                    aiInput.moveDir.copy(scratchDir.normalize());
                   }
                 } else {
-                  reusableAiInput.moveDir.set(forwardX, 0, forwardZ).normalize();
+                  aiInput.moveDir.set(forwardX, 0, forwardZ).normalize();
                 }
               }
 
               if (
                 (ai.pos.current.y >= zone.maxY - 0.35 && ai.isGrounded.current) ||
-                ai.pos.current.y >= zone.maxY - 0.05
+                ai.pos.current.y >= zone.maxY + 0.05
               ) {
                 human.isRestingLadder = false;
-                reusableAiInput.grabLadder = false;
-                reusableAiInput.ladderUp = false;
+                aiInput.grabLadder = false;
+                aiInput.ladderUp = false;
                 ai.pathIndex.current++;
               }
             }
@@ -3118,16 +3245,16 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
             human.isRestingLadder = false;
             const ambushLadderIdx = resolveLadderIndex(zone, activeNode.id);
             if (isHiderNow && ambushLadderIdx >= 0 && isSeekerWaitingBelow(zone)) {
-              reusableAiInput.grabLadder = false;
-              reusableAiInput.ladderDown = false;
-              reusableAiInput.ladderUp = false;
+              aiInput.grabLadder = false;
+              aiInput.ladderDown = false;
+              aiInput.ladderUp = false;
               if (isOnLadderNow) {
                 human.ladderRetreatZoneIndex = ambushLadderIdx;
                 markLadderRetreatAvoid(ambushLadderIdx);
-                reusableAiInput.grabLadder = true;
-                reusableAiInput.ladderUp = true;
-                reusableAiInput.ladderDown = false;
-                reusableAiInput.moveDir.set(forwardX, 0, forwardZ).normalize();
+                aiInput.grabLadder = true;
+                aiInput.ladderUp = true;
+                aiInput.ladderDown = false;
+                aiInput.moveDir.set(forwardX, 0, forwardZ).normalize();
               } else if (
                 activeNode.id?.includes('ladder_top') ||
                 ai.pos.current.y >= zone.maxY - 0.6
@@ -3138,35 +3265,35 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
               scratchDir.set(zone.railX - ai.pos.current.x, 0, zone.railZ - ai.pos.current.z);
               if (scratchDir.lengthSq() > 0.01) {
                 scratchDir.normalize();
-                reusableAiInput.moveDir.copy(scratchDir);
-                reusableAiInput.run = false;
+                aiInput.moveDir.copy(scratchDir);
+                aiInput.run = false;
               }
               if (distToRail < 0.85) {
-                reusableAiInput.grabLadder = true;
-                reusableAiInput.ladderDown = true;
-                reusableAiInput.ladderUp = false;
+                aiInput.grabLadder = true;
+                aiInput.ladderDown = true;
+                aiInput.ladderUp = false;
                 ai.pathIndex.current++;
               }
             } else {
-              reusableAiInput.grabLadder = true;
-              reusableAiInput.ladderDown = true;
-              reusableAiInput.ladderUp = false;
+              aiInput.grabLadder = true;
+              aiInput.ladderDown = true;
+              aiInput.ladderUp = false;
               if (distToRail > 0.35) {
                 scratchDir.set(zone.railX - ai.pos.current.x, 0, zone.railZ - ai.pos.current.z);
                 if (scratchDir.lengthSq() > 0.01) {
                   scratchDir.normalize();
-                  reusableAiInput.moveDir.copy(scratchDir);
+                  aiInput.moveDir.copy(scratchDir);
                 }
               } else {
-                reusableAiInput.moveDir.set(0, 0, 0);
+                aiInput.moveDir.set(0, 0, 0);
               }
 
               if (
                 (ai.pos.current.y <= zone.minY + 0.3 && ai.isGrounded.current) ||
                 ai.pos.current.y <= zone.minY
               ) {
-                reusableAiInput.grabLadder = false;
-                reusableAiInput.ladderDown = false;
+                aiInput.grabLadder = false;
+                aiInput.ladderDown = false;
                 ai.pathIndex.current++;
               }
             }
@@ -3175,7 +3302,7 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
             scratchDir.set(activeNode.x - ai.pos.current.x, 0, activeNode.z - ai.pos.current.z);
             if (scratchDir.lengthSq() > 0.01) {
               scratchDir.normalize();
-              reusableAiInput.moveDir.copy(scratchDir);
+              aiInput.moveDir.copy(scratchDir);
             }
             if (distXZ < 0.65 && distY < 1.2) {
               ai.pathIndex.current++;
@@ -3457,15 +3584,15 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
                       worldToIndex(activeSearchSpot.z, aiHalfSize, worldSize),
                   )));
 
-            reusableAiInput.moveDir.copy(scratchDir);
+            aiInput.moveDir.copy(scratchDir);
             if (isWaterBankExit) {
-              reusableAiInput.run = ai.stamina.current > 18.0 && !ai.isExhausted.current;
+              aiInput.run = ai.stamina.current > 18.0 && !ai.isExhausted.current;
             } else if (isHiderSneaking || isSearchingWheatSpot) {
-              reusableAiInput.run = false;
+              aiInput.run = false;
             } else if (isAISeeker && aiHasVisualContact && distToPlayer < 5.5) {
-              reusableAiInput.run = !ai.isExhausted.current;
+              aiInput.run = !ai.isExhausted.current;
             } else {
-              reusableAiInput.run =
+              aiInput.run =
                 !shouldConserveStamina && !isLowStamina && !ai.isExhausted.current;
             }
           } else if (isHiderInActiveThreat) {
@@ -3479,20 +3606,20 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
               worldSize,
               scratchDir,
             );
-            reusableAiInput.moveDir.copy(scratchDir);
-            reusableAiInput.run = ai.stamina.current > 12.0 && !ai.isExhausted.current;
+            aiInput.moveDir.copy(scratchDir);
+            aiInput.run = ai.stamina.current > 12.0 && !ai.isExhausted.current;
           }
 
           if (isDropping) {
-            reusableAiInput.run =
+            aiInput.run =
               !shouldConserveStamina &&
               !isLowStamina &&
               !isHiderSneaking &&
               (isUrgent || distXZ > 1.8);
-            reusableAiInput.moveDir.copy(scratchDir);
-            reusableAiInput.climb = false;
-            reusableAiInput.grabLadder = false;
-            reusableAiInput.attemptRoll = true;
+            aiInput.moveDir.copy(scratchDir);
+            aiInput.climb = false;
+            aiInput.grabLadder = false;
+            aiInput.attemptRoll = true;
           } else if (isJumping) {
             if (ai.isGrounded.current) {
               const checkGapDistNear = 0.38;
@@ -3568,36 +3695,36 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
                       collisionGrid,
                       wGrid,
                       worldSize,
-                      reusableAiInput.moveDir,
+                      aiInput.moveDir,
                     );
-                    reusableAiInput.run = false;
-                    reusableAiInput.jump = false;
-                    reusableAiInput.climb = false;
-                    human.smoothedMoveDir.copy(reusableAiInput.moveDir);
+                    aiInput.run = false;
+                    aiInput.jump = false;
+                    aiInput.climb = false;
+                    human.smoothedMoveDir.copy(aiInput.moveDir);
                   } else {
                     // Only pause right before the drop to finish catching breath, never far back on the roof
-                    reusableAiInput.moveDir.set(0, 0, 0);
-                    reusableAiInput.run = false;
-                    reusableAiInput.jump = false;
-                    reusableAiInput.climb = false;
+                    aiInput.moveDir.set(0, 0, 0);
+                    aiInput.run = false;
+                    aiInput.jump = false;
+                    aiInput.climb = false;
                     ai.stuckTimer.current = 0;
                     ai.longStuckTimer.current = 0;
                     isWaitingForStamina = true;
                   }
                 } else {
                   // Jog smoothly toward the ledge while recovering stamina
-                  reusableAiInput.moveDir.copy(scratchDir);
-                  reusableAiInput.run = false;
-                  reusableAiInput.jump = false;
-                  reusableAiInput.climb = false;
+                  aiInput.moveDir.copy(scratchDir);
+                  aiInput.run = false;
+                  aiInput.jump = false;
+                  aiInput.climb = false;
                 }
               } else {
-                reusableAiInput.run = true;
-                reusableAiInput.climb = ai.stamina.current > 0;
-                reusableAiInput.moveDir.copy(scratchDir);
+                aiInput.run = true;
+                aiInput.climb = ai.stamina.current > 0;
+                aiInput.moveDir.copy(scratchDir);
 
                 // Pulse jump cleanly when reaching the exact ledge/water edge
-                const isMovingForward = reusableAiInput.moveDir.lengthSq() > 0.1;
+                const isMovingForward = aiInput.moveDir.lengthSq() > 0.1;
                 if (isAtLedgeOrWater && isMovingForward) {
                   if (human.ledgeWait <= 0) {
                     if (clampedAssist > 0 && Math.random() < clampedAssist * 0.45) {
@@ -3615,7 +3742,7 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
                   }
                   human.ledgeWait += dt;
                   if (human.ledgeWait >= human.ledgeWaitTarget) {
-                    reusableAiInput.jump = !ai.jumpPressedPrev.current;
+                    aiInput.jump = !ai.jumpPressedPrev.current;
                   }
                 } else {
                   human.ledgeWait = 0;
@@ -3625,18 +3752,18 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
             } else {
               // Airborne across gap: hold jump while rising so variable-jump gravity stays 1x,
               // and trigger Coyote jump if just stepped off the ledge (unless the jump was mistimed)
-              reusableAiInput.run = true;
-              reusableAiInput.climb = ai.stamina.current > 0;
+              aiInput.run = true;
+              aiInput.climb = ai.stamina.current > 0;
               if (human.jumpBotch === 'late') {
-                reusableAiInput.jump = ai.vel.current.y > 0;
+                aiInput.jump = ai.vel.current.y > 0;
               } else if (human.jumpBotch === 'short') {
-                reusableAiInput.jump = ai.vel.current.y > 10.5;
+                aiInput.jump = ai.vel.current.y > 10.5;
               } else {
-                reusableAiInput.jump =
+                aiInput.jump =
                   ai.vel.current.y > 0 || (ai.vel.current.y > -4.0 && !ai.jumpPressedPrev.current);
               }
-              reusableAiInput.attemptRoll = true;
-              reusableAiInput.moveDir.copy(scratchDir);
+              aiInput.attemptRoll = true;
+              aiInput.moveDir.copy(scratchDir);
             }
           } else if (
             isScalableClimb ||
@@ -3666,10 +3793,10 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
 
             if (!isNearWall) {
               // Approaching wall from distance: walk smoothly to preserve/recover stamina without jumping
-              reusableAiInput.moveDir.copy(scratchDir);
-              reusableAiInput.run = !isLowStamina && !shouldConserveStamina && !isHiderSneaking;
-              reusableAiInput.climb = ai.stamina.current >= requiredStamina;
-              reusableAiInput.jump = false;
+              aiInput.moveDir.copy(scratchDir);
+              aiInput.run = !isLowStamina && !shouldConserveStamina && !isHiderSneaking;
+              aiInput.climb = ai.stamina.current >= requiredStamina;
+              aiInput.jump = false;
             } else if (
               ai.isGrounded.current &&
               !ai.ladderState.current.isWallClimbing &&
@@ -3698,39 +3825,39 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
                   collisionGrid,
                   wGrid,
                   worldSize,
-                  reusableAiInput.moveDir,
+                  aiInput.moveDir,
                 );
-                reusableAiInput.run = ai.stamina.current > 12.0 && !ai.isExhausted.current;
-                reusableAiInput.climb = false;
-                reusableAiInput.jump = false;
-                human.smoothedMoveDir.copy(reusableAiInput.moveDir);
+                aiInput.run = ai.stamina.current > 12.0 && !ai.isExhausted.current;
+                aiInput.climb = false;
+                aiInput.jump = false;
+                human.smoothedMoveDir.copy(aiInput.moveDir);
               } else {
                 // At wall base on ground without enough stamina: wait until fully recovered
-                reusableAiInput.moveDir.set(0, 0, 0);
-                reusableAiInput.run = false;
-                reusableAiInput.climb = false;
-                reusableAiInput.jump = false;
+                aiInput.moveDir.set(0, 0, 0);
+                aiInput.run = false;
+                aiInput.climb = false;
+                aiInput.jump = false;
                 ai.stuckTimer.current = 0;
                 ai.longStuckTimer.current = 0;
                 isWaitingForStamina = true;
               }
             } else {
               // Ready or already climbing wall: push smoothly into wall with climb active and NO jumps
-              reusableAiInput.moveDir.copy(scratchDir);
-              reusableAiInput.climb = ai.stamina.current > 0;
-              reusableAiInput.run = false;
-              reusableAiInput.jump = false;
+              aiInput.moveDir.copy(scratchDir);
+              aiInput.climb = ai.stamina.current > 0;
+              aiInput.run = false;
+              aiInput.jump = false;
             }
           }
 
           // Smooth human analog-stick steering & natural turn/arrival throttling
-          if (reusableAiInput.moveDir.lengthSq() < 0.0004) {
+          if (aiInput.moveDir.lengthSq() < 0.0004) {
             human.smoothedMoveDir.set(0, 0, 0);
           } else if (useDirectSteering || human.smoothedMoveDir.lengthSq() < 0.0004) {
-            human.smoothedMoveDir.copy(reusableAiInput.moveDir).normalize();
-            reusableAiInput.moveDir.copy(human.smoothedMoveDir);
+            human.smoothedMoveDir.copy(aiInput.moveDir).normalize();
+            aiInput.moveDir.copy(human.smoothedMoveDir);
           } else {
-            const desiredAngle = Math.atan2(reusableAiInput.moveDir.x, reusableAiInput.moveDir.z);
+            const desiredAngle = Math.atan2(aiInput.moveDir.x, aiInput.moveDir.z);
             const currentAngle = Math.atan2(human.smoothedMoveDir.x, human.smoothedMoveDir.z);
             const angleDiff = Math.atan2(
               Math.sin(desiredAngle - currentAngle),
@@ -3739,8 +3866,8 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
             const absDiff = Math.abs(angleDiff);
             if (isUrgent && absDiff > 1.75 && clampedAssist < 0.4) {
               // Real thumbstick reversal (>100°): cut directly across stick center so Hider never arcs forward toward Seeker
-              human.smoothedMoveDir.copy(reusableAiInput.moveDir).normalize();
-              reusableAiInput.moveDir.copy(human.smoothedMoveDir);
+              human.smoothedMoveDir.copy(aiInput.moveDir).normalize();
+              aiInput.moveDir.copy(human.smoothedMoveDir);
             } else {
               const baseTurnRate =
                 isTightCorridor || (activeNode.isCorner && absDiff > 0.65)
@@ -3774,7 +3901,7 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
                 isFinalWalkNode && distXZ < 1.8
                   ? THREE.MathUtils.clamp(0.58 + (distXZ / 1.8) * 0.42, 0.58, 1.0)
                   : 1.0;
-              reusableAiInput.moveDir
+              aiInput.moveDir
                 .copy(human.smoothedMoveDir)
                 .multiplyScalar(cornerEase * arriveEase);
             }
@@ -3876,14 +4003,14 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
         collisionGrid,
         wGrid,
         worldSize,
-        reusableAiInput.moveDir,
+        aiInput.moveDir,
       );
-      reusableAiInput.run = ai.stamina.current > 12.0 && !ai.isExhausted.current;
-      human.smoothedMoveDir.copy(reusableAiInput.moveDir);
+      aiInput.run = ai.stamina.current > 12.0 && !ai.isExhausted.current;
+      human.smoothedMoveDir.copy(aiInput.moveDir);
       updateWhiskerSensors(
         ai,
-        reusableAiInput.moveDir.x,
-        reusableAiInput.moveDir.z,
+        aiInput.moveDir.x,
+        aiInput.moveDir.z,
         collisionGrid,
         wGrid,
         worldSize,
@@ -3908,18 +4035,59 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
     human.smoothedWhiskerSteer = 0;
   }
 
+  // Soft lateral separation between allied AIs so squad members fan out instead of stacking
+  const isAiClimbingNow =
+    ai.ladderState.current.isClimbing ||
+    ai.ladderState.current.isLadderMounting ||
+    ai.ladderState.current.isLadderHanging ||
+    ai.ladderState.current.isLadderSliding ||
+    ai.ladderState.current.isWallClimbing;
+  if (
+    alliedAiPositions &&
+    alliedAiPositions.length > 0 &&
+    ai.isGrounded.current &&
+    !isAiClimbingNow &&
+    aiInput.moveDir.lengthSq() > 0.01
+  ) {
+    let sepX = 0;
+    let sepZ = 0;
+    for (let i = 0; i < alliedAiPositions.length; i++) {
+      const ally = alliedAiPositions[i];
+      if (Math.abs(ally.y - ai.pos.current.y) > 2.0) continue;
+      const dxA = ai.pos.current.x - ally.x;
+      const dzA = ai.pos.current.z - ally.z;
+      const distSq = dxA * dxA + dzA * dzA;
+      if (distSq > 0.0001 && distSq < 2.4 * 2.4) {
+        const dist = Math.sqrt(distSq);
+        const weight = (2.4 - dist) / 2.4;
+        sepX += (dxA / dist) * weight;
+        sepZ += (dzA / dist) * weight;
+      }
+    }
+    if (sepX * sepX + sepZ * sepZ > 0.0001) {
+      const origLen = aiInput.moveDir.length();
+      aiInput.moveDir.x += sepX * 0.65;
+      aiInput.moveDir.z += sepZ * 0.65;
+      const newLen = Math.hypot(aiInput.moveDir.x, aiInput.moveDir.z);
+      if (newLen > 0.01) {
+        aiInput.moveDir.x = (aiInput.moveDir.x / newLen) * origLen;
+        aiInput.moveDir.z = (aiInput.moveDir.z / newLen) * origLen;
+      }
+    }
+  }
+
   // Safety checks
-  if (reusableAiInput.moveDir.lengthSq() < 0.01) {
-    reusableAiInput.jump = false;
-    reusableAiInput.run = false;
+  if (aiInput.moveDir.lengthSq() < 0.01) {
+    aiInput.jump = false;
+    aiInput.run = false;
     human.smoothedMoveDir.set(0, 0, 0);
   }
 
   if (ai.stamina.current <= 0) {
-    reusableAiInput.climb = false;
-    reusableAiInput.jump = false;
-    reusableAiInput.run = false;
-    reusableAiInput.ladderUp = false;
+    aiInput.climb = false;
+    aiInput.jump = false;
+    aiInput.run = false;
+    aiInput.ladderUp = false;
   }
 
   if (isWaitingForStamina) {
@@ -3930,7 +4098,7 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
   // Parkour roll anticipation when falling from height
   const aiCurrentFallDist = ai.airTimeHighPoint.current - ai.pos.current.y;
   if (!ai.isGrounded.current && (aiCurrentFallDist >= 2.0 || ai.vel.current.y < -3.0)) {
-    reusableAiInput.attemptRoll = true;
+    aiInput.attemptRoll = true;
   }
 
   const isAiOnLadder =
@@ -3960,15 +4128,15 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
     human.rollMiss = clampedAssist > 0 && Math.random() < clampedAssist * 0.72;
   }
   if (human.rollMiss) {
-    reusableAiInput.attemptRoll = false;
+    aiInput.attemptRoll = false;
   }
 
-  if (human.landingJogTimer > 0 && ai.isGrounded.current && !reusableAiInput.jump) {
-    reusableAiInput.run = false;
+  if (human.landingJogTimer > 0 && ai.isGrounded.current && !aiInput.jump) {
+    aiInput.run = false;
   } else if (clampedAssist > 0 && ai.isGrounded.current && !isAiOnLadder) {
-    if (human.sprintLapseTimer > 0 && !reusableAiInput.jump) {
-      reusableAiInput.run = false;
-    } else if (reusableAiInput.run && !reusableAiInput.jump) {
+    if (human.sprintLapseTimer > 0 && !aiInput.jump) {
+      aiInput.run = false;
+    } else if (aiInput.run && !aiInput.jump) {
       if (human.sprintLapseCooldown <= 0) {
         human.sprintLapseCooldown = 3.6 - clampedAssist * 1.4 + Math.random() * 1.4;
       } else {
@@ -3976,14 +4144,14 @@ export function updateAIDecisionAndInput(ai: AIContext, params: AIUpdateParams):
         if (human.sprintLapseCooldown <= 0) {
           human.sprintLapseTimer = 0.45 + clampedAssist * 0.55 + Math.random() * 0.25;
           human.sprintLapseCooldown = 3.6 - clampedAssist * 1.4 + Math.random() * 1.4;
-          reusableAiInput.run = false;
+          aiInput.run = false;
         }
       }
     }
   }
 
   return {
-    aiInput: reusableAiInput,
+    aiInput: aiInput,
     aiCanMove,
     isAISeeker,
     aiHasVisualContact,
@@ -4040,8 +4208,13 @@ export function syncAIVisualsAndGaze(
     playerLookAtTarget: React.MutableRefObject<THREE.Vector3 | null>;
     playerSeesAiRef: React.MutableRefObject<boolean>;
     onEmojiChange: (emoji: string) => void;
+    aiIsIndoors?: boolean;
+    aiIsCaught?: boolean;
+    aiInvisible?: boolean;
+    playerHasRadar?: boolean;
+    deferPlayerGaze?: boolean;
   },
-): void {
+): { playerSeesAi: boolean; distBetween: number } {
   const {
     dt,
     status,
@@ -4061,6 +4234,11 @@ export function syncAIVisualsAndGaze(
     playerLookAtTarget,
     playerSeesAiRef,
     onEmojiChange,
+    aiIsIndoors = false,
+    aiIsCaught = false,
+    aiInvisible = false,
+    playerHasRadar = false,
+    deferPlayerGaze = false,
   } = params;
 
   const aiDx = ai.pos.current.x - ai.prevPos.current.x;
@@ -4123,6 +4301,8 @@ export function syncAIVisualsAndGaze(
   vs.ladderFaceAngle = aiPhysicsOutput.ladderFaceAngle;
   vs.isWallClimbing = aiPhysicsOutput.isWallClimbing;
   vs.wallClimbProgress = aiPhysicsOutput.wallClimbProgress;
+  vs.velY = ai.vel.current.y;
+  vs.isCaught = aiIsCaught;
 
   // Floating status emoji (only meaningful alerts/states — omit simple walking, running, jumping, climbing)
   let nextEmoji = '';
@@ -4227,8 +4407,13 @@ export function syncAIVisualsAndGaze(
     ai.pos.current.y < 0.6 && Boolean(wheatCells && wheatCells.has(ix * worldSize + iz));
   const aiHiddenInWheat = aiInWheat && isAIHiding && !aiPhysicsOutput.pMoving;
   const wheatRevealDist = getWheatRevealDistance(playerSpeed, playerIsRunning, playerIsRolling);
-  if (
+  if (playerHasRadar && !isPlayerPrepBlind) {
+    playerSeesAi = true;
+  } else if (aiInvisible && distBetween > 3.2 && !alwaysShowAI) {
+    playerSeesAi = false;
+  } else if (
     !isPlayerPrepBlind &&
+    !aiIsIndoors &&
     distBetween < 45.0 &&
     !(aiHiddenInWheat && distBetween > wheatRevealDist)
   ) {
@@ -4250,23 +4435,31 @@ export function syncAIVisualsAndGaze(
     }
   }
 
-  playerSeesAiRef.current = playerSeesAi;
+  if (!deferPlayerGaze) {
+    playerSeesAiRef.current = playerSeesAi;
+  }
 
   if (aiCharacterGroup) {
     const isAiVisible = alwaysShowAI
-      ? true
+      ? !aiIsCaught
       : status === GameStatus.PREP
         ? false
         : status === GameStatus.ROUND_OVER || status === GameStatus.GAME_OVER
           ? true
-          : playerSeesAi;
+          : aiIsCaught
+            ? false
+            : playerHasRadar
+              ? true
+              : !aiIsIndoors && (!aiInvisible || distBetween <= 3.2) && playerSeesAi;
     aiCharacterGroup.visible = isAiVisible;
   }
 
-  if (playerSeesAi && distBetween <= LOOK_AT_MAX_DISTANCE) {
-    playerLookAtTarget.current = ai.pos.current;
-  } else {
-    playerLookAtTarget.current = null;
+  if (!deferPlayerGaze) {
+    if (playerSeesAi && distBetween <= LOOK_AT_MAX_DISTANCE) {
+      playerLookAtTarget.current = ai.pos.current;
+    } else {
+      playerLookAtTarget.current = null;
+    }
   }
 
   // Update AI Stamina Bar (only mutate DOM when values actually change)
@@ -4277,6 +4470,8 @@ export function syncAIVisualsAndGaze(
     aiCharacterGroup ? aiCharacterGroup.visible : false,
     aiPhysicsOutput.effectiveStunned,
   );
+
+  return { playerSeesAi, distBetween };
 }
 
 /**

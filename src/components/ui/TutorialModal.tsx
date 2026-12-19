@@ -139,6 +139,51 @@ const TUTORIAL_PAGES: readonly TutorialPage[] = [
       },
     ],
   },
+  {
+    id: 'extras',
+    tabLabel: '⚡ EXTRAS',
+    cards: [
+      {
+        icon: '⚡',
+        title: 'POWERUPS DO MAPA',
+        accentColor: '#fbbf24',
+        badges: [
+          { label: '⚡ Vel.', tone: 'gold' },
+          { label: '🦘 Pulo', tone: 'gold' },
+          { label: '👻 Invis.', tone: 'sky' },
+          { label: '📡 Radar', tone: 'sky' },
+          { label: '🛡️ Escudo', tone: 'gold' },
+        ],
+        body: (
+          <>
+            Pegue cubos brilhantes pela cidade: <strong className="text-[#38bdf8]">Velocidade</strong>{' '}
+            (corre sem gastar stamina), <strong className="text-[#4ade80]">Super Pulo</strong>,{' '}
+            <strong className="text-[#c084fc]">Invisibilidade</strong>,{' '}
+            <strong className="text-[#facc15]">Radar</strong> (revela rivais) e{' '}
+            <strong className="text-[#fb923c]">Escudo</strong> (bloqueia 1 captura). Configure tudo
+            em <strong className="text-white">OFICINA → PARTIDA</strong>!
+          </>
+        ),
+      },
+      {
+        icon: '🤖',
+        title: 'MÚLTIPLAS IAS (1 A 4)',
+        accentColor: '#f43f5e',
+        badges: [
+          { label: 'Esquadrão', tone: 'sky' },
+          { label: '+10s por IA extra', tone: 'gold' },
+        ],
+        body: (
+          <>
+            Escolha de <strong className="text-[#ffd84d]">1 a 4 IAs</strong> no menu inicial ou na
+            Oficina. Cada IA tem cor própria e patrulha áreas diferentes. Como{' '}
+            <strong className="text-[#f43f5e]">Pegador</strong>, você ganha tempo extra e precisa
+            capturar todo o esquadrão!
+          </>
+        ),
+      },
+    ],
+  },
 ];
 
 export const TutorialModal: React.FC<TutorialModalProps> = React.memo(({ isOpen, onClose }) => {
@@ -150,6 +195,19 @@ export const TutorialModal: React.FC<TutorialModalProps> = React.memo(({ isOpen,
       setPageIdx(0);
     }
   }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        soundEffects.playUi('back');
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
@@ -205,8 +263,8 @@ export const TutorialModal: React.FC<TutorialModalProps> = React.memo(({ isOpen,
           </button>
         </div>
 
-        {/* 3 Quick Topic Tabs */}
-        <div className="grid grid-cols-3 gap-1.5 game-subpanel p-1.5 shrink-0">
+        {/* 4 Quick Topic Tabs */}
+        <div className="grid grid-cols-4 gap-1 game-subpanel p-1.5 shrink-0">
           {TUTORIAL_PAGES.map((p, idx) => {
             const active = idx === pageIdx;
             return (
