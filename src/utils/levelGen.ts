@@ -3661,7 +3661,17 @@ export const generateCityLevel = (
     }
 
     if (obj.type === 'streetlamp') {
-      // Only the top lantern acts as a standable perch; the slender pole is climbable via ladderZones
+      const poleHalf = obj.scale[0] / 2;
+      // Solid slender pole shaft so players cannot clip through it (still climbable via ladderZones radius 1.55)
+      collisionGrid.insert({
+        minX: obj.position[0] - poleHalf,
+        minY: 0,
+        minZ: obj.position[2] - poleHalf,
+        maxX: obj.position[0] + poleHalf,
+        maxY: 6.5,
+        maxZ: obj.position[2] + poleHalf,
+      });
+      // Top lantern acts as a standable perch
       collisionGrid.insert({
         minX: obj.position[0] - 0.75,
         minY: 6.5,

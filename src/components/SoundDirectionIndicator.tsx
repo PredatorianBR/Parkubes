@@ -129,6 +129,13 @@ export const SoundDirectionIndicator: React.FC<SoundDirectionIndicatorProps> = R
     const soundIntensity = useRef(0);
     const waveAnimTime = useRef(0);
     const lastSoundTime = useRef(0);
+    const smoothedProximity = useRef(0);
+
+    // Reusable colors for zero-allocation distance interpolation: far (yellow) -> mid (orange) -> close (red)
+    const colorFar = useMemo(() => new THREE.Color('#fde047'), []);
+    const colorMid = useMemo(() => new THREE.Color('#fb8500'), []);
+    const colorClose = useMemo(() => new THREE.Color('#ef4444'), []);
+    const tempColor = useMemo(() => new THREE.Color(), []);
 
     // Wide cone arc ~60 degrees (1.05 rad) representing acoustic direction with natural imprecision
     const arcAngle = 1.05;
@@ -194,12 +201,27 @@ export const SoundDirectionIndicator: React.FC<SoundDirectionIndicatorProps> = R
       if (soundLifeTimer.current > 0) {
         soundLifeTimer.current -= dt;
 
-        // Dynamic animation speed based on proximity: closer = much faster pulsing
+        // Smooth proximity factor: 0 = edge of hearing range (far), 1 = right next to player (close)
         const effectiveNoise = Math.max(1, noiseLevel > 0 ? noiseLevel : 14.0);
-        const proximity = THREE.MathUtils.clamp(1.0 - distToAi / effectiveNoise, 0, 1);
+        const rawProximity = THREE.MathUtils.clamp(1.0 - distToAi / effectiveNoise, 0, 1);
+        smoothedProximity.current = THREE.MathUtils.lerp(
+          smoothedProximity.current,
+          rawProximity,
+          Math.min(1, dt * 8.0),
+        );
+        const proximity = smoothedProximity.current;
+
+        // Dynamic animation speed based on proximity: closer = much faster pulsing
         // Speed scales from 3.0 (far) up to 15.0 (close)
         const dynamicAnimSpeed = THREE.MathUtils.lerp(3.0, 15.0, Math.pow(proximity, 1.1));
         waveAnimTime.current += dt * dynamicAnimSpeed;
+
+        // Dynamic color gradient: far (yellow) -> mid (orange) -> close (red)
+        if (proximity < 0.5) {
+          tempColor.copy(colorFar).lerp(colorMid, proximity * 2.0);
+        } else {
+          tempColor.copy(colorMid).lerp(colorClose, (proximity - 0.5) * 2.0);
+        }
 
         // Smooth jitter interpolation
         currentJitter.current = THREE.MathUtils.lerp(
@@ -231,11 +253,20 @@ export const SoundDirectionIndicator: React.FC<SoundDirectionIndicatorProps> = R
         );
         rootGroup.current.rotation.y = smoothedAngle.current;
 
+        // Dynamic indicator size reflects distance: smaller when far, larger & bolder when close
+        const distanceScale = THREE.MathUtils.lerp(0.68, 1.22, proximity);
+        rootGroup.current.scale.set(distanceScale, 1, distanceScale);
+
         // Overall opacity fade out curve
         const lifeFactor = Math.max(0, soundLifeTimer.current / maxSoundDuration);
         const overallFade = Math.pow(lifeFactor, 0.5) * soundIntensity.current;
 
         rootGroup.current.visible = overallFade > 0.01;
+
+        // Progressive signal strength per wave (far = 1 arc, mid = 2 arcs, close = all 3 arcs)
+        const wave1Strength = 1.0;
+        const wave2Strength = THREE.MathUtils.clamp((proximity - 0.2) / 0.35, 0.15, 1.0);
+        const wave3Strength = THREE.MathUtils.clamp((proximity - 0.5) / 0.35, 0.0, 1.0);
 
         // Dynamic pulsating ripple animation for the 3 arcs
         const t = waveAnimTime.current;
@@ -246,40 +277,66 @@ export const SoundDirectionIndicator: React.FC<SoundDirectionIndicatorProps> = R
 
         if (fanRef.current) {
           const mat = fanRef.current.material as THREE.MeshBasicMaterial;
-          mat.opacity = THREE.MathUtils.clamp(overallFade * 0.35, 0, 0.5);
+          mat.color.copy(tempColor);
+          const fanBaseOpacity = THREE.MathUtils.lerp(0.18, 0.42, proximity);
+          mat.opacity = THREE.MathUtils.clamp(overallFade * fanBaseOpacity, 0, 0.5);
         }
 
         if (wave1Ref.current) {
           const mat = wave1Ref.current.material as THREE.MeshBasicMaterial;
-          mat.opacity = THREE.MathUtils.clamp(overallFade * (0.7 + pulse1 * 0.3), 0, 1.0);
-          const s = 1.0 + pulse1 * 0.08;
+          mat.color.copy(tempColor);
+          mat.opacity = THREE.MathUtils.clamp(
+            overallFade * wave1Strength * (0.65 + pulse1 * 0.35),
+            0,
+            1.0,
+          );
+          const s = 1.0 + pulse1 * THREE.MathUtils.lerp(0.05, 0.12, proximity);
           wave1Ref.current.scale.set(s, 1, s);
         }
 
         if (wave2Ref.current) {
           const mat = wave2Ref.current.material as THREE.MeshBasicMaterial;
-          mat.opacity = THREE.MathUtils.clamp(overallFade * (0.65 + pulse2 * 0.35), 0, 1.0);
-          const s = 1.0 + pulse2 * 0.1;
+          mat.color.copy(tempColor);
+          mat.opacity = THREE.MathUtils.clamp(
+            overallFade * wave2Strength * (0.6 + pulse2 * 0.4),
+            0,
+            1.0,
+          );
+          const s = 1.0 + pulse2 * THREE.MathUtils.lerp(0.06, 0.14, proximity);
           wave2Ref.current.scale.set(s, 1, s);
         }
 
         if (wave3Ref.current) {
           const mat = wave3Ref.current.material as THREE.MeshBasicMaterial;
-          mat.opacity = THREE.MathUtils.clamp(overallFade * (0.6 + pulse3 * 0.4), 0, 1.0);
-          const s = 1.0 + pulse3 * 0.12;
+          mat.color.copy(tempColor);
+          mat.opacity = THREE.MathUtils.clamp(
+            overallFade * wave3Strength * (0.6 + pulse3 * 0.4),
+            0,
+            1.0,
+          );
+          const s = 1.0 + pulse3 * THREE.MathUtils.lerp(0.07, 0.16, proximity);
           wave3Ref.current.scale.set(s, 1, s);
         }
 
         if (chevron1Ref.current) {
           const mat = chevron1Ref.current.material as THREE.MeshBasicMaterial;
-          mat.opacity = THREE.MathUtils.clamp(overallFade * (0.85 + chevronPulse * 0.15), 0, 1.0);
-          const s = 1.0 + chevronPulse * 0.08;
+          mat.opacity = THREE.MathUtils.clamp(
+            overallFade * THREE.MathUtils.lerp(0.65, 1.0, proximity) * (0.85 + chevronPulse * 0.15),
+            0,
+            1.0,
+          );
+          const s = 1.0 + chevronPulse * THREE.MathUtils.lerp(0.04, 0.12, proximity);
           chevron1Ref.current.scale.set(s, 1, s);
         }
 
         if (chevron2Ref.current) {
           const mat = chevron2Ref.current.material as THREE.MeshBasicMaterial;
-          mat.opacity = THREE.MathUtils.clamp(overallFade * 0.9, 0, 1.0);
+          mat.color.copy(tempColor);
+          mat.opacity = THREE.MathUtils.clamp(
+            overallFade * THREE.MathUtils.lerp(0.45, 0.95, proximity),
+            0,
+            1.0,
+          );
         }
       } else {
         rootGroup.current.visible = false;
